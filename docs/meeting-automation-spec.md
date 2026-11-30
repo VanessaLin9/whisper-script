@@ -3,7 +3,7 @@
 **Version:** 0.1 (research snapshot)  
 **Date:** 2026-08-06  
 **Status:** Draft / implementation-oriented  
-**Owner:** AI Team
+**維護者：** 專案維護者
 
 ## 1. Purpose
 
@@ -56,15 +56,9 @@ The design deliberately separates mechanical file operations from semantic judgm
 - `clean-meeting-transcripts`: semantic transcript cleaning; it must not turn a transcript into meeting minutes unless separately requested.
 - `standup-worklog`: creates a dated Notion work-log/meeting entry. The current rule is one database page per meeting, never merge two meetings into a daily page.
 
-### Known prompt profiles
+### 提示詞來源
 
-| Key | Meaning | Source |
-|---|---|---|
-| `inno` | Inno Group / AI Team | Notion page ID `39ddf30c-c71c-81b6-a658-f0ec07fd7e36` |
-| `whisper` | Civil-engineering-related meetings | Notion page ID `whisper-3a3df30c-c71c-8151-95bad39aeb1eb6e1` |
-| `new` | Prompt not yet registered; create/finish the profile later | `not-registered` |
-
-The CLI labels the `inno` profile as **Inno Group／AI Team**. The profile registry must be the single place to add future profiles.
+提示詞清單只由本機筆記目錄載入。沒有筆記時，選單只有通用的 `new`，不包含任何內建提示詞或私人標籤。
 
 ## 4. Proposed end-to-end flow
 
@@ -126,7 +120,7 @@ compatible while the raw-retention policy is introduced incrementally.
 The first run must ask:
 
 1. **Which meeting?** Show discovered meetings, time, ID, and whether prepared/cleaned artifacts already exist. Accept list number, meeting ID, or timestamp selector.
-2. **Which prompt profile?** Show registered profiles (`inno`, `whisper`) and an explicit `new/not registered` path. Do not silently invent a profile.
+2. **Which prompt profile?** Show local profiles and an explicit `new/not registered` path. Do not silently invent a profile.
 3. **Which mode?** `full`, `preclean`, or `handoff`.
 4. **May the final content be written to Notion?** Keep this confirmation separate from local file processing.
 
@@ -182,17 +176,7 @@ After transcript cleaning, the meeting-record skill creates a readable record wi
 
 ### 7.5 Notion persistence
 
-Create one page per meeting in the Notion **工作日誌 database** for the current workflow, with a stable title such as:
-
-- `Stand-up｜YYYY/MM/DD HH:mm`
-- `會議記錄｜YYYY/MM/DD HH:mm`
-
-The currently verified database/data source is:
-
-- database page: `https://app.notion.com/p/695c80952164490999ac79631c6aca01?pvs=204`
-- data source ID: `8e8b2a89-1897-4fb3-b3a9-6d7ffe1f14b6`
-
-These identifiers are discovery hints, not a substitute for fetching the live schema. Use the live data-source schema rather than hard-coded assumptions. At minimum, set the title property `Name`, a date, an in-progress status, and useful topic/tag fields when known. Keep the page content as the meeting record and include source artifact paths and pipeline metadata.
+每場會議建立一個獨立頁面。請在不追蹤的本機設定指定目標資料庫，執行時讀取即時 schema，並依使用者確認的欄位填寫內容。不要在 repo 記錄資料庫名稱、欄位清單、連結或識別碼。
 
 Every meeting page must also include the cleaned transcript as a Notion file attachment (`<stem>_transcription_cleaned.txt`). The adapter should upload the local UTF-8 text artifact, append the returned file block to the same page, and re-fetch the page to verify the attachment. A local path alone is not sufficient; if attachment upload fails, keep the Notion stage pending and make the operation retryable without recreating the page.
 
@@ -246,7 +230,7 @@ State must include raw/prepared/cleaned source hashes, quality-gate results, pro
 - The selected workspace is processed without overwriting raw input.
 - Pre-cleaning is deterministic and produces a manifest.
 - State allows the next stage to resume after an interruption.
-- `inno`, `whisper`, and an explicit unregistered profile are distinguishable.
+- Local profiles and an explicit unregistered profile are distinguishable.
 - A future adapter can call an LLM without changing workspace/state contracts.
 - A future Notion adapter can create exactly one page per meeting and safely retry.
 - The desktop UI can wrap the same service functions rather than reimplementing pipeline logic.
@@ -264,7 +248,7 @@ State must include raw/prepared/cleaned source hashes, quality-gate results, pro
 - Which exact whisper.cpp model, flags, and prompt/vocabulary format are used on this host?
 - Which LLM provider/model and response schema meet quality, latency, and cost targets?
 - Should prompt profiles be fetched live from Notion, cached locally, or versioned in the repository?
-- Should meeting pages live in the 任務資料庫 permanently, or move to a dedicated meeting database later?
+- Should meeting pages live in the 目標資料庫 permanently, or move to a dedicated meeting database later?
 - What is the authoritative participant/team metadata source?
 - How should long meetings be chunked and merged while retaining timestamps?
 - What is the desired macOS desktop shell (menu-bar app, small window, or shortcut-driven tool)?

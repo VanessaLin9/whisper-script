@@ -535,7 +535,7 @@ class DesktopService:
             paths = self.effective(folder)
             profiles = load_prompt_profiles()
             if profile not in profiles or profile == "new":
-                raise ValueError("請先選擇提示詞。")
+                raise ValueError("尚未設定或選擇提示詞；請先在本機提示詞目錄新增筆記。")
             selected = profiles[profile]
             note_path = selected.get("local_path")
             if not note_path or not Path(note_path).is_file():

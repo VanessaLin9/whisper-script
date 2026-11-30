@@ -48,10 +48,10 @@ PYTHONPATH=. python3 scripts/sync_prompt_notes.py
 只同步一份時：
 
 ```bash
-PYTHONPATH=. python3 scripts/sync_prompt_notes.py --key inno
+PYTHONPATH=. python3 scripts/sync_prompt_notes.py --key example
 ```
 
-同步 script 讀取 `config/prompt_sources.json` 的 page ID，從 Notion API 取得 page blocks，輸出到 `.local/prompt_notes/inno.md`、`.local/prompt_notes/whisper.md`。輸出檔包含少量 front matter：`key`、使用者選單標題、來源頁面、同步時間與完整 prompt 內容。
+同步程式只讀取不追蹤的 `.local/prompt_sources.json`，從產品 API 取得內容，輸出到 `.local/prompt_notes/`。front matter 包含 `key`、`title`、`page_id`、`synced_at`，正文保留完整提示詞。
 
 ### 6. 驗證本機 pipeline
 
@@ -60,25 +60,25 @@ PYTHONPATH=. python3 -m unittest discover -s tests -p 'test_*.py'
 PYTHONPATH=. python3 -m src.meeting_pipeline --help
 ```
 
-每天的固定使用方式仍是：準備好 timestamped meeting workspace 後，執行 `PYTHONPATH=. python3 -m src.meeting_pipeline`。互動選單會優先顯示本機 prompt note front matter 的標題；如果尚未同步，會退回內建的 profile metadata。
+每天的固定使用方式仍是：準備好 timestamped meeting workspace 後，執行 `PYTHONPATH=. python3 -m src.meeting_pipeline`。互動選單會優先顯示本機 prompt note front matter 的標題；如果尚未同步，只顯示通用的 `new` 選項。
 
 ## 第二段：提示詞稿的建立與維護
 
 ### 1. 每個主題一份 Notion note 與一個本機 Markdown 檔
 
-不要把所有 domain knowledge 混在一份巨大 prompt 裡。每個主題在 `config/prompt_sources.json` 登記一筆：
+不要把所有 domain knowledge 混在一份巨大 prompt 裡。每個主題在 `.local/prompt_sources.json` 登記一筆：
 
-- `key`：程式內使用的穩定識別，例如 `inno`、`whisper`。
-- `title`：互動選單顯示的名稱，例如 `inno｜Inno Group／AI Team`。
+- `key`：程式內使用的穩定識別，例如 `example`、`team-a`。
+- `title`：互動選單顯示的名稱，例如 `範例提示詞`。
 - `page_id`：Notion prompt note 的 page ID。
-- `filename`：本機輸出檔名，例如 `inno.md`。
+- `filename`：本機輸出檔名，例如 `example.md`。
 
 Notion 頁面內再維護完整 prompt、詞彙表、角色對照與不確定性規則。不要把 domain 內容直接寫進 tracked Python code 或 tracked README。
 
 ### 2. 建立新主題
 
 1. 在 Notion 建立一份獨立 prompt note。
-2. 在 `config/prompt_sources.json` 新增一筆不含敏感內容的來源 metadata。
+2. 在 `.local/prompt_sources.json` 新增一筆來源 metadata（只存本機）。
 3. 執行 `scripts/sync_prompt_notes.py --key <key>`。
 4. 確認 `.local/prompt_notes/<key>.md` 具有 front matter 與完整內容。
 5. 重新啟動 meeting pipeline；選單會使用本機 note 的 `title`。
@@ -91,7 +91,7 @@ Notion 頁面內再維護完整 prompt、詞彙表、角色對照與不確定性
 
 ### 4. 私有資料界線
 
-- tracked repository：程式碼、測試、流程文件、prompt source registry metadata。
+- tracked repository：程式碼、測試、流程文件與不含私人資訊的範例清單。
 - gitignored `.local/prompt_notes/`：完整 prompt、公司詞彙、Agent 對照、domain knowledge。
 - `MeetingRecords`：原始音訊、逐字稿、清洗稿與 pipeline state，保持在本機資料根目錄。
 

@@ -341,12 +341,12 @@ PYTHONPATH=. python3 -m src.meeting_pipeline
 PYTHONPATH=. python3 -m src.meeting_pipeline \
   --date 2026-08-06 \
   --meeting 11 \
-  --prompt-profile inno \
+  --prompt-profile example \
   --mode full \
   --yes
 ```
 
-提示詞選項目前包含 `inno`、`whisper` 與 `new`（尚未建立）。流程選項為：
+提示詞選項由本機筆記決定；沒有筆記時，pipeline 只顯示 `new`（尚未建立）。流程選項為：
 
 - `full`：預清洗，接著交接給清洗與 Notion skills
 - `preclean`：只執行預清洗
@@ -357,14 +357,29 @@ PYTHONPATH=. python3 -m src.meeting_pipeline \
 ### 私有提示詞筆記同步
 
 提示詞的完整內容與 domain 詞彙不放在 repository。請先閱讀
-[`docs/meeting-pipeline-maintenance.md`](docs/meeting-pipeline-maintenance.md)，完成 Notion prompt note 同步：
+[`docs/meeting-pipeline-maintenance.md`](docs/meeting-pipeline-maintenance.md)，先複製範例清單到不追蹤的本機設定，再填入自己的資料並同步：
+
+```bash
+mkdir -p .local
+cp config/prompt_sources.example.json .local/prompt_sources.json
+```
+
+本機清單含 `key`、`title`、`page_id`、`filename`；筆記 front matter 含 `key`、`title`、`page_id`、`synced_at`。同步指令：
 
 ```bash
 export NOTION_TOKEN='***'
 PYTHONPATH=. python3 scripts/sync_prompt_notes.py
 ```
 
-同步結果位於 gitignored 的 `.local/prompt_notes/`。下次啟動 meeting pipeline 時，提示詞選單會使用本機 Markdown front matter 的 `title` 顯示；若尚未同步，仍會使用 tracked registry 的 fallback metadata。完整 prompt 檔案不可提交到 GitHub。
+同步結果位於 gitignored 的 `.local/prompt_notes/`。下次啟動 meeting pipeline 時，提示詞選單會使用本機 Markdown front matter 的 `title` 顯示；若尚未設定，Desk 的提示詞選單為空，清洗交接會停用；其他編輯與預覽功能仍可使用。完整 prompt 檔案不可提交到 GitHub。
+
+從舊版升級時，先在自己的 Mac 上確認筆記目錄，再執行一次性遷移；工具會先備份筆記，只建立缺少的本機清單，並只補上缺少的 `key`、`title` 欄位。可重複執行，不會覆寫已有清單：
+
+```bash
+python3 scripts/migrate_prompt_sources.py --old-ref fa04721
+```
+
+遷移完成後，請在本機比對筆記檔名、front matter 與正文雜湊，再啟動 Desk 確認提示詞選單。實際同步須由使用者決定是否執行。
 
 預設輸出 `<stem>_prepared.txt` 與對應的 `.manifest.json`。這一步只正規化空白、移除相鄰且完全相同的片段，並將碎片組成定長段落；不修正術語、不猜測句意，也不覆寫來源。若輸出已存在會 fail closed；確認後可用 `--force` 明確取代。可用 `--paragraph-chars 320` 調整段落目標長度。
 
@@ -482,3 +497,7 @@ Python 平台邊界集中在 `src/platform_support.py`，包含跨平台檔案�
 ## License
 
 Open source — 可自由用於個人或專業的會議轉錄工作流程。
+
+## 開發者公開規範
+
+提交前請遵守 [AGENTS.md](AGENTS.md) 的「不可公開的資訊」規範；提示詞與頁面識別資訊只放在不追蹤的本機設定。

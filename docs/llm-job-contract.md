@@ -32,7 +32,7 @@ Desk 建立 inbox request、分段檔與 desktop state；agent 只讀 request �
   "created_at": "2026-09-17T01:23:45+08:00",
   "meeting_dir": "/local/MeetingRecords/2026-09-17_0900_example",
   "meeting_title": "Example meeting",
-  "profile": {"key": "inno", "path": "/local/profile.md", "sha256": "<sha256>"},
+  "profile": {"key": "example", "path": "/local/profile.md", "sha256": "<sha256>"},
   "inputs": {},
   "expected_output": {},
   "instructions": "..."

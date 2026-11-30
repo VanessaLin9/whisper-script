@@ -22,7 +22,7 @@
 - 不重新清洗逐字稿；輸入必須是已通過 `clean-meeting-transcripts` 的 cleaned TXT。
 - 不把不確定的 ASR 片段猜成正式名稱、owner、日期或決議。
 - 不把討論中的想法寫成已定案決策。
-- 不合併不同會議，也不把內容追加到 `工作日誌 - YYYY/MM/DD` 聚合頁。
+- 不合併不同會議，也不把內容追加到 每日彙總頁。
 - 不直接讓 LLM 寫入 Notion；必須先產生草稿、預覽、確認，再由 adapter 寫入與驗證。
 
 ## 2. 輸入契約
@@ -201,7 +201,7 @@ LLM prompt 應要求模型只產生中間 JSON，不直接產生 Notion API payl
   "source": {
     "cleaned_path": ".../12_transcription_cleaned.txt",
     "cleaned_sha256": "...",
-    "prompt_profile": "inno",
+    "prompt_profile": "example",
     "prompt_revision": "..."
   },
   "coverage": [

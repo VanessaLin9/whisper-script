@@ -14,14 +14,6 @@ from src.platform_support import data_dir
 
 
 DEFAULT_PROMPT_PROFILES: dict[str, dict[str, str]] = {
-    "inno": {
-        "label": "inno（Inno Group／AI Team）",
-        "source": "39ddf30c-c71c-81b6-a658-f0ec07fd7e36",
-    },
-    "whisper": {
-        "label": "whisper（土木相關）",
-        "source": "whisper-3a3df30c-c71c-8151-95bad39aeb1eb6e1",
-    },
     "new": {
         "label": "尚未建立（只產生待補提示詞的 state）",
         "source": "not-registered",
@@ -54,7 +46,7 @@ def _front_matter(text: str) -> dict[str, str]:
 
 
 def load_prompt_profiles(notes_dir: Path | None = None) -> dict[str, dict[str, str]]:
-    """Load default profiles and override/extend them from local ``.md`` notes."""
+    """只從本機筆記載入提示詞；通用的未建立選項保留給 pipeline。"""
     directory = (notes_dir or default_prompt_notes_dir()).expanduser().resolve()
     profiles = {key: dict(value) for key, value in DEFAULT_PROMPT_PROFILES.items()}
     if not directory.is_dir():
@@ -62,7 +54,18 @@ def load_prompt_profiles(notes_dir: Path | None = None) -> dict[str, dict[str, s
 
     for path in sorted(directory.glob("*.md")):
         try:
-            metadata = _front_matter(path.read_text(encoding="utf-8"))
+            with path.open(encoding="utf-8") as handle:
+                metadata = {}
+                if handle.readline(4096).strip() == "---":
+                    lines = ["---\n"]
+                    for _ in range(64):
+                        line = handle.readline(4096)
+                        if not line:
+                            break
+                        lines.append(line)
+                        if line.strip() == "---":
+                            metadata = _front_matter("".join(lines))
+                            break
         except OSError:
             continue
         key = metadata.get("key", path.stem).strip()

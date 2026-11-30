@@ -476,7 +476,7 @@ struct ContentView: View {
                     Button(meeting.raw ? "整理逐字稿" : "轉錄並整理", action: desk.run).buttonStyle(.borderedProminent).tint(accent)
                 }
                 Picker("提示詞", selection: $desk.profile) {
-                    Text("選擇提示詞").tag("")
+                    Text(desk.profiles.isEmpty ? "尚未設定提示詞" : "選擇提示詞").tag("")
                     ForEach(desk.profiles.indices, id: \.self) { i in
                         Text(desk.profiles[i]["label"] as? String ?? "").tag(desk.profiles[i]["key"] as? String ?? "")
                     }

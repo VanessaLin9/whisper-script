@@ -101,3 +101,11 @@ Job 的欄位、路徑、hash、outbox result 與匯入限制，請看 [docs/llm
 ## 轉寫命令列入口
 
 從 repo 根目錄可直接執行 `python3 -m src.workflow_cli transcribe-english`（互動輸入既有音檔）或 `python3 -m src.workflow_cli multi-lang <segments_folder>`（批次轉寫 `segment_*.wav`）。這兩個 Python 入口不需要 Bash；`scripts/transcribe-english.sh` 與 `scripts/multi-lang.sh` 保留為 macOS 上的薄包裝。環境設定仍從 repo `.env` 讀取，輸出及失敗紀錄沿用既有位置。
+
+## 不可公開的資訊
+
+Notion 頁面與資料庫的 ID、連結、data source ID、工作區名稱、私人的頁面或資料庫名稱、提示詞內文與識別資訊（標籤、page ID），以及公司內部詞彙，都不能進 git。這項規則適用於程式碼、註解、文件、測試資料、設定檔、範例檔、commit 訊息、PR 標題與描述、issue、release notes。
+
+需要這些資料時，放在不追蹤的本機設定，例如 `<config_dir>/prompt_sources.json`（Mac 開發模式為 `.local/prompt_sources.json`）或環境變數；repo 只放 `config/prompt_sources.example.json` 之類含明顯假值的範例。測試只能用全零 UUID、`example-page-id`、`https://example.invalid/page` 等假資料。Agent 撰寫 commit 訊息、PR 描述或 release notes 時，只用需求單名描述需求，不貼頁面連結或 ID。
+
+提示詞筆記位於本機資料目錄的 `prompt_notes/`（Mac 開發模式為 `.local/prompt_notes/`）。front matter 使用 `key`、`title`、`page_id`、`synced_at`；沒有筆記時，Desk 選單為空且清洗交接停用，pipeline 仍保留 `new`。

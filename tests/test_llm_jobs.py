@@ -36,7 +36,7 @@ class CleanJobContractTests(unittest.TestCase):
         }
         self.paths["prepared"].write_text("準備好的逐字稿內容，足夠做長度比較。", encoding="utf-8")
         self.paths["srt"].write_text("1\n00:00:00,000 --> 00:00:01,000\n準備好的逐字稿\n", encoding="utf-8")
-        self.profile = self.root / "inno.md"
+        self.profile = self.root / "example.md"
         self.profile.write_text("private vocabulary", encoding="utf-8")
         self.outbox = self.root / ".llm_jobs" / "outbox"
         self.outbox.mkdir(parents=True)
@@ -44,7 +44,7 @@ class CleanJobContractTests(unittest.TestCase):
     def job(self):
         return build_clean_job(
             job_id="clean-test", meeting_dir=self.meeting, meeting_title="示範會議",
-            profile_key="inno", profile_path=self.profile, paths=self.paths,
+            profile_key="example", profile_path=self.profile, paths=self.paths,
             outbox_dir=self.outbox, created_at="2026-09-25T09:00:00+08:00",
         )
 
@@ -138,7 +138,7 @@ class CleanJobContractTests(unittest.TestCase):
         spec.write_text("規格\n", encoding="utf-8")
         job = build_notes_job(
             job_id="notes-test", meeting_dir=self.meeting, meeting_title="示範會議",
-            profile_key="inno", profile_path=self.profile, cleaned_path=cleaned,
+            profile_key="example", profile_path=self.profile, cleaned_path=cleaned,
             specification_path=spec, outbox_dir=self.outbox, created_at="2026-09-25T09:00:00+08:00",
         )
         outside = self.root / "coverage.json"
@@ -198,7 +198,7 @@ class CleanJobContractTests(unittest.TestCase):
         spec.write_text("規格\n", encoding="utf-8")
         notes = build_notes_job(
             job_id="notes-test", meeting_dir=self.meeting, meeting_title="示範會議",
-            profile_key="inno", profile_path=self.profile, cleaned_path=cleaned,
+            profile_key="example", profile_path=self.profile, cleaned_path=cleaned,
             specification_path=spec, outbox_dir=self.outbox, created_at="2026-09-25T09:00:00+08:00",
         )
         foreign = self.root / "other" / ".llm_jobs" / "outbox"

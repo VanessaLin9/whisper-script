@@ -122,6 +122,14 @@ class WebUITests(unittest.TestCase):
         self.assertEqual(status,200)
         self.assertIn('Meeting Desk'.encode(),raw)
 
+    def test_prompt_hint_distinguishes_unselected_from_unavailable(self):
+        source = (Path(__file__).resolve().parents[1] / 'src' / 'web_ui' / 'static' / 'app.js').read_text(encoding='utf-8')
+        update_actions = source.split('function updateActions() {', 1)[1].split('async function choose(id) {', 1)[0]
+        self.assertIn("hasProfiles=(environment?.profiles||[]).some(profile=>profile.available)", update_actions)
+        self.assertNotIn('environment.profiles', update_actions)
+        self.assertIn("!ready?(hasProfiles?'請先選擇可用的提示詞，才能建立 LLM 工作。':'尚未設定提示詞", source)
+        self.assertIn("(environment.profiles||[]).some(profile=>profile.available)?'選擇提示詞':'尚未設定提示詞'", source)
+
     def test_process_progress_and_cancellation(self):
         folder = self.root / 'sample'
         folder.mkdir(parents=True)

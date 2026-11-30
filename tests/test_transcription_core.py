@@ -255,12 +255,12 @@ class TranscriptionCoreTests(unittest.TestCase):
             threads=4,
             output_base=Path("out/base"),
             outputs=frozenset({ArtifactKind.TXT}),
-            prompt="Inno Group AI Team; Chronos; Athena; GitLab",
+            prompt="example Group 團隊; ProjectX; ProjectX; GitLab",
         )
         self.assertIn("--prompt", command)
         self.assertEqual(
             command[command.index("--prompt") + 1],
-            "Inno Group AI Team; Chronos; Athena; GitLab",
+            "example Group 團隊; ProjectX; ProjectX; GitLab",
         )
 
     def test_build_whisper_command_omits_empty_prompt(self) -> None:

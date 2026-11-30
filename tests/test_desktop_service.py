@@ -24,7 +24,7 @@ class DesktopTests(unittest.TestCase):
         self.repo = self.home / "repo"
         self.repo.mkdir()
         self.root = self.home / "meetings"
-        self.whisper = self.home / "whisper"
+        self.whisper = self.home / "other"
         (self.whisper / "models").mkdir(parents=True)
         (self.whisper / "models/ggml-medium.bin").write_bytes(b"model")
         (self.whisper / "build/bin").mkdir(parents=True)
@@ -40,7 +40,7 @@ class DesktopTests(unittest.TestCase):
         self.notes = self.home / "notes"
         self.notes.mkdir()
         (self.notes / "test.md").write_text("---\nkey: test\ntitle: 測試提示詞\n---\nprivate vocabulary", encoding="utf-8")
-        (self.notes / "whisper.md").write_text("---\nkey: whisper\ntitle: whisper 提示詞\n---\nwhisper vocabulary", encoding="utf-8")
+        (self.notes / "other.md").write_text("---\nkey: other\ntitle: 其他提示詞\n---\nother vocabulary", encoding="utf-8")
         self.profiles = patch.dict(os.environ, {"PROMPT_NOTES_DIR": str(self.notes)})
         self.profiles.start()
         self.addCleanup(self.profiles.stop)
@@ -94,6 +94,17 @@ class DesktopTests(unittest.TestCase):
         folder = self.add()
         self.service.process(str(folder))
         return folder
+
+    def test_empty_prompt_directory_disables_handoff(self):
+        empty = self.home / "empty-notes"
+        empty.mkdir()
+        with patch.dict(os.environ, {"PROMPT_NOTES_DIR": str(empty)}):
+            self.assertEqual(self.service.environment()["profiles"], [])
+            folder = self.add()
+            self.service.process(str(folder))
+            self.assertTrue(self.service.preview(str(folder), "prepared")["text"])
+            with self.assertRaisesRegex(ValueError, "尚未設定或選擇提示詞"):
+                self.service.handoff(str(folder), "")
 
     def test_medium_default_and_settings_persist(self):
         self.assertEqual(self.service.settings["model"], "medium")
@@ -232,7 +243,7 @@ class DesktopTests(unittest.TestCase):
 
     def test_summary_rebuilds_notes_job_for_different_profile_and_stales_old(self):
         folder, first = self._reviewed_folder_with_notes_job()
-        second = self.service.handoff(str(folder), "whisper", summary=True)
+        second = self.service.handoff(str(folder), "other", summary=True)
 
         self.assertFalse(second["deduplicated"])
         self.assertNotEqual(first["job_id"], second["job_id"])
@@ -260,7 +271,7 @@ class DesktopTests(unittest.TestCase):
         job_path.write_text(json.dumps(job), encoding="utf-8")
 
         with self.assertRaisesRegex(ValueError, "不同提示詞.*正在執行"):
-            self.service.handoff(str(folder), "whisper", summary=True)
+            self.service.handoff(str(folder), "other", summary=True)
         self.assertEqual(read_json(job_path)["status"], "running")
         self.assertEqual(read_json(folder / "desktop_state.json")["profile"], "test")
 
@@ -285,7 +296,7 @@ class DesktopTests(unittest.TestCase):
         cleaned = self.home / "clean.txt"
         cleaned.write_text(self.service.paths(folder)["prepared"].read_text(encoding="utf-8"), encoding="utf-8")
         self.service.import_cleaned(str(folder), str(cleaned))
-        self.edit(folder, "cleaned", cleaned.read_text(encoding="utf-8") + " 人工訂正 Athena。")
+        self.edit(folder, "cleaned", cleaned.read_text(encoding="utf-8") + " 人工訂正 ProjectX。")
 
         self.service.review(str(folder))
 
@@ -374,7 +385,7 @@ class DesktopTests(unittest.TestCase):
         folder = self.prepared()
         paths = self.service.paths(folder)
         before = {k: digest(p) for k, p in paths.items() if p.is_file()}
-        text = "人工修正 Athena API 名稱，保留繁體中文。"
+        text = "人工修正 ProjectX API 名稱，保留繁體中文。"
         result = self.edit(folder, "prepared", text)
         self.assertEqual(result["kind"], "corrected")
         self.assertTrue(result["meeting"]["corrected"])
@@ -458,7 +469,7 @@ class DesktopTests(unittest.TestCase):
         output.write_text(self.service.preview(str(folder), "prepared")["text"])
         self.service.import_cleaned(str(folder), str(output))
         self.service.review(str(folder))
-        self.edit(folder, "prepared", "訂正後內容，有新專有名詞 Athena。")
+        self.edit(folder, "prepared", "訂正後內容，有新專有名詞 ProjectX。")
         self.assertFalse(self.service.row(folder)["reviewed"])
         with self.assertRaises(ValueError): self.service.review(str(folder))
         with self.assertRaises(ValueError): self.service.import_cleaned(str(folder), str(output))
@@ -473,7 +484,7 @@ class DesktopTests(unittest.TestCase):
         self.service.review(str(folder))
         original_path = self.service.paths(folder)["cleaned"]
         before = original_path.read_bytes()
-        edited = output.read_text() + " 加入人工訂正專有名詞 Athena。"
+        edited = output.read_text() + " 加入人工訂正專有名詞 ProjectX。"
         self.edit(folder, "cleaned", edited)
         self.assertFalse(self.service.row(folder)["reviewed"])
         self.assertEqual(original_path.read_bytes(), before)
@@ -563,7 +574,7 @@ class DesktopTests(unittest.TestCase):
 
     def test_clean_job_imports_outbox_without_embedding_transcript(self):
         folder = self.prepared()
-        (folder / "meeting_vocab.md").write_text("Athena\n", encoding="utf-8")
+        (folder / "meeting_vocab.md").write_text("ProjectX\n", encoding="utf-8")
         raw = self.service.paths(folder)["raw"].read_bytes()
         packet = self.service.handoff(str(folder), "test")
         job = self.write_outbox(packet, self.service.paths(folder)["prepared"].read_text(encoding="utf-8") + "。")
@@ -850,7 +861,7 @@ class DesktopTests(unittest.TestCase):
         items = job["segments"]["items"]
         self.assertEqual(len(items), 7)
         self.assertIn("[前段上下文", Path(items[1]["path"]).read_text(encoding="utf-8"))
-        bodies = [f"核心{item['output_order']} 保留問答與專有名詞 Athena。" for item in items]
+        bodies = [f"核心{item['output_order']} 保留問答與專有名詞 ProjectX。" for item in items]
         returned = []
         for item, body in zip(items, bodies):
             out = Path(item["outbox_path"])

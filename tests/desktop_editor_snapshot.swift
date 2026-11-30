@@ -11,7 +11,7 @@ struct EditorSnapshot {
         app.setActivationPolicy(.accessory)
         let desk = Desk()
         let cues = [
-            SubtitleCue(["id": 0, "number": "1", "time": "00:00:01,250 --> 00:00:04,500", "text": "今天先確認 Athena API 的測試結果。"]),
+            SubtitleCue(["id": 0, "number": "1", "time": "00:00:01,250 --> 00:00:04,500", "text": "今天先確認 ProjectX API 的測試結果。"]),
             SubtitleCue(["id": 1, "number": "2", "time": "00:00:05,000 --> 00:00:08,990", "text": "這個版本已修正連線問題，下一步驗證錯誤重試。"]),
             SubtitleCue(["id": 2, "number": "3", "time": "00:00:09,500 --> 00:00:13,000", "text": "專有名詞請保留英文，其餘使用繁體中文。"]),
         ]
