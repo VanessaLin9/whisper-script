@@ -60,11 +60,11 @@ class TranscriptionCliTests(unittest.TestCase):
                 "--model-path", "/tmp/model.bin",
                 "--whisper-cli", "/tmp/whisper-cli",
                 "--threads", "4",
-                "--prompt", "Inno Group AI Team; Chronos; Athena",
+                "--prompt", "example Group 團隊; ProjectX; ProjectX",
             ]
         )
         request = request_from_args(args)
-        self.assertEqual(request.prompt, "Inno Group AI Team; Chronos; Athena")
+        self.assertEqual(request.prompt, "example Group 團隊; ProjectX; ProjectX")
 
     def test_request_from_args_maps_artifact_basename(self) -> None:
         parser = build_parser()

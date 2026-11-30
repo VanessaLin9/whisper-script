@@ -54,7 +54,7 @@ function renderMeetings() {
 }
 function updateActions() {
   if(!selected) return;
-  const m=selected, ready=!!$('profile').value;
+  const m=selected, ready=!!$('profile').value, hasProfiles=(environment?.profiles||[]).some(profile=>profile.available);
   $('process').hidden=!!m.prepared;
   $('process').textContent=m.raw?'整理逐字稿':'轉錄並整理';
   $('cleanActions').hidden=!m.prepared;
@@ -67,7 +67,7 @@ function updateActions() {
   $('handoffNotes').hidden=!m.reviewed;
   $('handoffNotes').disabled=!ready;
   $('importNotes').hidden=!m.reviewed;
-  $('actionHint').textContent=!m.prepared?'先完成轉錄與預清洗，再進行清洗交接。':!ready?'請先選擇可用的提示詞，才能建立 LLM 工作。':m.cleaned&&!m.reviewed?'請對照原始稿與清洗稿，再確認內容。':m.reviewed?'清洗稿已確認，可以準備或匯入會議記錄工作。':'清洗工作完成後，從 outbox 匯入結果。';
+  $('actionHint').textContent=!m.prepared?'先完成轉錄與預清洗，再進行清洗交接。':!ready?(hasProfiles?'請先選擇可用的提示詞，才能建立 LLM 工作。':'尚未設定提示詞；請在本機提示詞目錄新增筆記，才能建立清洗工作。'):m.cleaned&&!m.reviewed?'請對照原始稿與清洗稿，再確認內容。':m.reviewed?'清洗稿已確認，可以準備或匯入會議記錄工作。':'清洗工作完成後，從 outbox 匯入結果。';
   for(const [id,done] of [['step1',true],['step2',m.prepared],['step3',m.cleaned],['step4',m.reviewed]]) $(id).classList.toggle('done',!!done);
   for(const button of $('kinds').querySelectorAll('button')) {
     const kind=button.dataset.kind; const available=kind==='srt'?m.raw:!!m[kind];
@@ -111,7 +111,7 @@ async function loadEnvironment() {
   environment=await action('environment'); const s=environment.settings;
   $('outputRoot').value=s.output_root||''; $('whisperRoot').value=s.whisper_root||''; $('model').value=s.model||'base'; $('threads').value=s.threads||'';
   $('checks').replaceChildren(...(environment.checks||[]).map(c=>el('p',(c.ok?'✓ ':'✕ ')+c.name,c.ok?'check-ok':'check-error')));
-  const previous=$('profile').value; $('profile').replaceChildren(); const empty=el('option','選擇提示詞'); empty.value=''; $('profile').append(empty);
+  const previous=$('profile').value; $('profile').replaceChildren(); const empty=el('option',(environment.profiles||[]).some(profile=>profile.available)?'選擇提示詞':'尚未設定提示詞'); empty.value=''; $('profile').append(empty);
   for(const profile of environment.profiles||[]) { const option=el('option',profile.label); option.value=profile.key; option.disabled=!profile.available; $('profile').append(option); }
   $('profile').value=[...$('profile').options].some(o=>o.value===previous&&!o.disabled)?previous:'';
   updateActions();

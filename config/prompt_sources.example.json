@@ -1,0 +1,10 @@
+{
+  "notes": [
+    {
+      "key": "example",
+      "title": "範例提示詞",
+      "page_id": "example-page-id",
+      "filename": "example.md"
+    }
+  ]
+}

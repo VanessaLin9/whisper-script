@@ -1,12 +1,7 @@
 #!/usr/bin/env python3
-"""Sync Notion prompt notes into the private local prompt registry.
+"""將本機清單指定的提示詞頁面同步到不追蹤的筆記目錄。
 
-The generated Markdown files contain domain vocabulary and are written below
-``.local/prompt_notes`` (ignored by git).  Use a Notion integration token in
-``NOTION_TOKEN`` or pass ``--token``; the token is never written to output.
-
-Example:
-    NOTION_TOKEN=... python3 scripts/sync_prompt_notes.py
+使用前請設定 ``NOTION_TOKEN`` 環境變數；權杖不接受命令列參數，也不會寫入筆記。
 """
 
 from __future__ import annotations
@@ -24,11 +19,14 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from src.platform_support import config_dir, data_dir
+
 
 DEFAULT_API_VERSION = "2022-06-28"
 REPO_ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_REGISTRY = REPO_ROOT / "config" / "prompt_sources.json"
-DEFAULT_OUTPUT_DIR = REPO_ROOT / ".local" / "prompt_notes"
+DEFAULT_REGISTRY = config_dir(REPO_ROOT) / "prompt_sources.json"
+DEFAULT_OUTPUT_DIR = data_dir(REPO_ROOT) / "prompt_notes"
 UUID_RE = re.compile(
     r"(?P<uuid>(?:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|[0-9a-f]{8}(?:-[0-9a-f]{4}){2}-[0-9a-f]{16}))$",
     re.IGNORECASE,
@@ -66,12 +64,12 @@ def _request_json(
     except urllib.error.HTTPError as exc:
         detail = exc.read().decode("utf-8", errors="replace")
         raise NotionSyncError(
-            f"Notion API returned HTTP {exc.code}: {detail[:500]}"
+            f"Notion API 回傳 HTTP {exc.code}: {detail[:500]}"
         ) from exc
     except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
-        raise NotionSyncError(f"Unable to read Notion API: {exc}") from exc
+        raise NotionSyncError(f"無法讀取 Notion API： {exc}") from exc
     if not isinstance(payload, dict):
-        raise NotionSyncError("Notion API returned an unexpected response")
+        raise NotionSyncError("Notion API 回傳非預期格式")
     return payload
 
 
@@ -162,7 +160,6 @@ def _render_note(
     key: str,
     title: str,
     page_id: str,
-    page_url: str,
     page: dict[str, Any],
     body: list[str],
 ) -> str:
@@ -172,12 +169,10 @@ def _render_note(
         "---\n"
         f"key: {key}\n"
         f"title: {title}\n"
-        f"source: {page_url}\n"
         f"page_id: {page_id}\n"
         f"synced_at: {synced_at}\n"
         "---\n\n"
         f"# {title}\n\n"
-        f"> Source: [{_page_title(page)}]({page_url})\n\n"
         f"{content}\n"
     )
 
@@ -195,7 +190,6 @@ def _sync_one(
     api_page_id = _api_page_id(page_id)
     title = note.get("title") or key
     filename = note.get("filename") or f"{key}.md"
-    page_url = f"https://app.notion.com/p/{page_id.replace('-', '')}"
     page = _request_json(
         "https://api.notion.com/v1/pages/" + urllib.parse.quote(api_page_id, safe=""),
         token=token,
@@ -206,13 +200,12 @@ def _sync_one(
         key=key,
         title=title,
         page_id=page_id,
-        page_url=page_url,
         page=page,
         body=body,
     )
     destination = (output_dir / filename).resolve()
     if destination.parent != output_dir.resolve():
-        raise NotionSyncError(f"Registry filename escapes output directory: {filename}")
+        raise NotionSyncError(f"輸出檔名超出提示詞目錄：{filename}")
     if not dry_run:
         output_dir.mkdir(parents=True, exist_ok=True)
         with tempfile.NamedTemporaryFile(
@@ -230,14 +223,13 @@ def _sync_one(
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, epilog="請先設定 NOTION_TOKEN 環境變數；不接受命令列權杖。")
     parser.add_argument("--registry", type=Path, default=DEFAULT_REGISTRY)
     parser.add_argument("--output-dir", type=Path, default=DEFAULT_OUTPUT_DIR)
-    parser.add_argument("--key", action="append", help="Sync only this registry key (repeatable)")
-    parser.add_argument("--page-id", help="Sync one page ID without using the registry")
-    parser.add_argument("--title", help="Title used with --page-id")
-    parser.add_argument("--filename", help="Output filename used with --page-id")
-    parser.add_argument("--token", help="Notion integration token (prefer NOTION_TOKEN)")
+    parser.add_argument("--key", action="append", help="只同步指定代號，可重複使用")
+    parser.add_argument("--page-id", help="不使用本機清單，直接同步指定頁面")
+    parser.add_argument("--title", help="搭配 --page-id 使用的筆記標題")
+    parser.add_argument("--filename", help="搭配 --page-id 使用的輸出檔名")
     parser.add_argument("--api-version", default=DEFAULT_API_VERSION)
     parser.add_argument("--dry-run", action="store_true")
     return parser
@@ -247,29 +239,26 @@ def _load_registry(path: Path) -> list[dict[str, str]]:
     try:
         payload = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
-        raise NotionSyncError(f"Invalid prompt registry: {path}: {exc}") from exc
+        raise NotionSyncError(f"找不到或無法讀取本機提示詞清單：{path}。請複製 config/prompt_sources.example.json 到本機設定目錄的 prompt_sources.json，填入自己的資料。") from exc
     notes = payload.get("notes")
     if not isinstance(notes, list) or not all(isinstance(item, dict) for item in notes):
-        raise NotionSyncError(f"Prompt registry must contain a notes list: {path}")
+        raise NotionSyncError(f"本機提示詞清單需包含 notes 陣列：{path}")
+    for item in notes:
+        if not all(isinstance(item.get(field), str) and item[field].strip() for field in ("key", "page_id")):
+            raise NotionSyncError("本機提示詞清單每筆資料都需要 key 與 page_id")
     return [{str(key): str(value) for key, value in item.items()} for item in notes]
 
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
-    token = (args.token or os.getenv("NOTION_TOKEN") or "").strip()
-    if not token:
-        print("[!] Set NOTION_TOKEN or pass --token; the token is never stored in notes.", file=sys.stderr)
-        return 2
     try:
         if args.page_id:
-            notes = [
-                {
-                    "key": args.key[0] if args.key else Path(args.filename or "prompt.md").stem,
-                    "title": args.title or args.page_id,
-                    "page_id": args.page_id,
-                    "filename": args.filename or f"{Path(args.page_id).stem}.md",
-                }
-            ]
+            notes = [{
+                "key": args.key[0] if args.key else Path(args.filename or "prompt.md").stem,
+                "title": args.title or args.page_id,
+                "page_id": args.page_id,
+                "filename": args.filename or f"{Path(args.page_id).stem}.md",
+            }]
         else:
             notes = _load_registry(args.registry)
             if args.key:
@@ -277,9 +266,12 @@ def main(argv: list[str] | None = None) -> int:
                 notes = [note for note in notes if note.get("key") in wanted]
                 missing = wanted - {note.get("key") for note in notes}
                 if missing:
-                    raise NotionSyncError("Unknown prompt key(s): " + ", ".join(sorted(missing)))
+                    raise NotionSyncError("找不到提示詞代號：" + ", ".join(sorted(missing)))
         if not notes:
-            raise NotionSyncError("No prompt notes selected")
+            raise NotionSyncError("沒有選取提示詞筆記")
+        token = (os.getenv("NOTION_TOKEN") or "").strip()
+        if not token:
+            raise NotionSyncError("請設定 NOTION_TOKEN 環境變數。")
         for note in notes:
             destination = _sync_one(
                 note,
@@ -288,7 +280,7 @@ def main(argv: list[str] | None = None) -> int:
                 output_dir=args.output_dir.expanduser().resolve(),
                 dry_run=args.dry_run,
             )
-            action = "would write" if args.dry_run else "wrote"
+            action = "將寫入" if args.dry_run else "已寫入"
             print(f"[✓] {action} {destination}")
         return 0
     except (NotionSyncError, OSError, ValueError) as exc:

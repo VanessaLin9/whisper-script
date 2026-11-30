@@ -2,6 +2,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from src.meeting_pipeline import (
     PROMPT_PROFILES,
@@ -25,6 +26,9 @@ class MeetingPipelineTests(unittest.TestCase):
 
     def setUp(self):
         self.temp_dir = tempfile.TemporaryDirectory()
+        self.profile_patch = patch.dict(PROMPT_PROFILES, {"example": {"label": "範例", "source": "example-page-id"}}, clear=True)
+        self.profile_patch.start()
+        self.addCleanup(self.profile_patch.stop)
 
     def tearDown(self):
         self.temp_dir.cleanup()
@@ -41,12 +45,12 @@ class MeetingPipelineTests(unittest.TestCase):
         root = self._workspace()
         candidate = discover_meetings(root)[0]
         state, state_path, result = run_pipeline(
-            candidate, prompt_profile="inno", mode="full"
+            candidate, prompt_profile="example", mode="full"
         )
         self.assertEqual(result["status"], "created")
         self.assertTrue(candidate.prepared.exists())
         self.assertTrue(state_path.exists())
-        self.assertEqual(state["prompt_profile"]["name"], "inno")
+        self.assertEqual(state["prompt_profile"]["name"], "example")
         self.assertEqual(state["pipeline"]["next_stage"], "clean_transcript")
         self.assertEqual(state["artifacts"]["cleaning_input"], str(candidate.prepared))
         payload = json.loads(state_path.read_text(encoding="utf-8"))
@@ -55,16 +59,16 @@ class MeetingPipelineTests(unittest.TestCase):
     def test_pipeline_is_fail_closed_for_existing_state_without_force(self):
         root = self._workspace()
         candidate = discover_meetings(root)[0]
-        run_pipeline(candidate, prompt_profile="whisper", mode="preclean")
+        run_pipeline(candidate, prompt_profile="example", mode="preclean")
         with self.assertRaises(FileExistsError):
-            run_pipeline(candidate, prompt_profile="whisper", mode="preclean")
+            run_pipeline(candidate, prompt_profile="example", mode="preclean")
 
     def test_unknown_prompt_profile_rejected(self):
         root = self._workspace()
         candidate = discover_meetings(root)[0]
         with self.assertRaises(RuntimeError):
             build_state(candidate, "unknown", "full")
-        self.assertIn("inno", PROMPT_PROFILES)
+        self.assertIn("example", PROMPT_PROFILES)
 
 
 if __name__ == "__main__":
