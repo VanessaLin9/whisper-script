@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import IO, Protocol, TextIO
 
 from src.common import CancellationToken, OperationCancelled
+from src.platform_support import subprocess_window_flags
 
 # Bound retained diagnostics so long-running whisper/ffmpeg jobs cannot grow
 # unbounded in-process buffers. Interactive streaming still forwards live lines.
@@ -125,6 +126,7 @@ def _run_cancellable_popen(
     use_process_group = sys.platform != "win32"
     if use_process_group:
         popen_kwargs["start_new_session"] = True
+    popen_kwargs.update(subprocess_window_flags())
 
     proc = process_factory(**popen_kwargs)
     assert proc.stdout is not None
@@ -250,6 +252,7 @@ class DefaultSubprocessRunner:
                 capture_output=True,
                 text=True,
                 check=False,
+                **subprocess_window_flags(),
             )
             return CommandResult(
                 returncode=completed.returncode,

@@ -217,7 +217,8 @@ class WebUITests(unittest.TestCase):
         fake_webview = types.SimpleNamespace(
             create_window=lambda *args, **kwargs: calls.append(('window',args,kwargs)),
             start=lambda: calls.append(('start',)))
-        with patch.dict('sys.modules', {'webview':fake_webview}), \
+        with tempfile.TemporaryDirectory() as tmp, patch.dict('os.environ', {'WHISPER_SCRIPT_DATA_DIR':tmp}), \
+             patch.dict('sys.modules', {'webview':fake_webview}), \
              patch.object(entry, 'WebServer', FakeServer), \
              patch.object(entry.webbrowser, 'open') as browser:
             self.assertEqual(entry.main(['--app']), 0)

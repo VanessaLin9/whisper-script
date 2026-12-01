@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import contextlib
+import ctypes
 import os
 import shutil
 import subprocess
@@ -32,13 +33,49 @@ def is_macos() -> bool:
     return sys.platform == "darwin"
 
 
+def is_frozen() -> bool:
+    return bool(getattr(sys, "frozen", False))
+
+
+def resource_dir() -> Path:
+    return Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parents[1]))
+
+
+def subprocess_window_flags() -> dict[str, int]:
+    return {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)} if is_windows() else {}
+
+
+def _windows_documents() -> Path:
+    from ctypes import wintypes
+    # FOLDERID_Documents, expressed as bytes to keep the Windows API boundary local.
+    class GUID(ctypes.Structure):
+        _fields_ = [("Data1", wintypes.DWORD), ("Data2", wintypes.WORD),
+                    ("Data3", wintypes.WORD), ("Data4", ctypes.c_ubyte * 8)]
+    folder = GUID(0xFDD39AD0, 0x238F, 0x46AF,
+                  (ctypes.c_ubyte * 8)(0xAD, 0xB4, 0x6C, 0x85, 0x48, 0x03, 0x69, 0xC7))
+    result = ctypes.c_void_p()
+    status = ctypes.windll.shell32.SHGetKnownFolderPath(ctypes.byref(folder), 0, None, ctypes.byref(result))
+    if status != 0:
+        raise OSError(status, "無法取得文件資料夾。")
+    try:
+        return Path(ctypes.wstring_at(result))
+    finally:
+        ctypes.windll.ole32.CoTaskMemFree(result)
+
+
 def default_meeting_root() -> Path:
     """回傳不含環境覆寫的預設會議根目錄。"""
+    if is_frozen() and is_windows():
+        return _windows_documents() / "MeetingRecords"
     return Path.home() / "MeetingRecords"
 
 
 def config_dir(repo: Path) -> Path:
     """回傳設定目錄；macOS/Linux 維持 repo 內 `.local`。"""
+    if is_frozen() and is_macos():
+        return Path.home() / "Library" / "Application Support" / "Meeting Desk"
+    if is_frozen() and is_windows():
+        return Path(os.getenv("APPDATA") or (Path.home() / "AppData" / "Roaming")) / "WhisperScript"
     configured = os.getenv("WHISPER_SCRIPT_CONFIG_DIR")
     if configured:
         return _expand_path(configured)
@@ -49,6 +86,10 @@ def config_dir(repo: Path) -> Path:
 
 def data_dir(repo: Path) -> Path:
     """回傳資料目錄；macOS/Linux 維持 repo 內 `.local`。"""
+    if is_frozen() and is_macos():
+        return Path.home() / "Library" / "Application Support" / "Meeting Desk"
+    if is_frozen() and is_windows():
+        return Path(os.getenv("LOCALAPPDATA") or (Path.home() / "AppData" / "Local")) / "WhisperScript"
     configured = os.getenv("WHISPER_SCRIPT_DATA_DIR")
     if configured:
         return _expand_path(configured)
@@ -142,7 +183,7 @@ def find_executable(
 def copy_to_clipboard(text: str) -> None:
     """複製文字；Windows `clip` 以 UTF-16LE 接收輸入。"""
     if is_windows():
-        subprocess.run(["clip"], input=text.encode("utf-16le"), check=True)
+        subprocess.run(["clip"], input=text.encode("utf-16le"), check=True, **subprocess_window_flags())
     else:
         subprocess.run(["pbcopy"], input=text.encode("utf-8"), check=True)
 
@@ -156,4 +197,13 @@ def show_in_folder(path: Path) -> None:
         command = ["open", "-R", str(target)] if target.is_file() else ["open", str(target)]
     else:
         command = ["xdg-open", str(target)]
-    subprocess.run(command, check=True)
+    subprocess.run(command, check=True, **subprocess_window_flags())
+
+
+def show_instance_message(message: str) -> None:
+    """讓無主控台的打包程式顯示單一實例提醒。"""
+    if is_windows():
+        ctypes.windll.user32.MessageBoxW(None, message, "Meeting Desk", 0x40)
+    elif is_macos():
+        subprocess.run(["osascript", "-e", f'display alert "Meeting Desk" message "{message}"'],
+                       check=False, capture_output=True)
