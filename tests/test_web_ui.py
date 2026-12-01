@@ -7,7 +7,7 @@ import threading
 import unittest
 import types
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from src.desktop.service import DesktopService
 from src.web_ui.server import WebServer
@@ -39,6 +39,7 @@ class WebUITests(unittest.TestCase):
         self.server.service_factory = service_factory
         self.server.process_lock = threading.Lock()
         self.server.processes = {}
+        self.server.window_controls = None
         self.port = 8765
         self.host = '127.0.0.1:8765'
 
@@ -89,6 +90,50 @@ class WebUITests(unittest.TestCase):
             status, _ = self.request('POST','/api/action',{'action':'list'},self.server.token,host,origin)
             self.assertEqual(status,403)
 
+    def test_window_controls_require_app_registration_token_and_same_origin(self):
+        controls = {'close': Mock(), 'cancel_close': Mock(), 'destroy': Mock()}
+        for path in ('/api/window/close', '/api/window/cancel-close'):
+            status, _ = self.request('POST', path, {}, self.server.token)
+            self.assertEqual(status, 404)
+        self.server.window_controls = controls
+        for path in ('/api/window/close', '/api/window/cancel-close'):
+            for token in (None, 'wrong'):
+                status, _ = self.request('POST', path, {}, token)
+                self.assertEqual(status, 401)
+            for host, origin in [(f'evil.example:{self.port}', None),
+                                 (self.host, 'https://evil.example'),
+                                 (self.host, f'http://localhost:{self.port}')]:
+                status, _ = self.request('POST', path, {}, self.server.token, host, origin)
+                self.assertEqual(status, 403)
+        controls['close'].assert_not_called()
+        controls['cancel_close'].assert_not_called()
+        controls['destroy'].assert_not_called()
+
+    def test_window_close_responds_before_destroy_on_another_thread(self):
+        calls = []
+        destroyed = threading.Event()
+        release_destroy = threading.Event()
+        request_thread = threading.current_thread()
+        destroy_threads = []
+        def close():
+            calls.append('cancel')
+        def destroy():
+            calls.append('destroy')
+            destroy_threads.append(threading.current_thread())
+            destroyed.set()
+            release_destroy.wait(2)
+        self.server.window_controls = {'close': close, 'cancel_close': Mock(), 'destroy': destroy}
+        try:
+            status, raw = self.request('POST', '/api/window/close', {}, self.server.token,
+                                       origin='http://' + self.host)
+            self.assertEqual(status, 200)
+            self.assertTrue(json.loads(raw)['ok'])
+            self.assertTrue(destroyed.wait(2))
+            self.assertEqual(calls[0], 'cancel')
+            self.assertIsNot(destroy_threads[0], request_thread)
+        finally:
+            release_destroy.set()
+
     def test_read_only_actions(self):
         for action, key in [('list','meetings'),('list_jobs','jobs'),('environment','settings')]:
             status, raw = self.request('POST','/api/action',{'action':action},self.server.token,
@@ -129,6 +174,12 @@ class WebUITests(unittest.TestCase):
         self.assertNotIn('environment.profiles', update_actions)
         self.assertIn("!ready?(hasProfiles?'請先選擇可用的提示詞，才能建立 LLM 工作。':'尚未設定提示詞", source)
         self.assertIn("(environment.profiles||[]).some(profile=>profile.available)?'選擇提示詞':'尚未設定提示詞'", source)
+
+    def test_close_confirmation_uses_local_api(self):
+        source = (Path(__file__).resolve().parents[1] / 'src' / 'web_ui' / 'static' / 'app.js').read_text(encoding='utf-8')
+        self.assertNotIn('pywebview.api', source)
+        self.assertIn("api('/api/window/close',{})", source)
+        self.assertIn("api('/api/window/cancel-close',{})", source)
 
     def test_process_progress_and_cancellation(self):
         folder = self.root / 'sample'

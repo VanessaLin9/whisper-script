@@ -168,21 +168,21 @@ class PackagingTests(unittest.TestCase):
         closing, window, server = self._run_fake_window(active=True)
         calls = []
         server.cancel_processes.side_effect = lambda: calls.append('cancel')
-        window.destroy.side_effect = lambda: calls.append('destroy')
         self.assertIs(closing(), False)
         self.assertTrue(window.run_js_called.wait(2))
-        window.exposed_close()
-        self.assertEqual(calls, ['cancel', 'destroy'])
+        server.window_controls['close']()
+        self.assertEqual(calls, ['cancel'])
         self.assertIsNot(closing(), False)
         window.run_js.assert_called_once()
+        window.expose.assert_not_called()
 
     def test_cancelled_close_allows_another_confirmation(self):
-        closing, window, _ = self._run_fake_window(active=True)
+        closing, window, server = self._run_fake_window(active=True)
         self.assertIs(closing(), False)
         self.assertTrue(window.run_js_called.wait(2))
         self.assertIs(closing(), False)
         window.run_js.assert_called_once()
-        window.exposed_cancel_close()
+        server.window_controls['cancel_close']()
         self.assertIs(closing(), False)
         self.assertTrue(window.second_run_js_called.wait(2))
         self.assertEqual(window.run_js.call_count, 2)
@@ -204,10 +204,6 @@ class PackagingTests(unittest.TestCase):
                 window.second_run_js_called.set()
         window.run_js.side_effect = record_run_js
         window.events.closing = event
-        def expose(close, cancel_close):
-            window.exposed_close = close
-            window.exposed_cancel_close = cancel_close
-        window.expose.side_effect = expose
         server = Mock()
         server.url = 'http://127.0.0.1:7777/'
         server.has_active_process.return_value = active

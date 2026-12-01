@@ -33,6 +33,7 @@ class WebServer(ThreadingHTTPServer):
         self.service_factory = service_factory
         self.process_lock = threading.Lock()
         self.processes: dict[str, dict] = {}
+        self.window_controls: dict[str, Callable] | None = None
 
     @property
     def url(self) -> str:
@@ -164,7 +165,20 @@ class RequestHandler(BaseHTTPRequestHandler):
             return
         path = urlsplit(self.path).path
         try:
-            if path == "/api/open-logs":
+            if path in ("/api/window/close", "/api/window/cancel-close"):
+                if self.server.window_controls is None:
+                    self._json(404, {"ok": False, "error": "找不到頁面。"})
+                    return
+                self._read_json()
+                if path == "/api/window/close":
+                    self.server.window_controls["close"]()
+                    self._json(200, {"ok": True})
+                    self.wfile.flush()
+                    threading.Thread(target=self.server.window_controls["destroy"], daemon=True).start()
+                else:
+                    self.server.window_controls["cancel_close"]()
+                    self._json(200, {"ok": True})
+            elif path == "/api/open-logs":
                 self._read_json()
                 folder = data_dir(Path(__file__).resolve().parents[2]) / "logs"
                 folder.mkdir(parents=True, exist_ok=True)

@@ -54,17 +54,15 @@ def _serve_app(server, webview) -> None:
                     return False
                 return True
             window.events.closing += closing
-            class CloseBridge:
-                def close(self):
-                    nonlocal close_requested
-                    close_requested = True
-                    server.cancel_processes()
-                    window.destroy()
-                def cancel_close(self):
-                    nonlocal confirmation_open
-                    confirmation_open = False
-            bridge = CloseBridge()
-            window.expose(bridge.close, bridge.cancel_close)
+            def request_close():
+                nonlocal close_requested
+                close_requested = True
+                server.cancel_processes()
+            def cancel_close():
+                nonlocal confirmation_open
+                confirmation_open = False
+            server.window_controls = {"close": request_close, "cancel_close": cancel_close,
+                                      "destroy": window.destroy}
         webview.start()
     except Exception:
         if not is_windows():

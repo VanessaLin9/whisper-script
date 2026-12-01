@@ -9,13 +9,22 @@ const progressLabels = {validate_input:'檢查音訊',check_outputs:'檢查輸�
 const kindLabels = {raw:'原始稿',prepared:'預清洗稿',corrected:'人工訂正',cleaned:'清洗稿',srt:'時間軸'};
 const actionButtons = ['refresh','openImport','welcomeImport','rename','showFolder','process','handoffClean','importJob','importCleaned','review','handoffNotes','importNotes','edit','jobsToggle','refreshJobs','settingsButton','inspect','importAudio','saveRename','saveSettings','saveEdit','submitCleaned','copyFolder'];
 window.meetingDeskConfirmClose = async () => {
-  if(processId && !await ask('關閉 Meeting Desk','轉錄仍在進行。要取消轉錄並關閉視窗嗎？',{danger:true,yes:'取消並關閉'})) { await window.pywebview.api.cancel_close(); return; }
-  if(processId) {
-    await api('/api/process/'+processId+'/cancel',{});
-    $('progress').textContent='正在取消轉錄…';
-    while(processId) await new Promise(resolve=>setTimeout(resolve,200));
+  try {
+    if(processId && !await ask('關閉 Meeting Desk','轉錄仍在進行。要取消轉錄並關閉視窗嗎？',{danger:true,yes:'取消並關閉'})) {
+      await api('/api/window/cancel-close',{});
+      return;
+    }
+    if(processId) {
+      await api('/api/process/'+processId+'/cancel',{});
+      $('progress').textContent='正在取消轉錄…';
+      while(processId) await new Promise(resolve=>setTimeout(resolve,200));
+    }
+    await api('/api/window/close',{});
+  } catch(e) {
+    notify(e.message,'error');
+    try { await api('/api/window/cancel-close',{}); }
+    catch(cancelError) { notify(cancelError.message,'error'); }
   }
-  await window.pywebview.api.close();
 };
 function el(tag, value, className) { const node=document.createElement(tag); node.textContent=value == null ? '' : String(value); if(className) node.className=className; return node; }
 function notify(message, type='info') { $('noticeText').textContent=message; $('notice').dataset.type=type; $('notice').hidden=!message; }
