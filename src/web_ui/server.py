@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hmac
 import json
+import logging
 import secrets
 import threading
 from collections.abc import Callable
@@ -12,6 +13,7 @@ from urllib.parse import urlsplit
 
 from src.common.cancellation import CancellationController, OperationCancelled
 from src.desktop.service import DesktopService, dispatch
+from src.platform_support import data_dir, show_in_folder, is_frozen
 
 STATIC = Path(__file__).with_name("static")
 FILES = {"/": ("index.html", "text/html; charset=utf-8"),
@@ -31,6 +33,7 @@ class WebServer(ThreadingHTTPServer):
         self.service_factory = service_factory
         self.process_lock = threading.Lock()
         self.processes: dict[str, dict] = {}
+        self.window_controls: dict[str, Callable] | None = None
 
     @property
     def url(self) -> str:
@@ -56,6 +59,8 @@ class WebServer(ThreadingHTTPServer):
                 result = dispatch(service, request, state["controller"].token, progress)
                 outcome = {"type": "result", "ok": True, **result}
             except Exception as exc:
+                if is_frozen():
+                    logging.getLogger("meeting_desk.launch").error("轉錄失敗：%s", type(exc).__name__)
                 outcome = {"type": "result", "ok": False,
                            "cancelled": isinstance(exc, OperationCancelled), "error": str(exc)}
             with self.process_lock:
@@ -64,6 +69,16 @@ class WebServer(ThreadingHTTPServer):
 
         threading.Thread(target=worker, daemon=True).start()
         return job_id
+
+    def has_active_process(self) -> bool:
+        with self.process_lock:
+            return any(not state["done"] for state in self.processes.values())
+
+    def cancel_processes(self) -> None:
+        with self.process_lock:
+            controllers = [state["controller"] for state in self.processes.values() if not state["done"]]
+        for controller in controllers:
+            controller.cancel()
 
 
 class RequestHandler(BaseHTTPRequestHandler):
@@ -150,7 +165,26 @@ class RequestHandler(BaseHTTPRequestHandler):
             return
         path = urlsplit(self.path).path
         try:
-            if path == "/api/action":
+            if path in ("/api/window/close", "/api/window/cancel-close"):
+                if self.server.window_controls is None:
+                    self._json(404, {"ok": False, "error": "找不到頁面。"})
+                    return
+                self._read_json()
+                if path == "/api/window/close":
+                    self.server.window_controls["close"]()
+                    self._json(200, {"ok": True})
+                    self.wfile.flush()
+                    threading.Thread(target=self.server.window_controls["destroy"], daemon=True).start()
+                else:
+                    self.server.window_controls["cancel_close"]()
+                    self._json(200, {"ok": True})
+            elif path == "/api/open-logs":
+                self._read_json()
+                folder = data_dir(Path(__file__).resolve().parents[2]) / "logs"
+                folder.mkdir(parents=True, exist_ok=True)
+                show_in_folder(folder)
+                self._json(200, {"ok": True})
+            elif path == "/api/action":
                 request = self._read_json()
                 if request.get("action") == "process":
                     raise ValueError("轉錄請使用可取消的工作介面。")
@@ -176,5 +210,7 @@ class RequestHandler(BaseHTTPRequestHandler):
         except (ValueError, TypeError, json.JSONDecodeError) as exc:
             self._json(400, {"type": "result", "ok": False, "error": str(exc)})
         except Exception as exc:
+            if is_frozen():
+                logging.getLogger("meeting_desk.launch").error("請求失敗：%s", type(exc).__name__)
             self._json(500, {"type": "result", "ok": False,
                              "cancelled": isinstance(exc, OperationCancelled), "error": str(exc)})

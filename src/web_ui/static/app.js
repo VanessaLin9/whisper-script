@@ -8,6 +8,24 @@ let processId = null, busy = false, environment = null, editDirty = false;
 const progressLabels = {validate_input:'檢查音訊',check_outputs:'檢查輸出',normalize:'準備音訊',transcribe:'Whisper 正在轉錄',validate_artifacts:'檢查逐字稿',cleanup:'整理產物',preclean:'整理逐字稿段落'};
 const kindLabels = {raw:'原始稿',prepared:'預清洗稿',corrected:'人工訂正',cleaned:'清洗稿',srt:'時間軸'};
 const actionButtons = ['refresh','openImport','welcomeImport','rename','showFolder','process','handoffClean','importJob','importCleaned','review','handoffNotes','importNotes','edit','jobsToggle','refreshJobs','settingsButton','inspect','importAudio','saveRename','saveSettings','saveEdit','submitCleaned','copyFolder'];
+window.meetingDeskConfirmClose = async () => {
+  try {
+    if(processId && !await ask('關閉 Meeting Desk','轉錄仍在進行。要取消轉錄並關閉視窗嗎？',{danger:true,yes:'取消並關閉'})) {
+      await api('/api/window/cancel-close',{});
+      return;
+    }
+    if(processId) {
+      await api('/api/process/'+processId+'/cancel',{});
+      $('progress').textContent='正在取消轉錄…';
+      while(processId) await new Promise(resolve=>setTimeout(resolve,200));
+    }
+    await api('/api/window/close',{});
+  } catch(e) {
+    notify(e.message,'error');
+    try { await api('/api/window/cancel-close',{}); }
+    catch(cancelError) { notify(cancelError.message,'error'); }
+  }
+};
 function el(tag, value, className) { const node=document.createElement(tag); node.textContent=value == null ? '' : String(value); if(className) node.className=className; return node; }
 function notify(message, type='info') { $('noticeText').textContent=message; $('notice').dataset.type=type; $('notice').hidden=!message; }
 async function api(path, body) {
@@ -206,6 +224,7 @@ bind('handoffNotes',()=>selected&&mutate('handoff',{folder:selected.id,profile:$
 bind('importNotes',()=>selected&&mutate('import_notes',{folder:selected.id},'會議記錄草稿已匯入，尚未發布到 Notion。',{title:'匯入會議記錄',message:'確認匯入會議記錄草稿？此操作不會發布到 Notion。'}));
 bind('edit',editPreview);bind('saveEdit',saveEdit);
 bind('saveSettings',async()=>{const data=await mutate('settings',{settings:{output_root:$('outputRoot').value,whisper_root:$('whisperRoot').value,model:$('model').value,threads:Number($('threads').value)}},'設定已儲存，會議清單已更新。',{title:'儲存設定',message:'確認儲存設定並切換會議資料根目錄？'});if(data){closeDialog('settingsDialog');await loadEnvironment();}});
+$('openLogs').addEventListener('click',async()=>{try{await api('/api/open-logs',{});}catch(e){notify(e.message,'error');}});
 $('editDialog').addEventListener('cancel',event=>{if(editDirty){event.preventDefault();ask('放棄修改','尚未儲存的訂正會遺失。確認放棄？',{danger:true,yes:'放棄修改'}).then(ok=>{if(ok){editDirty=false;closeDialog('editDialog');}});}});
 $('editDialog').querySelectorAll('button[value="cancel"]').forEach(button=>button.addEventListener('click',event=>{if(!editDirty)return;event.preventDefault();ask('放棄修改','尚未儲存的訂正會遺失。確認放棄？',{danger:true,yes:'放棄修改'}).then(ok=>{if(ok){editDirty=false;closeDialog('editDialog');}});}));
 $('editDialog').addEventListener('close',()=>{editDirty=false;});

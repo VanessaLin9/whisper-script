@@ -1,0 +1,246 @@
+"""打包路徑與內容的離線檢查。"""
+import os
+import importlib.util
+import subprocess
+import sys
+import tempfile
+import threading
+import types
+import unittest
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+from src import platform_support as platform
+from src.desktop.service import DesktopService
+import src.desktop.service as service_module
+import src.prompt_profiles as prompt_profiles
+from src.prompt_profiles import default_prompt_notes_dir
+from src.web_ui import __main__ as entry
+from src.transcription.subprocess_runner import DefaultSubprocessRunner
+
+check_spec = importlib.util.spec_from_file_location('bundle_check', Path(__file__).resolve().parents[1] / 'packaging' / 'check_bundle.py')
+check_bundle = importlib.util.module_from_spec(check_spec)
+check_spec.loader.exec_module(check_bundle)
+
+
+class PackagingTests(unittest.TestCase):
+    def test_development_paths_and_env_remain_unchanged(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            repo = base / 'repo'
+            repo.mkdir()
+            (repo / '.env').write_text('MEETING_RECORDS_DIR=' + str(base / 'meetings') + '\n', encoding='utf-8')
+            with patch.object(platform, 'is_frozen', return_value=False), \
+                 patch.object(prompt_profiles, 'is_frozen', return_value=False), \
+                 patch.object(service_module, 'is_frozen', return_value=False), \
+                 patch.object(platform, 'is_windows', return_value=False), \
+                 patch.dict(os.environ, {'PROMPT_NOTES_DIR': str(base / 'notes'),
+                                         'WHISPER_SCRIPT_CONFIG_DIR': str(base / 'config'),
+                                         'WHISPER_SCRIPT_DATA_DIR': str(base / 'data')}):
+                self.assertEqual(platform.config_dir(repo), base / 'config')
+                self.assertEqual(platform.data_dir(repo), base / 'data')
+                self.assertEqual(default_prompt_notes_dir(), (base / 'notes').resolve())
+                self.assertEqual(DesktopService(repo).root, (base / 'meetings').resolve())
+
+    def test_frozen_mac_ignores_repo_env(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            repo = base / 'repo'
+            repo.mkdir()
+            (repo / '.env').write_text('MEETING_RECORDS_DIR=' + str(base / 'wrong'), encoding='utf-8')
+            expected = base / 'Library' / 'Application Support' / 'Meeting Desk'
+            with patch.object(platform, 'is_frozen', return_value=True), \
+                 patch.object(prompt_profiles, 'is_frozen', return_value=True), \
+                 patch.object(service_module, 'is_frozen', return_value=True), \
+                 patch.object(platform, 'is_macos', return_value=True), \
+                 patch.object(platform, 'is_windows', return_value=False), \
+                 patch.object(Path, 'home', return_value=base), \
+                 patch.dict(os.environ, {'PROMPT_NOTES_DIR': str(base / 'wrong'),
+                                         'WHISPER_SCRIPT_CONFIG_DIR': str(base / 'wrong'),
+                                         'WHISPER_SCRIPT_DATA_DIR': str(base / 'wrong')}):
+                self.assertEqual(platform.config_dir(repo), expected)
+                self.assertEqual(platform.data_dir(repo), expected)
+                self.assertEqual(default_prompt_notes_dir(), expected / 'prompt_notes')
+                self.assertEqual(DesktopService(repo).root, (base / 'MeetingRecords').resolve())
+                self.assertFalse((expected / 'desktop_settings.json').exists())
+
+    def test_frozen_windows_uses_known_documents(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            with patch.object(platform, 'is_frozen', return_value=True), \
+                 patch.object(platform, 'is_macos', return_value=False), \
+                 patch.object(platform, 'is_windows', return_value=True), \
+                 patch.object(platform, '_windows_documents', return_value=base / 'Documents'), \
+                 patch.dict(os.environ, {'APPDATA': str(base / 'roaming'),
+                                         'LOCALAPPDATA': str(base / 'local')}, clear=False):
+                self.assertEqual(platform.default_meeting_root(), base / 'Documents' / 'MeetingRecords')
+                self.assertEqual(platform.config_dir(base), base / 'roaming' / 'WhisperScript')
+                self.assertEqual(platform.data_dir(base), base / 'local' / 'WhisperScript')
+
+    def test_bundle_rejects_private_data(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'src').mkdir()
+            (root / 'src' / 'app.py').write_text('ok', encoding='utf-8')
+            self.assertEqual(check_bundle.check_bundle(root), [])
+            for name in ('.env', '.env.secret', '.local/secret', 'prompt_notes/note.md',
+                         'tests/test.py', 'MeetingRecords/audio.wav', 'ggml-small.bin'):
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text('private', encoding='utf-8')
+            self.assertEqual(len(check_bundle.check_bundle(root)), 7)
+
+    def test_window_flags_are_windows_only(self):
+        with patch.object(platform, 'is_windows', return_value=True):
+            self.assertEqual(platform.subprocess_window_flags()['creationflags'],
+                             getattr(subprocess, 'CREATE_NO_WINDOW', 0x08000000))
+        with patch.object(platform, 'is_windows', return_value=False):
+            self.assertEqual(platform.subprocess_window_flags(), {})
+
+    def test_runner_and_ffprobe_pass_windows_creationflags(self):
+        flags = {'creationflags': 0x08000000}
+        completed = types.SimpleNamespace(returncode=0, stdout='', stderr='')
+        with patch('src.transcription.subprocess_runner.subprocess_window_flags', return_value=flags), \
+             patch('src.transcription.subprocess_runner.subprocess.run', return_value=completed) as run:
+            DefaultSubprocessRunner().run(['fake'])
+            self.assertEqual(run.call_args.kwargs['creationflags'], flags['creationflags'])
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            audio = base / 'audio.wav'
+            audio.write_bytes(b'fake')
+            with patch('src.desktop.service.subprocess_window_flags', return_value=flags), \
+                 patch('src.desktop.service.find_executable', return_value=base / 'ffprobe'), \
+                 patch('src.desktop.service.subprocess.run', return_value=types.SimpleNamespace(stdout='{}')) as run, \
+                 patch.dict(os.environ, {'WHISPER_SCRIPT_CONFIG_DIR': str(base / 'config'),
+                                         'WHISPER_SCRIPT_DATA_DIR': str(base / 'data')}):
+                DesktopService(base, {'output_root': str(base / 'meetings')}).inspect_audio(str(audio))
+                self.assertEqual(run.call_args.kwargs['creationflags'], flags['creationflags'])
+
+    def test_second_instance_is_rejected_and_lock_released(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.dict(os.environ, {'WHISPER_SCRIPT_DATA_DIR': tmp}), \
+                 patch.object(platform, 'is_frozen', return_value=False), \
+                 patch.dict(sys.modules, {'webview': types.SimpleNamespace()}), \
+                 patch.object(entry, 'WebServer') as server:
+                with platform.file_lock(Path(tmp) / 'meeting-desk.instance.lock'):
+                    self.assertEqual(entry.main(['--app']), 1)
+                server.assert_not_called()
+                with platform.file_lock(Path(tmp) / 'meeting-desk.instance.lock'):
+                    pass
+
+    def test_window_closing_without_active_process_allows_close(self):
+        closing, window, server = self._run_fake_window(active=False)
+        self.assertIsNot(closing(), False)
+        window.run_js.assert_not_called()
+        window.evaluate_js.assert_not_called()
+        server.cancel_processes.assert_called()
+
+    def test_window_closing_during_process_asks_without_waiting(self):
+        closing, window, _ = self._run_fake_window(active=True)
+        run_js_started = threading.Event()
+        release_run_js = threading.Event()
+        closing_done = threading.Event()
+        threads = {}
+        def blocking_run_js(script):
+            threads['run_js'] = threading.current_thread()
+            run_js_started.set()
+            release_run_js.wait(2)
+        def call_closing():
+            threads['closing'] = threading.current_thread()
+            threads['result'] = closing()
+            closing_done.set()
+        window.run_js.side_effect = blocking_run_js
+        caller = threading.Thread(target=call_closing)
+        try:
+            caller.start()
+            self.assertTrue(run_js_started.wait(2))
+            self.assertTrue(closing_done.wait(1))
+            self.assertIs(threads['result'], False)
+            self.assertIsNot(threads['run_js'], threads['closing'])
+            self.assertIs(closing(), False)
+            window.run_js.assert_called_once_with('window.meetingDeskConfirmClose()')
+            window.evaluate_js.assert_not_called()
+        finally:
+            release_run_js.set()
+            caller.join(2)
+
+    def test_confirmed_close_cancels_process_then_allows_close(self):
+        closing, window, server = self._run_fake_window(active=True)
+        calls = []
+        server.cancel_processes.side_effect = lambda: calls.append('cancel')
+        self.assertIs(closing(), False)
+        self.assertTrue(window.run_js_called.wait(2))
+        server.window_controls['close']()
+        self.assertEqual(calls, ['cancel'])
+        self.assertIsNot(closing(), False)
+        window.run_js.assert_called_once()
+        window.expose.assert_not_called()
+
+    def test_cancelled_close_allows_another_confirmation(self):
+        closing, window, server = self._run_fake_window(active=True)
+        self.assertIs(closing(), False)
+        self.assertTrue(window.run_js_called.wait(2))
+        self.assertIs(closing(), False)
+        window.run_js.assert_called_once()
+        server.window_controls['cancel_close']()
+        self.assertIs(closing(), False)
+        self.assertTrue(window.second_run_js_called.wait(2))
+        self.assertEqual(window.run_js.call_count, 2)
+
+    def _run_fake_window(self, active):
+        class ClosingEvent:
+            def __iadd__(self, handler):
+                self.handler = handler
+                return self
+
+        event = ClosingEvent()
+        window = Mock()
+        window.run_js_called = threading.Event()
+        window.second_run_js_called = threading.Event()
+        def record_run_js(script):
+            if window.run_js.call_count == 1:
+                window.run_js_called.set()
+            else:
+                window.second_run_js_called.set()
+        window.run_js.side_effect = record_run_js
+        window.events.closing = event
+        server = Mock()
+        server.url = 'http://127.0.0.1:7777/'
+        server.has_active_process.return_value = active
+        webview = Mock()
+        webview.create_window.return_value = window
+        entry._serve_app(server, webview)
+        return event.handler, window, server
+
+    def test_other_value_error_is_not_reported_as_second_instance(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.dict(os.environ, {'WHISPER_SCRIPT_DATA_DIR': tmp}), \
+                 patch.dict(sys.modules, {'webview': types.SimpleNamespace()}), \
+                 patch.object(entry, 'WebServer', side_effect=ValueError('server failure')), \
+                 patch.object(entry, '_show_instance_busy') as busy:
+                with self.assertRaisesRegex(ValueError, 'server failure'):
+                    entry.main(['--app'])
+                busy.assert_not_called()
+
+    def test_windows_window_failure_uses_browser(self):
+        calls = []
+        class FakeServer:
+            url = 'http://127.0.0.1:7777/'
+            def serve_forever(self):
+                calls.append('serve')
+            def shutdown(self):
+                calls.append('shutdown')
+            def server_close(self):
+                calls.append('close')
+            def cancel_processes(self):
+                calls.append('cancel')
+        webview = types.SimpleNamespace(create_window=lambda *a, **k: (_ for _ in ()).throw(RuntimeError('failed')))
+        with patch.object(entry, 'is_windows', return_value=True), \
+             patch.object(entry.webbrowser, 'open') as browser:
+            entry._serve_app(FakeServer(), webview)
+        browser.assert_called_once_with(FakeServer.url)
+        self.assertIn('shutdown', calls)
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -37,7 +37,7 @@ from src.desktop.jobs import (
 )
 from src.desktop.segments import SegmentationError, write_job_segments
 from src.output_manager import SourceDescriptor, SourceKind, create_workspace, plan_workspace
-from src.platform_support import default_meeting_root, file_lock, find_executable, config_dir
+from src.platform_support import default_meeting_root, file_lock, find_executable, config_dir, is_frozen, subprocess_window_flags
 from src.output_manager.workspace import exclusive_write_text
 from src.postprocessing.preparer import prepare_file
 from src.prompt_profiles import load_prompt_profiles
@@ -85,7 +85,7 @@ def meeting_lock(folder: Path):
 class DesktopService:
     def __init__(self, repo: Path = REPO, settings: dict | None = None):
         self.repo = repo
-        env = load_env(repo / ".env") if (repo / ".env").exists() else {}
+        env = {} if is_frozen() else (load_env(repo / ".env") if (repo / ".env").exists() else {})
         self.settings_path = config_dir(repo) / "desktop_settings.json"
         whisper_root = Path(env.get("WHISPER_ROOT", str(Path.home() / "whisper.cpp")))
         self.settings = {
@@ -448,7 +448,8 @@ class DesktopService:
         if date is None:
             try:
                 result = subprocess.run([str(find_executable("ffprobe", settings=self.settings)), "-v", "error", "-show_entries", "format_tags=creation_time",
-                                         "-of", "json", str(path)], capture_output=True, text=True, timeout=8, check=True)
+                                         "-of", "json", str(path)], capture_output=True, text=True, timeout=8, check=True,
+                                        **subprocess_window_flags())
                 value = json.loads(result.stdout).get("format", {}).get("tags", {}).get("creation_time")
                 if value:
                     date = datetime.fromisoformat(value.replace("Z", "+00:00"))

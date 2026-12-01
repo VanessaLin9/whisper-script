@@ -10,7 +10,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-from src.platform_support import data_dir
+from src.platform_support import data_dir, is_frozen
 
 
 DEFAULT_PROMPT_PROFILES: dict[str, dict[str, str]] = {
@@ -23,7 +23,7 @@ DEFAULT_PROMPT_PROFILES: dict[str, dict[str, str]] = {
 
 def default_prompt_notes_dir() -> Path:
     """Return the private prompt-note directory for this checkout."""
-    configured = os.getenv("PROMPT_NOTES_DIR")
+    configured = None if is_frozen() else os.getenv("PROMPT_NOTES_DIR")
     if configured:
         return Path(configured).expanduser().resolve()
     return data_dir(Path(__file__).resolve().parents[1]) / "prompt_notes"

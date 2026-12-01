@@ -16,6 +16,7 @@ PYTHONPATH="$ROOT" python3 tests/test_prompt_profiles.py -v
 PYTHONPATH="$ROOT" python3 tests/test_sync_prompt_notes.py -v
 PYTHONPATH="$ROOT" python3 tests/test_meeting_pipeline.py -v
 PYTHONPATH="$ROOT" python3 tests/test_platform_support.py -v
+PYTHONPATH="$ROOT" python3 tests/test_packaging.py -v
 PYTHONPATH="$ROOT" python3 tests/test_env_loader.py -v
 PYTHONPATH="$ROOT" python3 tests/test_organize_recording.py -v
 PYTHONPATH="$ROOT" python3 tests/test_prepare_capture.py -v
