@@ -70,15 +70,20 @@ def default_meeting_root() -> Path:
     return Path.home() / "MeetingRecords"
 
 
+def documents_dir() -> Path:
+    """取得目前使用者的文件資料夾。"""
+    return _windows_documents() if is_windows() else Path.home() / "Documents"
+
+
 def config_dir(repo: Path) -> Path:
     """回傳設定目錄；macOS/Linux 維持 repo 內 `.local`。"""
+    configured = os.getenv("WHISPER_SCRIPT_CONFIG_DIR")
+    if configured and (not is_frozen() or os.getenv("MEETING_DESK_FORCE_WIZARD") == "1"):
+        return _expand_path(configured)
     if is_frozen() and is_macos():
         return Path.home() / "Library" / "Application Support" / "Meeting Desk"
     if is_frozen() and is_windows():
         return Path(os.getenv("APPDATA") or (Path.home() / "AppData" / "Roaming")) / "WhisperScript"
-    configured = os.getenv("WHISPER_SCRIPT_CONFIG_DIR")
-    if configured:
-        return _expand_path(configured)
     if is_windows():
         return Path(os.getenv("APPDATA") or (Path.home() / "AppData" / "Roaming")) / "WhisperScript"
     return repo / ".local"
@@ -86,13 +91,13 @@ def config_dir(repo: Path) -> Path:
 
 def data_dir(repo: Path) -> Path:
     """回傳資料目錄；macOS/Linux 維持 repo 內 `.local`。"""
+    configured = os.getenv("WHISPER_SCRIPT_DATA_DIR")
+    if configured and (not is_frozen() or os.getenv("MEETING_DESK_FORCE_WIZARD") == "1"):
+        return _expand_path(configured)
     if is_frozen() and is_macos():
         return Path.home() / "Library" / "Application Support" / "Meeting Desk"
     if is_frozen() and is_windows():
         return Path(os.getenv("LOCALAPPDATA") or (Path.home() / "AppData" / "Local")) / "WhisperScript"
-    configured = os.getenv("WHISPER_SCRIPT_DATA_DIR")
-    if configured:
-        return _expand_path(configured)
     if is_windows():
         return Path(os.getenv("LOCALAPPDATA") or (Path.home() / "AppData" / "Local")) / "WhisperScript"
     return repo / ".local"
@@ -172,6 +177,8 @@ def find_executable(
     candidates: list[Path] = []
     if name == "whisper-cli" and whisper_root:
         candidates.extend(whisper_cli_candidates(whisper_root))
+    if name == "whisper-cli" and is_frozen() and is_macos():
+        candidates.extend(whisper_cli_candidates(Path.home() / "whisper.cpp"))
     for candidate in candidates:
         if _candidate_is_file(candidate):
             return candidate.resolve()

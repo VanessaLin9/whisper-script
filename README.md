@@ -10,7 +10,7 @@ Windows 與 Mac 瀏覽器也可從 repo 根目錄執行 `python3 -m src.web_ui`�
 
 若想在沒有瀏覽器網址列的獨立視窗使用，先安裝選用依賴 `python3 -m pip install -r requirements-webview.txt`，再從 repo 根目錄執行 `python3 -m src.web_ui --app`。關閉視窗會停止本機伺服器；未安裝此依賴時，原本的瀏覽器模式仍可使用。網頁版的「資料夾位置」可複製路徑並貼到檔案管理員開啟。
 
-若要把 Meeting Desk action 供本機 agent 使用，請參考 [AGENTS.md 的 MCP server 說明](AGENTS.md#mcp-server)；MCP server 是選用依賴，不影響 CLI 與 GUI。
+若要讓 AI 助理接手清洗與筆記，請看[接上 AI 助理](docs/agent-guide.md)。MCP 是選用工具，不影響本機轉錄。
 
 在 Finder 雙擊根目錄的 **`開啟 Meeting Desk.command`**。第一次會以系統 Swift 編譯原生 App；後續直接啟動。需要 macOS 14+、Xcode Command Line Tools、Python 3.10+，以及原有 FFmpeg / whisper.cpp 環境，不需額外 Python GUI 套件。
 

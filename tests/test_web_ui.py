@@ -11,6 +11,7 @@ from unittest.mock import Mock, patch
 
 from src.desktop.service import DesktopService
 from src.web_ui.server import WebServer
+from src.model_download import ModelDownloader
 
 
 class WebUITests(unittest.TestCase):
@@ -40,6 +41,7 @@ class WebUITests(unittest.TestCase):
         self.server.process_lock = threading.Lock()
         self.server.processes = {}
         self.server.window_controls = None
+        self.server.downloader = ModelDownloader(folder=data / 'whisper' / 'models')
         self.port = 8765
         self.host = '127.0.0.1:8765'
 
@@ -83,6 +85,74 @@ class WebUITests(unittest.TestCase):
         for token in (None, 'wrong'):
             status, _ = self.request('POST','/api/action',{'action':'list'},token)
             self.assertIn(status, (401,403))
+
+    def test_model_apis_require_token_and_same_origin(self):
+        paths = [('GET', '/api/setup', None), ('GET', '/api/model/status', None),
+                 ('POST', '/api/model/start', {'model':'small'}),
+                 ('POST', '/api/model/cancel', {}),
+                 ('POST', '/api/model/delete', {'model':'small'}),
+                 ('POST', '/api/setup/complete', {'model':'small','output_root':str(self.root)})]
+        for method, path, body in paths:
+            status, _ = self.request(method, path, body, token=None)
+            self.assertEqual(status, 401, path)
+            status, _ = self.request(method, path, body, token=self.server.token,
+                                     origin='https://evil.example')
+            self.assertEqual(status, 403, path)
+
+    def test_setup_status_in_development_does_not_create_model_folder(self):
+        folder = Path(self.temp.name) / 'data' / 'whisper' / 'models'
+        self.assertFalse(folder.exists())
+        status, raw = self.request('GET', '/api/setup', token=self.server.token,
+                                   origin='http://' + self.host)
+        self.assertEqual(status, 200)
+        self.assertFalse(json.loads(raw)['wizard'])
+        self.assertFalse(folder.exists())
+
+    def test_packaged_settings_need_verified_model(self):
+        with patch('src.web_ui.server.is_frozen', return_value=True), \
+             patch('src.web_ui.server.verified_model', return_value=False):
+            status, raw = self.request('POST', '/api/action', {'action':'settings', 'settings':{
+                'output_root':str(self.root), 'whisper_root':str(Path(self.temp.name) / 'whisper'),
+                'model':'small', 'threads':4}}, self.server.token)
+        self.assertEqual(status, 400)
+        self.assertIn('請先下載', json.loads(raw)['error'])
+
+    def test_packaged_settings_allow_verified_model(self):
+        with patch('src.web_ui.server.is_frozen', return_value=True), \
+             patch('src.web_ui.server.verified_model', return_value=True):
+            status, raw = self.request('POST', '/api/action', {'action':'settings', 'settings':{
+                'output_root':str(self.root), 'whisper_root':str(Path(self.temp.name) / 'whisper'),
+                'model':'small', 'threads':4}}, self.server.token)
+        self.assertEqual(status, 200, raw)
+        self.assertEqual(json.loads(raw)['settings']['model'], 'small')
+
+    def test_setup_completion_creates_absolute_meeting_folder(self):
+        folder = Path(self.temp.name) / 'new' / 'meetings'
+        self.assertFalse(folder.exists())
+        with patch('src.web_ui.server.is_frozen', return_value=True), \
+             patch('src.web_ui.server.verified_model', return_value=True):
+            status, raw = self.request('POST', '/api/setup/complete', {
+                'model':'small', 'output_root':str(folder), 'threads':4}, self.server.token)
+            self.assertEqual(status, 200, raw)
+            self.assertTrue(folder.is_dir())
+            status, raw = self.request('POST', '/api/setup/complete', {
+                'model':'small', 'output_root':'relative/path', 'threads':4}, self.server.token)
+            self.assertEqual(status, 400)
+            self.assertIn('絕對路徑', json.loads(raw)['error'])
+
+    def test_current_model_cannot_be_deleted(self):
+        with patch('src.web_ui.server.is_frozen', return_value=True):
+            status, raw = self.request('POST', '/api/model/delete', {'model':'medium'}, self.server.token)
+        self.assertEqual(status, 400)
+        self.assertIn('不能刪除', json.loads(raw)['error'])
+
+    def test_model_cannot_be_deleted_while_download_is_active(self):
+        self.server.downloader.thread = Mock()
+        self.server.downloader.thread.is_alive.return_value = True
+        with patch('src.web_ui.server.is_frozen', return_value=True):
+            status, raw = self.request('POST', '/api/model/delete', {'model':'small'}, self.server.token)
+        self.assertEqual(status, 400)
+        self.assertIn('模型工作結束', json.loads(raw)['error'])
 
     def test_bad_host_and_origin_rejected(self):
         for host, origin in [(f'evil.example:{self.port}',None), (self.host,'https://evil.example'),
@@ -166,6 +236,14 @@ class WebUITests(unittest.TestCase):
         status, raw = self.request('GET','/')
         self.assertEqual(status,200)
         self.assertIn('Meeting Desk'.encode(),raw)
+
+    def test_new_wizard_text_uses_traditional_chinese(self):
+        static = Path(__file__).resolve().parents[1] / 'src' / 'web_ui' / 'static'
+        source = (static / 'index.html').read_text(encoding='utf-8') + \
+                 (static / 'agent-guide.html').read_text(encoding='utf-8')
+        for simplified in ('下载', '设置', '文件夹', '网络', '确认', '已经'):
+            self.assertNotIn(simplified, source)
+        self.assertIn('選擇辨識模型', source)
 
     def test_prompt_hint_distinguishes_unselected_from_unavailable(self):
         source = (Path(__file__).resolve().parents[1] / 'src' / 'web_ui' / 'static' / 'app.js').read_text(encoding='utf-8')

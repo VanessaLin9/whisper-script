@@ -1,0 +1,7 @@
+{
+  "download_hosts": ["huggingface.co", "*.huggingface.co", "*.hf.co"],
+  "models": {
+    "small": {"filename": "ggml-small.bin", "size": 487601967, "sha256": "1be3a9b2063867b937e64e2ec7483364a79917e157fa98c5d94b5c1fffea987b", "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.bin"},
+    "medium": {"filename": "ggml-medium.bin", "size": 1533763059, "sha256": "6c14d5adee5f86394037b4e4e8b59f1673b6cee10e3cf0b11bbdbee79c156208", "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-medium.bin"}
+  }
+}

@@ -138,6 +138,10 @@ def action_tool_specs(registry: Iterable[dict[str, Any]] = ACTION_REGISTRY) -> l
             text += "（唯讀；不會寫入會議資料。）"
         else:
             text += f"（{_WRITE_TEXT[action['name']]}）"
+        if name == "help":
+            text += "另有 workflow_guide，說明每一步如何主動引導使用者。"
+        elif name in {"handoff", "import_cleaned", "import_job", "import_notes"}:
+            text += "完成後請依 next_step 用白話主動說明下一步並提供選項。"
         specs.append({
             "name": action["name"],
             "description": text,

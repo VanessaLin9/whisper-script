@@ -13,6 +13,7 @@ a = Analysis(
     pathex=[str(root)],
     binaries=[],
     datas=[(str(root / 'src' / 'web_ui' / 'static'), 'src/web_ui/static'),
+           (str(root / 'packaging' / 'dependencies.json'), 'packaging'),
            (str(root / 'docs' / 'meeting-summary-spec.md'), 'docs')],
     hiddenimports=modules,
     hookspath=[], hooksconfig={}, runtime_hooks=[], excludes=[],

@@ -13,9 +13,19 @@ from src.desktop.service import ACTION_REGISTRY, action_help, dispatch
 from src.mcp_server.registry import (
     ALLOWED_ACTIONS, action_tool_specs, schema_for_action, validate_arguments,
 )
+from src.mcp_server.server import _guide_result
 
 
 class MCPRegistryTests(unittest.TestCase):
+    def test_guidance_adds_only_new_mcp_fields(self):
+        original = {"settings": {"model": "medium"}, "checks": []}
+        guided = _guide_result("help", original)
+        self.assertEqual({key: value for key, value in guided.items() if key != "workflow_guide"}, original)
+        self.assertIn("轉錄", guided["workflow_guide"])
+        for name in ("handoff", "import_job", "import_cleaned", "import_notes"):
+            self.assertEqual(set(_guide_result(name, original)) - set(original), {"next_step"})
+        self.assertIs(_guide_result("environment", original), original)
+
     def test_allowlist_and_registry_metadata(self):
         specs = action_tool_specs()
         self.assertEqual([spec["name"] for spec in specs], [name for name in ALLOWED_ACTIONS])
