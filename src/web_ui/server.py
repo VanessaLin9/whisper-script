@@ -4,7 +4,9 @@ from __future__ import annotations
 import hmac
 import json
 import logging
+import os
 import secrets
+import shutil
 import threading
 from collections.abc import Callable
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -13,13 +15,26 @@ from urllib.parse import urlsplit
 
 from src.common.cancellation import CancellationController, OperationCancelled
 from src.desktop.service import DesktopService, dispatch
-from src.platform_support import data_dir, show_in_folder, is_frozen
+from src.platform_support import data_dir, documents_dir, show_in_folder, is_frozen
+from src.model_download import ModelDownloader, dependencies, model_path, model_folder, verified_model, verification_path
 
 STATIC = Path(__file__).with_name("static")
 FILES = {"/": ("index.html", "text/html; charset=utf-8"),
          "/app.js": ("app.js", "text/javascript; charset=utf-8"),
-         "/style.css": ("style.css", "text/css; charset=utf-8")}
+         "/style.css": ("style.css", "text/css; charset=utf-8"),
+         "/agent-guide.html": ("agent-guide.html", "text/html; charset=utf-8")}
 MAX_BODY = 16 * 1024 * 1024
+
+
+def wizard_needed(service: DesktopService) -> bool:
+    if os.getenv("MEETING_DESK_FORCE_WIZARD") == "1":
+        return True
+    if not is_frozen():
+        return False
+    if not service.settings_path.is_file():
+        return True
+    root = Path(service.settings["whisper_root"]).expanduser()
+    return not verified_model(service.settings["model"])
 
 
 class WebServer(ThreadingHTTPServer):
@@ -34,6 +49,7 @@ class WebServer(ThreadingHTTPServer):
         self.process_lock = threading.Lock()
         self.processes: dict[str, dict] = {}
         self.window_controls: dict[str, Callable] | None = None
+        self.downloader = ModelDownloader()
 
     @property
     def url(self) -> str:
@@ -134,7 +150,24 @@ class RequestHandler(BaseHTTPRequestHandler):
             if not self._authorized():
                 return
             parts = path.split("/")
-            if len(parts) == 4 and parts[2] == "process":
+            if path == "/api/setup":
+                service = self.server.service_factory()
+                models = dependencies()["models"]
+                folder = model_folder()
+                existing_folder = folder
+                while not existing_folder.exists():
+                    existing_folder = existing_folder.parent
+                free = shutil.disk_usage(existing_folder).free
+                self._json(200, {"ok": True, "wizard": wizard_needed(service), "frozen": is_frozen(),
+                                 "documents": str(documents_dir() / "MeetingRecords"),
+                                 "model_folder": str(folder), "free": free,
+                                 "models": {name: {"size": spec["size"], "downloaded": verified_model(name),
+                                            "present": model_path(name).is_file(),
+                                            "enough_space": free >= (spec["size"] * 11 + 9) // 10}
+                                            for name, spec in models.items()}})
+            elif path == "/api/model/status":
+                self._json(200, {"ok": True, **self.server.downloader.snapshot()})
+            elif len(parts) == 4 and parts[2] == "process":
                 with self.server.process_lock:
                     state = self.server.processes.get(parts[3])
                     if state:
@@ -188,13 +221,79 @@ class RequestHandler(BaseHTTPRequestHandler):
                 request = self._read_json()
                 if request.get("action") == "process":
                     raise ValueError("轉錄請使用可取消的工作介面。")
-                result = dispatch(self.server.service_factory(), request)
+                if request.get("action") == "settings" and is_frozen():
+                    values = request.get("settings", {})
+                    with self.server.downloader.lock:
+                        if values.get("model") not in dependencies()["models"] or not verified_model(values["model"]):
+                            raise ValueError("請先下載並驗證選擇的模型。")
+                        values["whisper_root"] = str(model_folder().parent)
+                        result = dispatch(self.server.service_factory(), request)
+                else:
+                    result = dispatch(self.server.service_factory(), request)
                 self._json(200, {"type": "result", "ok": True, **result})
             elif path == "/api/process":
                 request = self._read_json()
                 if request.get("action") != "process":
                     raise ValueError("此介面只接受轉錄工作。")
                 self._json(202, {"ok": True, "id": self.server.start_process(request)})
+            elif path == "/api/model/start":
+                request = self._read_json()
+                if not is_frozen() and os.getenv("MEETING_DESK_FORCE_WIZARD") != "1":
+                    raise ValueError("模型下載只供安裝版使用。")
+                self.server.downloader.start(request.get("model", ""))
+                self._json(202, {"ok": True})
+            elif path == "/api/model/cancel":
+                self._read_json()
+                self.server.downloader.cancel()
+                self._json(200, {"ok": True})
+            elif path == "/api/model/verify":
+                request = self._read_json()
+                if not is_frozen() and os.getenv("MEETING_DESK_FORCE_WIZARD") != "1":
+                    raise ValueError("模型管理只供安裝版使用。")
+                self.server.downloader.start_verify(request.get("model", ""))
+                self._json(202, {"ok": True})
+            elif path == "/api/model/delete":
+                request = self._read_json()
+                if not is_frozen() and os.getenv("MEETING_DESK_FORCE_WIZARD") != "1":
+                    raise ValueError("模型管理只供安裝版使用。")
+                name = request.get("model", "")
+                if name not in dependencies()["models"]:
+                    raise ValueError("請選擇 small 或 medium 模型。")
+                with self.server.downloader.lock:
+                    service = self.server.service_factory()
+                    if service.settings["model"] == name:
+                        raise ValueError("目前使用中的模型不能刪除。")
+                    if self.server.downloader.thread and self.server.downloader.thread.is_alive():
+                        raise ValueError("請先等模型工作結束。")
+                    model_path(name).unlink(missing_ok=True)
+                    verification_path(model_folder(), dependencies()["models"][name]["filename"]).unlink(missing_ok=True)
+                self._json(200, {"ok": True})
+            elif path == "/api/setup/complete":
+                request = self._read_json()
+                if not is_frozen() and os.getenv("MEETING_DESK_FORCE_WIZARD") != "1":
+                    raise ValueError("首次設定只供安裝版使用。")
+                name = request.get("model", "")
+                if name not in dependencies()["models"] or not verified_model(name):
+                    raise ValueError("模型尚未下載完成，或檔案驗證失敗。")
+                if not isinstance(request.get("output_root"), str) or not request["output_root"].strip():
+                    raise ValueError("請選擇會議資料夾。")
+                output_root = Path(request["output_root"]).expanduser()
+                if not output_root.is_absolute():
+                    raise ValueError("會議資料夾請使用絕對路徑。")
+                try:
+                    output_root.mkdir(parents=True, exist_ok=True)
+                    if not output_root.is_dir():
+                        raise OSError("not a directory")
+                except OSError as exc:
+                    raise ValueError("無法建立會議資料夾，請檢查路徑與寫入權限。") from exc
+                with self.server.downloader.lock:
+                    if not verified_model(name):
+                        raise ValueError("模型尚未下載完成，或檔案驗證失敗。")
+                    service = self.server.service_factory()
+                    result = service.save_settings({"output_root": str(output_root),
+                                                    "whisper_root": str(model_folder().parent),
+                                                    "model": name, "threads": request.get("threads", os.cpu_count() or 4)})
+                self._json(200, {"ok": True, **result})
             elif path.startswith("/api/process/") and path.endswith("/cancel"):
                 job_id = path.split("/")[3]
                 with self.server.process_lock:

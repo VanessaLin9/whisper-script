@@ -7,6 +7,25 @@ import sys
 from src.desktop.service import DesktopService, dispatch
 from .registry import ALLOWED_ACTIONS, action_tool_specs, validate_arguments
 
+WORKFLOW_GUIDE = ("每完成一步，請用白話說明剛完成什麼、下一步是什麼、為什麼需要，並主動給使用者選項。"
+                  "轉錄在網頁工作台完成後，立刻問『要接著清洗嗎？』並請使用者選提示詞；沒有提示詞就先引導建立。"
+                  "清洗完成後請使用者對照原稿確認；確認後再問要不要做筆記。"
+                  "MCP 目前沒有開放 process，不能由 MCP 觸發轉錄或轉錄完成時的確認視窗。"
+                  "不接 MCP 也可依工作檔契約讀 inbox、寫 outbox。")
+
+
+def _guide_result(name: str, result: dict) -> dict:
+    """只在 MCP 回傳新增引導欄位，不改 DesktopService 的資料。"""
+    if name == "help":
+        return {**result, "workflow_guide": WORKFLOW_GUIDE}
+    if name == "handoff":
+        return {**result, "next_step": "交接工作已建立。請讓 AI 助理讀取工作檔、完成清洗或筆記，寫入 outbox；完成後請使用者回工作台匯入結果。"}
+    if name in {"import_job", "import_cleaned"}:
+        return {**result, "next_step": "清洗稿已匯入。請使用者對照原稿確認內容；確認後主動問要不要做筆記。"}
+    if name == "import_notes":
+        return {**result, "next_step": "筆記草稿已匯入，請使用者檢查；尚未發布到 Notion。"}
+    return result
+
 
 def _filter_help_result(result: dict, requested_name: str | None) -> dict:
     """Restrict the CLI help payload to actions exposed through MCP."""
@@ -59,6 +78,7 @@ def create_server():
             result = dispatch(DesktopService(), {"action": params.name, **arguments})
             if params.name == "help":
                 result = _filter_help_result(result, arguments.get("name"))
+            result = _guide_result(params.name, result)
         except Exception as exc:
             return types.CallToolResult(
                 content=[types.TextContent(type="text", text=str(exc))], isError=True,

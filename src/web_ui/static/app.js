@@ -5,6 +5,7 @@ const token = params.get('token') || sessionStorage.getItem('meetingDeskToken') 
 if (params.has('token')) { sessionStorage.setItem('meetingDeskToken', token); history.replaceState(null, '', '/'); }
 let meetings = [], selected = null, draft = null, preview = null, previewKind = null;
 let processId = null, busy = false, environment = null, editDirty = false;
+let setup = null, wizardPage = 0, wizardMode = 'first', wizardModel = 'medium', downloadTimer = null, wizardVerifyFailed = false;
 const progressLabels = {validate_input:'檢查音訊',check_outputs:'檢查輸出',normalize:'準備音訊',transcribe:'Whisper 正在轉錄',validate_artifacts:'檢查逐字稿',cleanup:'整理產物',preclean:'整理逐字稿段落'};
 const kindLabels = {raw:'原始稿',prepared:'預清洗稿',corrected:'人工訂正',cleaned:'清洗稿',srt:'時間軸'};
 const actionButtons = ['refresh','openImport','welcomeImport','rename','showFolder','process','handoffClean','importJob','importCleaned','review','handoffNotes','importNotes','edit','jobsToggle','refreshJobs','settingsButton','inspect','importAudio','saveRename','saveSettings','saveEdit','submitCleaned','copyFolder'];
@@ -86,6 +87,7 @@ function updateActions() {
   $('handoffNotes').disabled=!ready;
   $('importNotes').hidden=!m.reviewed;
   $('actionHint').textContent=!m.prepared?'先完成轉錄與預清洗，再進行清洗交接。':!ready?(hasProfiles?'請先選擇可用的提示詞，才能建立 LLM 工作。':'尚未設定提示詞；請在本機提示詞目錄新增筆記，才能建立清洗工作。'):m.cleaned&&!m.reviewed?'請對照原始稿與清洗稿，再確認內容。':m.reviewed?'清洗稿已確認，可以準備或匯入會議記錄工作。':'清洗工作完成後，從 outbox 匯入結果。';
+  if(m.prepared&&!m.cleaned) $('actionHint').textContent+=' 清洗和筆記需要你自己的 AI 助理接手；本程式沒有金鑰，也不會自行呼叫 AI。請依「接上 AI 助理」的說明連接 Cursor 或 Codex，或讓助理直接處理工作檔。';
   for(const [id,done] of [['step1',true],['step2',m.prepared],['step3',m.cleaned],['step4',m.reviewed]]) $(id).classList.toggle('done',!!done);
   for(const button of $('kinds').querySelectorAll('button')) {
     const kind=button.dataset.kind; const available=kind==='srt'?m.raw:!!m[kind];
@@ -128,6 +130,12 @@ async function loadPreview(kind) {
 async function loadEnvironment() {
   environment=await action('environment'); const s=environment.settings;
   $('outputRoot').value=s.output_root||''; $('whisperRoot').value=s.whisper_root||''; $('model').value=s.model||'base'; $('threads').value=s.threads||'';
+  if(setup?.frozen) {
+    $('model').replaceChildren();
+    for(const name of ['small','medium']) { const spec=setup.models[name]; const option=el('option',name+'：'+(spec.downloaded?'已下載':'需要下載（約 '+Math.round(spec.size/1000000)+' MB）')); option.value=name; $('model').append(option); }
+    $('model').value=s.model;
+    $('deleteModel').hidden=false;
+  }
   $('checks').replaceChildren(...(environment.checks||[]).map(c=>el('p',(c.ok?'✓ ':'✕ ')+c.name,c.ok?'check-ok':'check-error')));
   const previous=$('profile').value; $('profile').replaceChildren(); const empty=el('option',(environment.profiles||[]).some(profile=>profile.available)?'選擇提示詞':'尚未設定提示詞'); empty.value=''; $('profile').append(empty);
   for(const profile of environment.profiles||[]) { const option=el('option',profile.label); option.value=profile.key; option.disabled=!profile.available; $('profile').append(option); }
@@ -190,6 +198,7 @@ async function pollProcess() {
     if(!data.result.ok) throw new Error(data.result.error||'轉錄失敗。');
     await loadMeetings(); if(selected?.prepared) await loadPreview('prepared');
     notify('轉錄與預清洗完成。選擇提示詞，即可準備 LLM 交接。','success');
+    if(selected?.prepared&&await ask('轉錄完成','要接著清洗嗎？請先選一個提示詞，再按「清洗」把工作交給你的 AI 助理。',{yes:'選擇提示詞'})) $('profile').focus();
   } catch(e) { processId=null; $('progressBar').hidden=true; syncBusy(); notify(e.message,'error'); await loadMeetings().catch(()=>{}); }
 }
 function bind(id,fn) { $(id).addEventListener('click',()=>run(fn)); }
@@ -205,7 +214,7 @@ for(const id of ['openImport','welcomeImport']) bind(id,()=>{openDialog('importD
 bind('refresh',async()=>{await loadMeetings();await loadJobs().catch(()=>{});});
 bind('jobsToggle',async()=>{const open=$('jobsPanel').hidden; $('jobsPanel').hidden=!open; $('jobsToggle').setAttribute('aria-expanded',String(open)); if(open) await loadJobs();});
 bind('refreshJobs',loadJobs);
-bind('settingsButton',async()=>{await loadEnvironment();openDialog('settingsDialog');});
+bind('settingsButton',async()=>{await refreshSetup();await loadEnvironment();openDialog('settingsDialog');});
 bind('rename',()=>{if(!selected)return;$('renameTitle').value=selected.title;openDialog('renameDialog');});
 bind('saveRename',async()=>{if(!selected)return; const title=$('renameTitle').value.trim(); if(title===selected.title){closeDialog('renameDialog');return;} const data=await mutate('rename',{folder:selected.id,title,expected_title:selected.title},'會議名稱已更新。',{title:'修改會議名稱',message:'確認儲存新的會議名稱？'});if(data)closeDialog('renameDialog');});
 bind('showFolder',()=>{if(!selected)return;$('folderPath').textContent=selected.id;openDialog('pathDialog');});
@@ -223,11 +232,23 @@ bind('review',()=>selected&&mutate('review',{folder:selected.id},'清洗稿已�
 bind('handoffNotes',()=>selected&&mutate('handoff',{folder:selected.id,profile:$('profile').value,summary:true},'會議記錄交接工作已建立。',{title:'準備會議記錄交接',message:'確認建立會議記錄工作？'}));
 bind('importNotes',()=>selected&&mutate('import_notes',{folder:selected.id},'會議記錄草稿已匯入，尚未發布到 Notion。',{title:'匯入會議記錄',message:'確認匯入會議記錄草稿？此操作不會發布到 Notion。'}));
 bind('edit',editPreview);bind('saveEdit',saveEdit);
-bind('saveSettings',async()=>{const data=await mutate('settings',{settings:{output_root:$('outputRoot').value,whisper_root:$('whisperRoot').value,model:$('model').value,threads:Number($('threads').value)}},'設定已儲存，會議清單已更新。',{title:'儲存設定',message:'確認儲存設定並切換會議資料根目錄？'});if(data){closeDialog('settingsDialog');await loadEnvironment();}});
+bind('saveSettings',async()=>{const name=$('model').value;if(setup?.frozen&&!setup.models[name]?.downloaded){if(!await ask('下載模型','這個模型尚未下載。要先下載並驗證，再切換設定嗎？',{yes:'下載'}))return;wizardMode='settings';wizardModel=name;showWizard(3);if(setup.models[name]?.present){$('wizardDownloadText').textContent='正在驗證模型，請稍候…';await api('/api/model/verify',{model:name});pollModelDownload();}else await startModelDownload();return;}await saveCurrentSettings();});
+async function saveCurrentSettings(){const data=await mutate('settings',{settings:{output_root:$('outputRoot').value,whisper_root:$('whisperRoot').value,model:$('model').value,threads:Number($('threads').value)}},'設定已儲存，會議清單已更新。',{title:'儲存設定',message:'確認儲存設定並切換會議資料根目錄？'});if(data){closeDialog('settingsDialog');await loadEnvironment();}}
+bind('deleteModel',async()=>{const name=$('model').value;if(name===environment.settings.model)throw new Error('目前使用中的模型不能刪除。');if(!setup.models[name]?.downloaded)return;if(!await ask('刪除模型','要刪除已下載的 '+name+' 模型嗎？',{danger:true,yes:'刪除'}))return;await api('/api/model/delete',{model:name});setup=await api('/api/setup');await loadEnvironment();notify('模型已刪除。','success');});
 $('openLogs').addEventListener('click',async()=>{try{await api('/api/open-logs',{});}catch(e){notify(e.message,'error');}});
 $('editDialog').addEventListener('cancel',event=>{if(editDirty){event.preventDefault();ask('放棄修改','尚未儲存的訂正會遺失。確認放棄？',{danger:true,yes:'放棄修改'}).then(ok=>{if(ok){editDirty=false;closeDialog('editDialog');}});}});
 $('editDialog').querySelectorAll('button[value="cancel"]').forEach(button=>button.addEventListener('click',event=>{if(!editDirty)return;event.preventDefault();ask('放棄修改','尚未儲存的訂正會遺失。確認放棄？',{danger:true,yes:'放棄修改'}).then(ok=>{if(ok){editDirty=false;closeDialog('editDialog');}});}));
 $('editDialog').addEventListener('close',()=>{editDirty=false;});
-document.addEventListener('keydown',event=>{const mod=event.metaKey||event.ctrlKey;if(mod&&event.key.toLowerCase()==='o'){event.preventDefault();if(!busy&&!processId)openDialog('importDialog');}else if(mod&&event.key===','){event.preventDefault();if(!busy&&!processId)run(async()=>{await loadEnvironment();openDialog('settingsDialog');});}else if(mod&&event.key.toLowerCase()==='s'&&$('editDialog').open){event.preventDefault();run(saveEdit);}});
+document.addEventListener('keydown',event=>{const mod=event.metaKey||event.ctrlKey;if(mod&&event.key.toLowerCase()==='o'){event.preventDefault();if(!busy&&!processId)openDialog('importDialog');}else if(mod&&event.key===','){event.preventDefault();if(!busy&&!processId)run(async()=>{await refreshSetup();await loadEnvironment();openDialog('settingsDialog');});}else if(mod&&event.key.toLowerCase()==='s'&&$('editDialog').open){event.preventDefault();run(saveEdit);}});
+function showWizard(page){wizardPage=page;$('wizard').hidden=false;for(const [i,id] of ['wizardWelcome','wizardModels','wizardFolder','wizardDownload','wizardDone'].entries())$(id).hidden=i!==page;$('wizardStep').textContent=wizardMode==='first'?'第 '+(page+1)+' 步，共 5 步':'下載模型';$('wizardTitle').textContent=['歡迎使用 Meeting Desk','選擇辨識模型','選擇會議資料夾','下載辨識模型','設定完成'][page];$('wizardBack').hidden=page===0||page>=3;$('wizardNext').hidden=page===3;$('wizardNext').textContent=page===4?'開始匯入音檔':page===2?'開始下載':'下一步';}
+function formatSize(bytes){return bytes>=1000000000?(bytes/1000000000).toFixed(2)+' GB':(bytes/1000000).toFixed(0)+' MB';}
+function selectedWizardModel(){return document.querySelector('input[name="wizardModel"]:checked')?.value||'medium';}
+async function refreshSetup(){setup=await api('/api/setup');$('wizardFree').textContent=formatSize(setup.free);for(const name of ['small','medium']){const spec=setup.models[name];const radio=document.querySelector('input[name="wizardModel"][value="'+name+'"]');radio.disabled=!spec.downloaded&&!spec.enough_space;$(name+'Space').textContent=spec.downloaded?'已下載':spec.enough_space?'需要約 '+formatSize(spec.size*1.1)+' 可用空間':'空間不足，請先清出約 '+formatSize(spec.size*1.1-setup.free);}}
+async function startModelDownload(){wizardVerifyFailed=false;showWizard(3);$('wizardManual').hidden=true;$('wizardRetry').hidden=true;$('wizardDownloadText').textContent='正在準備下載…';try{await api('/api/model/start',{model:wizardModel});pollModelDownload();}catch(e){$('wizardDownloadText').textContent=e.message;$('wizardRetry').hidden=false;}}
+async function pollModelDownload(){try{const state=await api('/api/model/status');const total=state.total||1;$('wizardProgress').value=Math.round((state.downloaded||0)/total*100);$('wizardDownloadText').textContent=state.status==='verifying'?'正在驗證模型，請稍候…':'已下載 '+formatSize(state.downloaded||0)+'／'+formatSize(total)+'，速度 '+formatSize(state.speed||0)+'/秒'+(state.remaining_seconds==null?'':'，估計還要 '+Math.ceil(state.remaining_seconds/60)+' 分鐘');if(state.status==='downloading'||state.status==='verifying'){downloadTimer=setTimeout(pollModelDownload,500);return;}if(state.status==='completed'){setup=await api('/api/setup');if(wizardMode==='settings'){$('wizard').hidden=true;await saveCurrentSettings();}else showWizard(4);return;}wizardVerifyFailed=state.status==='failed'&&state.error?.includes('驗證失敗');$('wizardDownloadText').textContent=state.error||'下載中斷，請重試。';if(state.manual){$('wizardManual').textContent='也可以手動下載：'+state.manual.url+'，存到 '+state.manual.folder+'，檔名 '+state.manual.filename+'。下載後按「重新檢查或重試」。';$('wizardManual').hidden=false;}$('wizardRetry').hidden=false;}catch(e){$('wizardDownloadText').textContent=e.message;$('wizardRetry').hidden=false;}}
+$('wizardNext').addEventListener('click',async()=>{try{if(wizardPage===1){wizardModel=selectedWizardModel();if(document.querySelector('input[name="wizardModel"][value="'+wizardModel+'"]')?.disabled)throw new Error('這個模型需要更多磁碟空間。');}if(wizardPage===2){if(!$('wizardOutputRoot').value.trim())throw new Error('請選擇會議資料夾。');if(setup.models[wizardModel].downloaded){showWizard(4);return;}if(setup.models[wizardModel].present){showWizard(3);$('wizardDownloadText').textContent='正在驗證模型，請稍候…';await api('/api/model/verify',{model:wizardModel});pollModelDownload();}else await startModelDownload();return;}if(wizardPage===4){await api('/api/setup/complete',{model:wizardModel,output_root:$('wizardOutputRoot').value,threads:navigator.hardwareConcurrency||4});$('wizard').hidden=true;await loadEnvironment();await loadMeetings();await loadJobs().catch(()=>{});return;}showWizard(wizardPage+1);}catch(e){notify(e.message,'error');}});
+$('wizardBack').addEventListener('click',()=>showWizard(wizardPage-1));
+$('wizardCancel').addEventListener('click',async()=>{await api('/api/model/cancel',{});$('wizardDownloadText').textContent='正在取消下載…';});
+$('wizardRetry').addEventListener('click',async()=>{setup=await api('/api/setup');if(setup.models[wizardModel].downloaded){if(wizardMode==='settings'){$('wizard').hidden=true;await saveCurrentSettings();}else showWizard(4);}else{try{$('wizardRetry').hidden=true;if(setup.models[wizardModel]?.present&&!wizardVerifyFailed){$('wizardDownloadText').textContent='正在驗證模型，請稍候…';await api('/api/model/verify',{model:wizardModel});pollModelDownload();}else await startModelDownload();}catch(e){$('wizardDownloadText').textContent=e.message;$('wizardRetry').hidden=false;}}});
 if(!token)notify('缺少連線驗證資訊。請使用終端機顯示的完整網址。','error');
-else run(async()=>{await loadEnvironment();await loadMeetings();await loadJobs().catch(()=>{});});
+else run(async()=>{await refreshSetup();if(setup.wizard){wizardMode='first';$('wizardOutputRoot').value=setup.documents;showWizard(0);}else{await loadEnvironment();await loadMeetings();await loadJobs().catch(()=>{});}});

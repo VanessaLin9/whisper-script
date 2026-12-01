@@ -1,0 +1,12 @@
+<!doctype html><html lang="zh-Hant"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>接上 AI 助理</title><link rel="stylesheet" href="/style.css"></head><body><main class="wizard-card agent-guide"><h1>讓 AI 助理接手清洗和筆記</h1><p>Meeting Desk 在這台電腦完成轉錄。清洗逐字稿和做筆記需要你自己的 AI 助理；本程式沒有金鑰，也不會自行呼叫 AI。</p><ol><li>先依專案 README 安裝選用的 MCP 工具，再在 Cursor 或 Codex 設定本機 meeting-desk 工具。下方的「專案路徑」請換成你電腦上的實際位置。</li><li>轉錄完成後，請助理列出待處理工作，選擇清洗提示詞，再完成清洗。</li><li>回到工作台匯入清洗稿，對照原稿確認後，再請助理做筆記。</li></ol><p>Cursor 設定範例：</p><pre>{
+  "mcpServers": {
+    "meeting-desk": {
+      "command": "&lt;專案路徑&gt;/.venv/bin/python",
+      "args": ["-m", "src.mcp_server"],
+      "cwd": "&lt;專案路徑&gt;"
+    }
+  }
+}</pre><p>Codex 設定範例：</p><pre>[mcp_servers.meeting-desk]
+command = "&lt;專案路徑&gt;/.venv/bin/python"
+args = ["-m", "src.mcp_server"]
+cwd = "&lt;專案路徑&gt;"</pre><p>Windows 請把執行檔改為專案資料夾內的 <code>.venv\Scripts\python.exe</code>。</p><p>即使沒有接上本機工具，助理仍可依工作檔契約讀取 inbox、寫入 outbox。會議記錄不會自動發布。</p></main></body></html>

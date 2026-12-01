@@ -90,6 +90,10 @@ Agent 不得修改 inbox request、`desktop_state.json`、raw、prepared、SRT �
 bash tests/run_tests.sh
 ```
 
+網頁首次設定畫面只會在打包版自動出現。測試或驗收可設定 `MEETING_DESK_FORCE_WIZARD=1` 強制顯示；同時用 `WHISPER_SCRIPT_CONFIG_DIR`、`WHISPER_SCRIPT_DATA_DIR`、`MEETING_RECORDS_DIR` 指向暫存資料夾，不要碰正式會議資料。
+
+Agent 每完成一步，都要用白話告訴使用者剛完成什麼、下一步是什麼、為什麼需要，並主動提供選項。流程為轉錄、選提示詞並清洗、請使用者確認清洗稿、再詢問是否做筆記。沒有提示詞時先引導建立。轉錄一完成就主動問「要接著清洗嗎？」，不可等使用者自己下指令。MCP 目前沒有開放轉錄工具；若轉錄由網頁完成，從會議清單與工作清單接續引導。
+
 Job 的欄位、路徑、hash、outbox result 與匯入限制，請看 [docs/llm-job-contract.md](docs/llm-job-contract.md)。
 
 ## 平台相關層
@@ -103,6 +107,8 @@ Job 的欄位、路徑、hash、outbox result 與匯入限制，請看 [docs/llm
 從 repo 根目錄可直接執行 `python3 -m src.workflow_cli transcribe-english`（互動輸入既有音檔）或 `python3 -m src.workflow_cli multi-lang <segments_folder>`（批次轉寫 `segment_*.wav`）。這兩個 Python 入口不需要 Bash；`scripts/transcribe-english.sh` 與 `scripts/multi-lang.sh` 保留為 macOS 上的薄包裝。環境設定仍從 repo `.env` 讀取，輸出及失敗紀錄沿用既有位置。
 
 ## 不可公開的資訊
+
+金鑰、token、密碼、OAuth 憑證與 session token 一律不得進 git、打包產物或 log。只能放在不追蹤的 `.env`、本機資料目錄或環境變數；範例檔只放明顯假值。新增需要金鑰的功能前，先和 Vanessa 確認存放位置。若發現金鑰已經進 git，立即停下回報，不可自行改寫歷史。
 
 Notion 頁面與資料庫的 ID、連結、data source ID、工作區名稱、私人的頁面或資料庫名稱、提示詞內文與識別資訊（標籤、page ID），以及公司內部詞彙，都不能進 git。這項規則適用於程式碼、註解、文件、測試資料、設定檔、範例檔、commit 訊息、PR 標題與描述、issue、release notes。
 
