@@ -195,6 +195,15 @@ def copy_to_clipboard(text: str) -> None:
         subprocess.run(["pbcopy"], input=text.encode("utf-8"), check=True)
 
 
+def open_directory(path: Path) -> None:
+    """開啟資料夾；Windows 使用系統預設的檔案管理員。"""
+    target = Path(path).resolve()
+    if is_windows():
+        os.startfile(str(target))
+    else:
+        subprocess.run(["open" if is_macos() else "xdg-open", str(target)], check=True)
+
+
 def show_in_folder(path: Path) -> None:
     """在檔案管理器中顯示檔案或開啟資料夾。"""
     target = Path(path).expanduser().resolve()

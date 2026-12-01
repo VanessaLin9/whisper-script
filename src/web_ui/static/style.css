@@ -15,3 +15,6 @@
 .wizard-card progress{width:100%;height:1.2rem}
 .wizard-card .path-line{overflow-wrap:anywhere;white-space:normal}
 .agent-guide{margin:2rem auto}
+
+.prompt-guide{margin-top:15px}.prompt-guide p{margin:10px 0;line-height:1.7}.prompt-buttons{display:flex;flex-wrap:wrap;gap:8px}.dialog .prompt-checkbox{flex-direction:row;align-items:center}.prompt-preview{margin-top:15px;padding:12px;border:1px solid var(--line);border-radius:9px;max-height:30vh;overflow:auto;overflow-wrap:anywhere;font-size:12px}.prompt-preview p:last-child{margin-bottom:0}
+@media(max-width:700px){.sidebar-bottom{flex-wrap:wrap}.dialog-actions{flex-wrap:wrap}.prompt-buttons .button{white-space:normal}}

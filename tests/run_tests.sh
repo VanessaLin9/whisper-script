@@ -13,6 +13,7 @@ echo "Running offline whisper-script regression tests..."
 PYTHONPATH="$ROOT" python3 tests/test_repo_hygiene.py -v
 PYTHONPATH="$ROOT" python3 tests/test_migrate_prompt_sources.py -v
 PYTHONPATH="$ROOT" python3 tests/test_prompt_profiles.py -v
+PYTHONPATH="$ROOT" python3 tests/test_prompt_transfer.py -v
 PYTHONPATH="$ROOT" python3 tests/test_sync_prompt_notes.py -v
 PYTHONPATH="$ROOT" python3 tests/test_meeting_pipeline.py -v
 PYTHONPATH="$ROOT" python3 tests/test_platform_support.py -v

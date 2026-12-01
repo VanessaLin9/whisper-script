@@ -115,3 +115,13 @@ Notion 頁面與資料庫的 ID、連結、data source ID、工作區名稱、�
 需要這些資料時，放在不追蹤的本機設定，例如 `<config_dir>/prompt_sources.json`（Mac 開發模式為 `.local/prompt_sources.json`）或環境變數；repo 只放 `config/prompt_sources.example.json` 之類含明顯假值的範例。測試只能用全零 UUID、`example-page-id`、`https://example.invalid/page` 等假資料。Agent 撰寫 commit 訊息、PR 描述或 release notes 時，只用需求單名描述需求，不貼頁面連結或 ID。
 
 提示詞筆記位於本機資料目錄的 `prompt_notes/`（Mac 開發模式為 `.local/prompt_notes/`）。front matter 使用 `key`、`title`、`page_id`、`synced_at`；沒有筆記時，Desk 選單為空且清洗交接停用，pipeline 仍保留 `new`。
+
+## 提示詞建立與搬移
+
+網頁工作台的「提示詞」可查看目錄、建立通用範例、開啟資料夾，以及匯出／匯入。沒有提示詞時先引導使用者用範例開始、從舊電腦匯入或自己新增 Markdown。範例建立後請使用者改寫內容，再重新整理提示詞。
+
+DesktopService 新增 `prompts_info`、`create_prompt_template`、`open_prompts_dir`、`export_prompts`（`destination` 絕對路徑）、`import_prompts`（`source` 絕對路徑）。匯入預設 `dry_run: true`，先取得 `preview_token`，確認後用相同來源及選項帶 token 套用。衝突預設 `skip`；`on_conflict: "rename"` 會另存成 `<key>-2`、`-3` 等，不覆蓋。這五個 action 刻意不開放 MCP，避免 agent 任意讀寫本機檔案。
+
+匯出為扁平 `<key>.md` 與 `manifest.json`（版本 1、UTC 匯出時間、檔名與 sha256）。移除 front matter 的 `source`、`page_id`，保留其他欄位與內文；不搬移同步清單或憑證。匯入後 `source` 為 `imported`。檔案只存本機、不上傳；分享前請使用者自行檢查內容。
+
+macOS 打包版提示詞位於 `~/Library/Application Support/Meeting Desk/prompt_notes/`，Windows 預設位於 `%LOCALAPPDATA%/WhisperScript/prompt_notes/`；macOS 開發版預設為 `.local/prompt_notes/`。詳細格式、限制與路徑覆寫請見 [操作指南](docs/agent-guide.md#建立與搬移自己的提示詞)。

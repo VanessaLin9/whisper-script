@@ -17,6 +17,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from env_loader import load_env
+from src import prompt_transfer
 from src.common.cancellation import OperationCancelled
 from src.desktop.editing import edit_token, effective_paths, file_hash, parse_srt, revise_srt, store_revision
 from src.desktop.jobs import (
@@ -37,10 +38,10 @@ from src.desktop.jobs import (
 )
 from src.desktop.segments import SegmentationError, write_job_segments
 from src.output_manager import SourceDescriptor, SourceKind, create_workspace, plan_workspace
-from src.platform_support import default_meeting_root, file_lock, find_executable, config_dir, is_frozen, subprocess_window_flags
+from src.platform_support import default_meeting_root, file_lock, find_executable, config_dir, is_frozen, subprocess_window_flags, open_directory
 from src.output_manager.workspace import exclusive_write_text
 from src.postprocessing.preparer import prepare_file
-from src.prompt_profiles import load_prompt_profiles
+from src.prompt_profiles import default_prompt_notes_dir, load_prompt_profiles
 from src.transcription.core import transcribe
 from src.transcription.types import ArtifactKind, TranscribeRequest
 
@@ -112,6 +113,25 @@ class DesktopService:
         profiles = [{"key": key, "label": value["label"], "available": bool(value.get("local_path"))}
                     for key, value in load_prompt_profiles().items() if key != "new"]
         return {"settings": self.settings, "checks": checks, "profiles": profiles}
+
+    def prompts_info(self) -> dict:
+        return prompt_transfer.prompts_info(default_prompt_notes_dir())
+
+    def export_prompts(self, destination: str) -> dict:
+        return prompt_transfer.export_prompts(default_prompt_notes_dir(), destination)
+
+    def import_prompts(self, source: str, *, dry_run=True, on_conflict="skip", preview_token=None) -> dict:
+        return prompt_transfer.import_prompts(default_prompt_notes_dir(), source, dry_run=dry_run,
+                                              on_conflict=on_conflict, preview_token=preview_token)
+
+    def create_prompt_template(self) -> dict:
+        return prompt_transfer.create_prompt_template(default_prompt_notes_dir())
+
+    def open_prompts_dir(self) -> dict:
+        directory = default_prompt_notes_dir()
+        directory.mkdir(parents=True, exist_ok=True)
+        open_directory(directory)
+        return self.prompts_info()
 
     def _executable(self, name: str, *, root: Path | None = None) -> Path | None:
         try:
@@ -1063,6 +1083,25 @@ ACTION_REGISTRY = [
     {"name": "environment", "summary": "檢查 Meeting Desk 的設定、模型、執行檔與提示詞。",
      "required": {}, "optional": {}, "returns": ["settings", "checks", "profiles"],
      "read_only": True, "long_running": False, "cancellable": False, "handler": "environment"},
+    {"name": "prompts_info", "summary": "取得本機提示詞目錄與可用提示詞數量（不透過 MCP）。",
+     "required": {}, "optional": {}, "returns": ["path", "count"],
+     "read_only": True, "long_running": False, "cancellable": False, "handler": "prompts_info"},
+    {"name": "export_prompts", "summary": "匯出提示詞 zip 到指定絕對路徑；不覆蓋、不上傳、不透過 MCP。",
+     "required": {"destination": "string"}, "optional": {}, "returns": ["destination", "count", "skipped"],
+     "read_only": False, "long_running": False, "cancellable": False, "handler": "export_prompts"},
+    {"name": "import_prompts", "summary": "從絕對路徑的 zip 或資料夾預覽後匯入。套用須帶預覽回傳的 preview_token；衝突預設跳過，rename 另存新 key。不透過 MCP。",
+     "required": {"source": "string"},
+     "optional": {"dry_run": {"type": "boolean", "default": True},
+                  "on_conflict": {"type": "string", "default": "skip"},
+                  "preview_token": {"type": "string", "default": None}},
+     "returns": ["items", "counts", "dry_run", "preview_token", "imported", "planned_count"],
+     "read_only": False, "long_running": False, "cancellable": False, "handler": "import_prompts"},
+    {"name": "create_prompt_template", "summary": "建立通用提示詞範例，重名時自動另存（不透過 MCP）。",
+     "required": {}, "optional": {}, "returns": ["key", "path", "title"],
+     "read_only": False, "long_running": False, "cancellable": False, "handler": "create_prompt_template"},
+    {"name": "open_prompts_dir", "summary": "建立並在檔案管理員開啟本機提示詞目錄（不透過 MCP）。",
+     "required": {}, "optional": {}, "returns": ["path", "count"],
+     "read_only": False, "long_running": False, "cancellable": False, "handler": "open_prompts_dir"},
     {"name": "settings", "summary": "儲存並回傳 Meeting Desk 設定。",
      "required": {"settings": "object"}, "optional": {}, "returns": ["settings", "checks", "profiles"],
      "read_only": False, "long_running": False, "cancellable": False, "handler": "settings"},
@@ -1115,6 +1154,13 @@ ACTION_REGISTRY = [
 
 
 HANDLERS = {
+    "prompts_info": lambda service, request, cancellation, progress: service.prompts_info(),
+    "export_prompts": lambda service, request, cancellation, progress: service.export_prompts(request["destination"]),
+    "import_prompts": lambda service, request, cancellation, progress: service.import_prompts(
+        request["source"], dry_run=request.get("dry_run", True), on_conflict=request.get("on_conflict", "skip"),
+        preview_token=request.get("preview_token")),
+    "create_prompt_template": lambda service, request, cancellation, progress: service.create_prompt_template(),
+    "open_prompts_dir": lambda service, request, cancellation, progress: service.open_prompts_dir(),
     "environment": lambda service, request, cancellation, progress: service.environment(),
     "settings": lambda service, request, cancellation, progress: service.save_settings(request["settings"]),
     "list": lambda service, request, cancellation, progress: service.meetings(),

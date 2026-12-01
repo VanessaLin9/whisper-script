@@ -218,6 +218,7 @@ class RequestHandler(BaseHTTPRequestHandler):
                 show_in_folder(folder)
                 self._json(200, {"ok": True})
             elif path == "/api/action":
+                # 提示詞管理沿用此受驗證的 action 入口，以本機路徑搬移，不接收上傳。
                 request = self._read_json()
                 if request.get("action") == "process":
                     raise ValueError("轉錄請使用可取消的工作介面。")
