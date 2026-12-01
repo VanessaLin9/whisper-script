@@ -19,6 +19,21 @@ from src.transcription.subprocess_runner import DefaultSubprocessRunner
 
 
 class PathTests(unittest.TestCase):
+    def test_restores_pasted_paths_only_when_original_does_not_exist(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            spaced = root / 'voice note.wav'
+            spaced.write_bytes(b'audio')
+            self.assertEqual(local_audio_path(str(spaced).replace(' ', r'\ ')), str(spaced.resolve()))
+            self.assertEqual(local_audio_path(f'"{spaced}"'), str(spaced.resolve()))
+            self.assertEqual(local_audio_path(f"'{spaced}'"), str(spaced.resolve()))
+            backslash = root / r'voice\ note.wav'
+            backslash.write_bytes(b'audio')
+            self.assertEqual(local_audio_path(str(backslash)), str(backslash.resolve()))
+            for value in (f'"{root}"', "'https://example.invalid/a.wav'", r'file\://tmp/a.wav'):
+                with self.subTest(value=value), self.assertRaises(ValueError):
+                    local_audio_path(value)
+
     def test_rejects_unsafe_paths_and_accepts_local_file(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

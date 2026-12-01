@@ -5,17 +5,24 @@ import asyncio
 import json
 import sys
 
-from .transcription import TranscriptionManager, safe_error_summary
+from .transcription import AudioPathError, TranscriptionManager, safe_error_summary
 
 from src.desktop.service import DesktopService, dispatch
 from .registry import ALLOWED_ACTIONS, action_tool_specs, transcription_tool_specs, validate_arguments
 
 WORKFLOW_GUIDE = ("每完成一步，請用白話說明剛完成什麼、下一步是什麼、為什麼需要，並主動給使用者選項。"
+                  "使用者拖入或附上音檔且可見本機絕對路徑時，還原外層引號或 shell 跳脫後，直接交給 transcribe_start，勿請使用者重打。"
+                  "若附件只有內容、看不到路徑，請說明 MCP 只能讀這台電腦的檔案；用自己的檔案工具在設定的會議資料夾、~/Downloads、語音備忘錄匯出位置找最近音檔，列出候選請使用者選，支援確認框就使用。"
+                  "若仍找不到，請使用者在 Finder 對音檔按右鍵、按住 Option，選「拷貝為路徑名稱」並貼上。"
                   "透過 MCP 處理錄音時，預設從轉錄一路協助到清洗完成：用 transcribe_start 開始，"
                   "用 transcribe_status 查進度；轉錄一完成就主動問『要接著清洗嗎？』並讓使用者選提示詞。"
                   "支援確認按鈕的用戶端會收到詢問；其他情況請依 next_step 用文字詢問。"
                   "沒有提示詞就先引導建立。清洗完成後請使用者對照原稿確認，再問要不要做筆記。"
                   "不接 MCP 也可依工作檔契約讀 inbox、寫 outbox。")
+
+PATH_ERROR_NEXT_STEP = ("MCP 只能讀這台電腦的檔案。若附件有本機絕對路徑，還原外層引號或 shell 跳脫後重試；"
+                        "否則用自己的檔案工具在設定的會議資料夾、~/Downloads、語音備忘錄匯出位置找最近音檔，列候選請使用者選（支援確認框就使用）。"
+                        "仍找不到時，請使用者在 Finder 對檔案按右鍵、按住 Option，選「拷貝為路徑名稱」並貼上。")
 
 TRANSCRIPTION_HELP = [{"name": spec["name"], "summary": spec["description"],
                        "required": spec["inputSchema"]["required"],
@@ -186,6 +193,12 @@ def create_server():
                     result = {**result, "mcp_transcription_tools": TRANSCRIPTION_HELP}
                 result = _guide_result(params.name, result)
         except Exception as exc:
+            if isinstance(exc, AudioPathError):
+                detail = {"error": str(exc), "next_step": PATH_ERROR_NEXT_STEP}
+                return types.CallToolResult(
+                    content=[types.TextContent(type="text", text=json.dumps(detail, ensure_ascii=False))],
+                    structuredContent=detail, isError=True,
+                )
             return types.CallToolResult(
                 content=[types.TextContent(type="text", text=str(exc))], isError=True,
             )

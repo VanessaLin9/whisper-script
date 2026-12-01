@@ -163,7 +163,7 @@ def action_tool_specs(registry: Iterable[dict[str, Any]] = ACTION_REGISTRY) -> l
 def transcription_tool_specs() -> list[dict[str, Any]]:
     """MCP 專用工具，不加入 DesktopService 的 action registry。"""
     definitions = (
-        ("transcribe_start", "匯入這台電腦的音檔並開始背景轉錄。",
+        ("transcribe_start", "匯入這台電腦的音檔並開始背景轉錄。拖入或附上的音檔若可見本機絕對路徑，直接使用；外層引號與 shell 跳脫先還原。看不到路徑時，先用 agent 的檔案工具找最近音檔並請使用者選。",
          {"path": {"type": "string"}, "title": {"type": "string"}, "meeting_time": {"type": "string"}}, ["path"], False),
         ("transcribe_status", "查看轉錄進度；完成時主動詢問是否清洗。",
          {"job_id": {"type": "string"}, "wait_seconds": {"type": "integer", "minimum": 0, "maximum": 25}}, ["job_id"], True),

@@ -156,6 +156,10 @@ class MCPSDKTests(unittest.IsolatedAsyncioTestCase):
             jobs = await session.call_tool("list_jobs", {})
             self.assertFalse(jobs.is_error)
             self.assertEqual(jobs.structured_content["jobs"], [])
+            invalid_path = await session.call_tool("transcribe_start", {"path": "file:///tmp/audio.wav"})
+            self.assertTrue(invalid_path.is_error)
+            self.assertIn("next_step", invalid_path.structured_content)
+            self.assertIn("拷貝為路徑名稱", invalid_path.structured_content["next_step"])
         finally:
             await session.__aexit__(None, None, None)
             await transport.__aexit__(None, None, None)

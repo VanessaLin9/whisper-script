@@ -14,6 +14,16 @@ from src.common.cancellation import CancellationController, OperationCancelled
 from src.desktop.service import AUDIO_EXTENSIONS, DesktopService, dispatch
 
 
+class AudioPathError(ValueError):
+    """音檔路徑驗證失敗。"""
+
+
+def _restore_pasted_path(value: str) -> str:
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
+        value = value[1:-1]
+    return re.sub(r"\\([\\ '\"()\[\]{}&;!#$?*])", r"\1", value)
+
+
 def safe_error_summary(exc: Exception, limit: int = 300) -> str:
     """Expose a short diagnostic line without echoing commands or credentials."""
     diagnostic = getattr(exc, "diagnostic", None)
@@ -28,24 +38,31 @@ def safe_error_summary(exc: Exception, limit: int = 300) -> str:
 
 def local_audio_path(value: str) -> str:
     if not value or any(unicodedata.category(ch) == "Cc" for ch in value):
-        raise ValueError("音檔路徑不可為空，也不可含控制字元。請選擇這台電腦上的音檔。")
+        raise AudioPathError("音檔路徑不可為空，也不可含控制字元。請選擇這台電腦上的音檔。")
+    # 原字串若確實存在，保留檔名中真正的反斜線或引號。
+    try:
+        original_exists = Path(value).expanduser().exists()
+    except (OSError, RuntimeError) as exc:
+        raise AudioPathError("無法展開這個音檔路徑，請改用完整路徑。") from exc
+    if not original_exists:
+        value = _restore_pasted_path(value)
     if re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*://", value):
-        raise ValueError("請提供這台電腦的音檔路徑，不接受網址或 file://。")
+        raise AudioPathError("請提供這台電腦的音檔路徑，不接受網址或 file://。")
     try:
         path = Path(value).expanduser()
     except (OSError, RuntimeError) as exc:
-        raise ValueError("無法展開這個音檔路徑，請改用完整路徑。") from exc
+        raise AudioPathError("無法展開這個音檔路徑，請改用完整路徑。") from exc
     if not path.is_absolute():
-        raise ValueError("請提供音檔的絕對路徑，或以 ~ 開頭的路徑。")
+        raise AudioPathError("請提供音檔的絕對路徑，或以 ~ 開頭的路徑。")
     try:
         resolved = path.resolve(strict=True)
         mode = resolved.stat().st_mode
     except (OSError, RuntimeError) as exc:
-        raise ValueError("找不到音檔，請確認路徑與讀取權限。") from exc
+        raise AudioPathError("找不到音檔，請確認路徑與讀取權限。") from exc
     if not stat.S_ISREG(mode):
-        raise ValueError("這個路徑不是一般音檔；請選擇檔案，不要選資料夾或裝置。")
+        raise AudioPathError("這個路徑不是一般音檔；請選擇檔案，不要選資料夾或裝置。")
     if resolved.suffix.lower() not in AUDIO_EXTENSIONS:
-        raise ValueError("這個檔案的副檔名不是支援的音訊格式。")
+        raise AudioPathError("這個檔案的副檔名不是支援的音訊格式。")
     return str(resolved)
 
 
