@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 from src.desktop.service import ACTION_REGISTRY, action_help, dispatch
 from src.mcp_server.registry import (
-    ALLOWED_ACTIONS, action_tool_specs, schema_for_action, validate_arguments,
+    ALLOWED_ACTIONS, action_tool_specs, transcription_tool_specs, schema_for_action, validate_arguments,
 )
 from src.mcp_server.server import _guide_result
 
@@ -126,11 +126,11 @@ class MCPSDKTests(unittest.IsolatedAsyncioTestCase):
                 os.environ[key] = value
         self.temp.cleanup()
 
-    async def _session(self):
+    async def _session(self, elicitation_callback=None):
         from src.mcp_server.server import create_server
         transport = self.InMemoryTransport(create_server())
         streams = await transport.__aenter__()
-        session = self.ClientSession(*streams)
+        session = self.ClientSession(*streams, elicitation_callback=elicitation_callback)
         await session.__aenter__()
         await session.initialize()
         return transport, session
@@ -140,9 +140,11 @@ class MCPSDKTests(unittest.IsolatedAsyncioTestCase):
         try:
             listed = await session.list_tools()
             names = [tool.name for tool in listed.tools]
-            self.assertEqual(names, list(ALLOWED_ACTIONS))
+            self.assertEqual(names, list(ALLOWED_ACTIONS) + [spec["name"] for spec in transcription_tool_specs()])
             help_result = await session.call_tool("help", {})
             self.assertFalse(help_result.is_error)
+            self.assertEqual([tool["name"] for tool in help_result.structured_content["mcp_transcription_tools"]],
+                             ["transcribe_start", "transcribe_status", "transcribe_cancel"])
             self.assertEqual(
                 [action["name"] for action in help_result.structured_content["actions"]],
                 [action["name"] for action in ACTION_REGISTRY if action["name"] in ALLOWED_ACTIONS],
@@ -173,6 +175,61 @@ class MCPSDKTests(unittest.IsolatedAsyncioTestCase):
         finally:
             await session.__aexit__(None, None, None)
             await transport.__aexit__(None, None, None)
+
+    async def test_new_transcription_tools_in_memory(self):
+        from src.mcp_server.transcription import TranscriptionManager
+        transport, session = await self._session()
+        meeting = {'id': str(self.root / 'example'), 'title': '示範會議'}
+        with patch.object(TranscriptionManager, 'start', return_value={
+            'job_id': 'job', 'meeting': meeting, 'status': 'running', 'next_step': '請查進度。'}), \
+             patch.object(TranscriptionManager, 'status', return_value={
+                 'job_id': 'job', 'meeting': meeting, 'status': 'running', 'stage': 'transcribe',
+                 'error': None, 'progress_events': [{'stage': 'transcribe', 'status': 'started'}],
+                 'handoff': None}), \
+             patch.object(TranscriptionManager, 'cancel', return_value={
+                 'job_id': 'job', 'status': 'cancelling', 'next_step': '請查狀態。'}):
+            try:
+                start = await session.call_tool('transcribe_start', {'path': str(self.root / 'audio.wav')})
+                self.assertFalse(start.is_error, start.content[0].text)
+                self.assertIn('next_step', start.structured_content)
+                status = await session.call_tool('transcribe_status', {'job_id': 'job'})
+                self.assertFalse(status.is_error, status.content[0].text)
+                self.assertTrue(status.structured_content['progress_events'])
+                self.assertIn('next_step', status.structured_content)
+                cancelled = await session.call_tool('transcribe_cancel', {'job_id': 'job'})
+                self.assertFalse(cancelled.is_error, cancelled.content[0].text)
+                self.assertIn('next_step', cancelled.structured_content)
+            finally:
+                await session.__aexit__(None, None, None)
+                await transport.__aexit__(None, None, None)
+
+    async def test_elicitation_accept_in_memory_creates_handoff_once(self):
+        import mcp_types as types
+        from src.mcp_server.transcription import TranscriptionManager
+        asked = []
+        async def answer(context, params):
+            asked.append(params.message)
+            return types.ElicitResult(action='accept', content={'profile': 'test'})
+        transport, session = await self._session(answer)
+        meeting = {'id': str(self.root / 'example'), 'title': '示範會議'}
+        status = {'job_id': 'job', 'meeting': meeting, 'status': 'completed',
+                  'stage': 'completed', 'error': None, 'progress_events': [], 'handoff': None}
+        with patch.object(TranscriptionManager, 'status', return_value=status), \
+             patch.object(TranscriptionManager, 'claim_completion', side_effect=[True, False]), \
+             patch.object(TranscriptionManager, 'set_handoff') as saved, \
+             patch('src.mcp_server.server.dispatch', return_value={'job_id': 'clean-job'}) as dispatched:
+            try:
+                first = await session.call_tool('transcribe_status', {'job_id': 'job'})
+                self.assertFalse(first.is_error, first.content[0].text)
+                self.assertEqual(first.structured_content['handoff']['job_id'], 'clean-job')
+                second = await session.call_tool('transcribe_status', {'job_id': 'job'})
+                self.assertFalse(second.is_error, second.content[0].text)
+                self.assertEqual(len(asked), 1)
+                saved.assert_called_once()
+                dispatched.assert_called_once()
+            finally:
+                await session.__aexit__(None, None, None)
+                await transport.__aexit__(None, None, None)
 
     async def test_handoff_round_trip_in_temp_root(self):
         folder = self.root / "2026-11-26_0900_demo"

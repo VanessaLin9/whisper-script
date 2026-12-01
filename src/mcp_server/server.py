@@ -1,17 +1,92 @@
 """Optional MCP 2.x stdio adapter for Meeting Desk."""
 from __future__ import annotations
 
+import asyncio
 import json
 import sys
 
+from .transcription import TranscriptionManager, safe_error_summary
+
 from src.desktop.service import DesktopService, dispatch
-from .registry import ALLOWED_ACTIONS, action_tool_specs, validate_arguments
+from .registry import ALLOWED_ACTIONS, action_tool_specs, transcription_tool_specs, validate_arguments
 
 WORKFLOW_GUIDE = ("每完成一步，請用白話說明剛完成什麼、下一步是什麼、為什麼需要，並主動給使用者選項。"
-                  "轉錄在網頁工作台完成後，立刻問『要接著清洗嗎？』並請使用者選提示詞；沒有提示詞就先引導建立。"
-                  "清洗完成後請使用者對照原稿確認；確認後再問要不要做筆記。"
-                  "MCP 目前沒有開放 process，不能由 MCP 觸發轉錄或轉錄完成時的確認視窗。"
+                  "透過 MCP 處理錄音時，預設從轉錄一路協助到清洗完成：用 transcribe_start 開始，"
+                  "用 transcribe_status 查進度；轉錄一完成就主動問『要接著清洗嗎？』並讓使用者選提示詞。"
+                  "支援確認按鈕的用戶端會收到詢問；其他情況請依 next_step 用文字詢問。"
+                  "沒有提示詞就先引導建立。清洗完成後請使用者對照原稿確認，再問要不要做筆記。"
                   "不接 MCP 也可依工作檔契約讀 inbox、寫 outbox。")
+
+TRANSCRIPTION_HELP = [{"name": spec["name"], "summary": spec["description"],
+                       "required": spec["inputSchema"]["required"],
+                       "optional": [key for key in spec["inputSchema"]["properties"]
+                                    if key not in spec["inputSchema"]["required"]]}
+                      for spec in transcription_tool_specs()]
+
+
+def _completion_step(profiles):
+    if not profiles:
+        return "轉錄和預清洗已完成。目前沒有可用提示詞。請先帶使用者建立本機清洗提示詞，因為 AI 需要它才知道如何整理逐字稿；完成後可清洗，或先檢查原稿。"
+    choices = "、".join(item["label"] for item in profiles)
+    return f"轉錄和預清洗已完成。請現在主動問使用者『要接著清洗嗎？』，並請他從 {choices} 選一個提示詞；提示詞會告訴 AI 如何整理逐字稿。也可先檢查原稿或暫不清洗。"
+
+
+def _failure_step(result):
+    reason = result.get("error_summary")
+    detail = f"：{reason}" if reason else ""
+    return f"轉錄沒有完成。請向使用者說明錯誤{detail}。可檢查音檔或修正環境後重試。"
+
+
+async def _completed_status(manager, job_id, ctx, result):
+    service = DesktopService()
+    try:
+        profiles = [item for item in service.environment()["profiles"] if item["available"]]
+    except Exception:
+        profiles = []
+    result["next_step"] = _completion_step(profiles)
+    if result.get("handoff_error"):
+        result["next_step"] = (f"使用者已選擇清洗，但建立交接失敗：{result['handoff_error']}。"
+                               "請用 handoff 工具重試，或請使用者到工作台處理。")
+        return result
+    if result.get("handoff"):
+        result["next_step"] = "清洗交接已建立。請讓 AI 完成清洗，再請使用者匯入並對照原稿確認；也可先查看交接工作。"
+        return result
+    if not manager.claim_completion(job_id) or not profiles:
+        return result
+    capabilities = getattr(ctx.session, "client_capabilities", None)
+    if capabilities is None:
+        params = getattr(ctx.session, "client_params", None)
+        capabilities = getattr(params, "capabilities", None)
+    if not getattr(capabilities, "elicitation", None):
+        return result
+    choices = "、".join(f"{item['label']}（{item['key']}）" for item in profiles)
+    try:
+        schema = {"type": "object", "properties": {
+            "profile": {"type": "string", "title": "清洗提示詞", "enum": [item["key"] for item in profiles]}},
+            "required": ["profile"]}
+        response = await ctx.session.elicit(f"轉錄已完成，要接著清洗嗎？若要清洗，請選擇提示詞：{choices}。", schema)
+        profile = (response.content or {}).get("profile") if response.action == "accept" else None
+        if profile not in {item["key"] for item in profiles}:
+            return result
+        try:
+            handoff = await asyncio.to_thread(
+                dispatch, service, {"action": "handoff", "folder": result["meeting"]["id"],
+                                    "profile": profile})
+        except Exception as exc:
+            reason = safe_error_summary(exc)
+            manager.set_handoff_error(job_id, reason)
+            result["handoff_error"] = reason
+            result["next_step"] = (f"使用者已選擇清洗，但建立交接失敗：{reason}。"
+                                   "請用 handoff 工具重試，或請使用者到工作台處理。")
+            return result
+        handoff = _guide_result("handoff", handoff)
+        manager.set_handoff(job_id, handoff)
+        result["handoff"] = handoff
+        result["next_step"] = "已依選定提示詞建立清洗交接。請讓 AI 讀取工作檔並完成清洗，再請使用者回工作台匯入、對照原稿確認；也可先暫停清洗。"
+    except Exception:
+        # 確認視窗或交接失敗，仍讓 agent 用文字帶使用者完成流程。
+        pass
+    return result
 
 
 def _guide_result(name: str, result: dict) -> dict:
@@ -52,7 +127,8 @@ def create_server():
             "python3 -m pip install -r requirements-mcp.txt。"
         ) from exc
 
-    specs = action_tool_specs()
+    manager = TranscriptionManager()
+    specs = action_tool_specs() + transcription_tool_specs()
     tools = [types.Tool(
         name=spec["name"], description=spec["description"],
         inputSchema=spec["inputSchema"],
@@ -71,14 +147,44 @@ def create_server():
             arguments = params.arguments
             if isinstance(arguments, dict) and "action" in arguments:
                 raise ValueError("arguments 不得包含 action；工具名稱會決定 action。")
-            validate_arguments(spec["inputSchema"], arguments)
+            try:
+                validate_arguments(spec["inputSchema"], arguments)
+            except ValueError as exc:
+                if params.name.startswith("transcribe_"):
+                    raise ValueError(str(exc).replace("integer", "整數").replace("string", "文字").replace("object", "資料物件")) from exc
+                raise
             if params.name == "help" and arguments.get("name") is not None:
                 _filter_help_result({}, arguments["name"])
-            # Construct per call so Desk setting changes are observed immediately.
-            result = dispatch(DesktopService(), {"action": params.name, **arguments})
-            if params.name == "help":
-                result = _filter_help_result(result, arguments.get("name"))
-            result = _guide_result(params.name, result)
+            if params.name == "transcribe_start":
+                result = await asyncio.to_thread(manager.start, **arguments)
+            elif params.name == "transcribe_status":
+                result = await asyncio.to_thread(manager.status, **arguments)
+                if result["status"] == "completed":
+                    result = await _completed_status(manager, arguments["job_id"], _ctx, result)
+                elif result["status"] == "running":
+                    result["next_step"] = "正在轉錄。請向使用者說明可能要幾分鐘；可繼續用 transcribe_status 查看進度，或用 transcribe_cancel 停止。"
+                elif result["status"] == "cancelled":
+                    result["next_step"] = "轉錄已取消。可換音檔重試，或先檢查已匯入的會議資料。"
+                else:
+                    result["next_step"] = _failure_step(result)
+                meta = getattr(params, "_meta", None)
+                token = getattr(meta, "progressToken", None) or getattr(meta, "progress_token", None)
+                if token is None and hasattr(params, "model_dump"):
+                    token = (params.model_dump(by_alias=True).get("_meta") or {}).get("progressToken")
+                if token is not None:
+                    try:
+                        await _ctx.session.report_progress(len(result["progress_events"]), message=result["stage"])
+                    except Exception:
+                        pass  # 通知失敗不影響查狀態。
+            elif params.name == "transcribe_cancel":
+                result = await asyncio.to_thread(manager.cancel, **arguments)
+            else:
+                # Construct per call so Desk setting changes are observed immediately.
+                result = dispatch(DesktopService(), {"action": params.name, **arguments})
+                if params.name == "help":
+                    result = _filter_help_result(result, arguments.get("name"))
+                    result = {**result, "mcp_transcription_tools": TRANSCRIPTION_HELP}
+                result = _guide_result(params.name, result)
         except Exception as exc:
             return types.CallToolResult(
                 content=[types.TextContent(type="text", text=str(exc))], isError=True,
@@ -91,11 +197,21 @@ def create_server():
 
     # The low-level server's list handler is authoritative; the closure keeps
     # the explicit allowlist and registry snapshot together.
-    return Server(
+    server = Server(
         "meeting-desk", version="1", on_list_tools=list_tools,
         on_call_tool=call_tool,
         get_tool_input_schema=lambda name: by_name.get(name, {}).get("inputSchema"),
     )
+    server.transcription_manager = manager
+    return server
+
+
+
+async def _serve_stdio(server, read_stream, write_stream):
+    try:
+        await server.run(read_stream, write_stream, server.create_initialization_options())
+    finally:
+        await asyncio.to_thread(server.transcription_manager.close)
 
 
 def main() -> int:
@@ -114,7 +230,7 @@ def main() -> int:
     async def run():
         server = create_server()
         async with stdio_server() as (read_stream, write_stream):
-            await server.run(read_stream, write_stream, server.create_initialization_options())
+            await _serve_stdio(server, read_stream, write_stream)
 
     asyncio.run(run())
     return 0
