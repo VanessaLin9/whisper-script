@@ -1,0 +1,184 @@
+"""Windows 交付的離線契約測試。"""
+import hashlib
+import json
+import os
+import shutil
+import tempfile
+import unittest
+import zipfile
+from pathlib import Path
+from unittest.mock import patch
+
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "packaging"))
+import check_bundle, fetch_windows_deps, windows_build, public_hygiene, windows_smoke
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class WindowsBuildTests(unittest.TestCase):
+    def test_manifest_pins(self):
+        data = json.loads((ROOT / 'packaging/dependencies.json').read_text())
+        fetch_windows_deps.validate(data['windows_build'])
+        language = data['windows_build']['traditional_chinese_isl']
+        self.assertEqual(language['filename'], 'ChineseTraditional.isl')
+        self.assertEqual(language['size'], 20022)
+        self.assertEqual(language['sha256'], 'ab22b0ebf82969d1c9a7208e0e9f60e5119c0c95b9dacc00eb8e5582c7d3c604')
+        speech = data['windows_build']['ci_speech_sample']
+        self.assertEqual(speech, {
+            'url': 'https://raw.githubusercontent.com/ggml-org/whisper.cpp/b5907/samples/jfk.wav',
+            'size': 352078,
+            'sha256': '59dfb9a4acb36fe2a2affc14bacbee2920ff435cb13cc314a08c13f66ba7860e',
+            'filename': 'jfk.wav',
+        })
+        self.assertEqual(set(data['models']), {'small', 'medium'})
+        with self.assertRaises(ValueError):
+            bad = dict(data['windows_build'])
+            bad['ffmpeg'] = {**bad['ffmpeg'], 'url': 'https://example.invalid/latest/ffmpeg.zip'}
+            fetch_windows_deps.validate(bad)
+
+    def test_fetch_file_and_digest(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / 'source.bin'
+            source.write_bytes(b'fixture')
+            spec = {'filename': 'out.bin', 'url': source.as_uri(), 'size': 7,
+                    'sha256': hashlib.sha256(b'fixture').hexdigest()}
+            self.assertEqual(fetch_windows_deps.fetch(spec, root / 'out').read_bytes(), b'fixture')
+            with self.assertRaises(ValueError):
+                fetch_windows_deps.fetch({**spec, 'sha256': '0' * 64}, root / 'out')
+            self.assertFalse((root / 'out/out.bin.partial').exists())
+
+    def test_bundle_sources_and_precise_names(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name in ['pkg/README.md', 'pkg/tests_helper.dll', 'pkg/metadata.md']:
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text('ok')
+            self.assertEqual(check_bundle.check_bundle(root), [])
+            for name in ['.env', '.env.production', '.local/a', 'desktop_settings.json',
+                         'prompt_sources.json', 'prompt_notes/secret.md', 'tests/test.py',
+                         'MeetingRecords/audio.wav', '.venv/bin/python', '.git/config', 'prompt-private.md']:
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text('private')
+            self.assertEqual(len(check_bundle.check_bundle(root)), 11)
+            archive = root.parent / 'fixture-bundle.zip'
+            try:
+                with zipfile.ZipFile(archive, 'w') as z:
+                    z.writestr('prompt_notes/private.md', 'x')
+                self.assertEqual(len(check_bundle.check_bundle(archive)), 1)
+                listing = root.parent / 'fixture-list.txt'
+                listing.write_text('bin/ffmpeg.exe\n.env\n')
+                self.assertEqual(len(check_bundle.check_bundle(listing)), 1)
+            finally:
+                archive.unlink(missing_ok=True)
+                listing.unlink(missing_ok=True)
+
+    def test_ci_speech_sample_stays_out_of_bundle_and_zip(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            deps = root / 'build-deps'
+            deps.mkdir()
+            (deps / 'jfk.wav').write_bytes(b'CI speech fixture')
+            (deps / 'MicrosoftEdgeWebview2Setup.exe').write_bytes(b'webview')
+            with zipfile.ZipFile(deps / 'whisper-bin-x64.zip', 'w') as archive:
+                archive.writestr('Release/whisper-cli.exe', b'cli')
+                archive.writestr('Release/whisper.dll', b'dll')
+            with zipfile.ZipFile(deps / 'ffmpeg-win64.zip', 'w') as archive:
+                for name in ('bin/ffmpeg.exe', 'bin/ffprobe.exe', 'LICENSE.txt'):
+                    archive.writestr('ffmpeg/' + name, b'fixture')
+            bundle = root / 'bundle'
+            bundle.mkdir()
+            windows_build.copy_inputs(bundle, deps)
+            self.assertFalse(any(path.suffix.lower() == '.wav' for path in bundle.rglob('*')))
+            output = root / 'bundle.zip'
+            windows_build.make_zip(bundle, output)
+            with zipfile.ZipFile(output) as archive:
+                self.assertFalse(any(name.lower().endswith('.wav') for name in archive.namelist()))
+
+    def test_version_and_notes_hygiene(self):
+        self.assertEqual(windows_build.version('refs/tags/v1.2.3', 'a' * 40), ('1.2.3', '1.2.3'))
+        self.assertEqual(windows_build.version('refs/heads/main', 'a' * 40), ('0.0.0-dev-aaaaaaa', '0.0.0'))
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            sums = root / 'SHA256SUMS.txt'
+            sums.write_text('a' * 64 + '  installer.exe\n')
+            notes = root / 'notes.md'
+            windows_build.release_notes(ROOT / 'packaging/release-notes-template.md', sums, '1.2.3', notes)
+            self.assertEqual(public_hygiene.check_file(notes), [])
+            notes.write_text('https://not' + 'ion.so/private')
+            self.assertTrue(public_hygiene.check_file(notes))
+
+    def test_workflow_rules(self):
+        text = (ROOT / '.github/workflows/windows-build.yml').read_text()
+        self.assertIn('workflow_dispatch:', text)
+        self.assertIn("- 'v*'", text)
+        self.assertNotIn('pull_request_target:', text)
+        self.assertIn('contents: read', text)
+        self.assertIn('contents: write', text)
+        self.assertIn("if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')", text)
+        self.assertIn("$builderDir = Join-Path $env:RUNNER_TEMP 'meeting-desk-builder-6.7.4'", text)
+        self.assertIn("$iscc = Join-Path $builderDir 'ISCC.exe'", text)
+        self.assertNotIn('Get-Command ISCC.exe', text)
+        self.assertIn('TRADITIONAL_CHINESE_ISL', text)
+        self.assertIn('python packaging/fetch_windows_deps.py --output build-deps', text)
+        self.assertIn('(Resolve-Path build-deps/jfk.wav).Path', text)
+        self.assertIn('--draft', text)
+        self.assertIn('retention-days: 14', text)
+        self.assertIn('RELEASE_TAG: ${{ github.ref_name }}', text)
+        self.assertNotIn('gh release create ${{', text)
+        import re
+        for action in re.findall(r'uses:\s*(\S+)', text):
+            self.assertRegex(action, r'@[0-9a-f]{40}$')
+
+    def test_installer_uses_external_traditional_chinese_and_precise_model_cleanup(self):
+        text = (ROOT / 'packaging/windows/meeting_desk.iss').read_text()
+        self.assertIn('Source: "{#BundleDir}\\*"; DestDir: "{app}"', text)
+        self.assertIn('MessagesFile: "{#TraditionalChineseIsl}"', text)
+        self.assertNotIn('compiler:Default.isl', text)
+        self.assertIn('if not UninstallSilent then', text)
+        self.assertIn('MB_YESNO or MB_DEFBUTTON2', text)
+        for pattern in ('ggml-*.bin', 'ggml-*.bin.verified.json',
+                        'ggml-*.bin.verified.json.tmp', 'ggml-*.bin.part'):
+            self.assertIn("'" + pattern + "'", text)
+
+    def test_smoke_uses_ci_speech_sample_without_speech_api(self):
+        text = (ROOT / 'packaging/windows_smoke.py').read_text()
+        self.assertNotIn('lavfi', text)
+        self.assertIn("os.environ['CI_SPEECH_SAMPLE']", text)
+        self.assertIn("('bin/ffmpeg.exe', '-version')", text)
+        self.assertNotIn('System.Speech', text)
+        self.assertIn('service.import_audio(', text)
+        self.assertIn('service.process(', text)
+        self.assertNotIn('build_whisper_command', text)
+        for suffix in ('txt', 'srt', 'json'):
+            self.assertIn("('txt', 'srt', 'json')", text)
+
+    def test_smoke_transcription_offline_success_and_failure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bundle = root / 'bundle'
+            for source, destination in (
+                ('ffmpeg', 'bin/ffmpeg.exe'),
+                ('ffprobe', 'bin/ffprobe.exe'),
+                ('whisper-cli', 'whisper/build/bin/whisper-cli.exe'),
+            ):
+                target = bundle / destination
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(ROOT / 'tests/fake_bin' / source, target)
+                target.chmod(0o755)
+            model = root / 'fake-model.bin'
+            model.write_bytes(b'fake model')
+            audio = root / 'fake-speech.wav'
+            audio.write_bytes(b'RIFF....WAVEfmt fake speech')
+            windows_smoke.smoke_transcription(bundle, model, audio, timeout=10)
+            with patch.dict(os.environ, {'FAIL_WHISPER': '1'}):
+                with self.assertRaisesRegex(RuntimeError, 'status=failed, stage=transcribe') as error:
+                    windows_smoke.smoke_transcription(bundle, model, audio, timeout=10)
+            self.assertNotIn(str(root), str(error.exception))
+
+
+if __name__ == '__main__':
+    unittest.main()

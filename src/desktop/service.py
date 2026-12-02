@@ -537,6 +537,7 @@ class DesktopService:
                         audio_path=Path(meta["audio_path_for_core"]), language="zh", model=self.settings["model"],
                         model_path=root / f"models/ggml-{self.settings['model']}.bin", whisper_cli=whisper_cli,
                         threads=int(self.settings["threads"]), output_dir=folder, stem=meta["safe_stem"],
+                        ffmpeg=find_executable("ffmpeg", settings=self.settings) or Path("ffmpeg"),
                         outputs=frozenset({ArtifactKind.TXT, ArtifactKind.SRT, ArtifactKind.JSON}),
                     ), cancellation=cancellation,
                         on_progress=lambda event: progress({"stage": event.stage.value, "status": event.status.value}))

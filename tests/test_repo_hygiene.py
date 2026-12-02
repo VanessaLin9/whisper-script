@@ -12,6 +12,8 @@ DOMAINS = [PRODUCT + ".so", PRODUCT + ".site", "app." + PRODUCT + ".com/p/"]
 HEX = r"[0-9a-f]"
 UUID = re.compile(rf"(?<!{HEX})(?:{HEX}{{8}}-{HEX}{{4}}-{HEX}{{4}}-{HEX}{{4}}-{HEX}{{12}}|{HEX}{{32}})(?!{HEX})", re.I)
 PREFIXED = re.compile("whis" + "per-" + rf"(?:{HEX}{{8}}-{HEX}{{4}}-{HEX}{{4}}-{HEX}{{4}}-{HEX}{{12}}|{HEX}{{8}}-{HEX}{{4}}-{HEX}{{4}}-{HEX}{{16}}|{HEX}{{32}})", re.I)
+# Microsoft 公開識別碼：WebView2 固定下載網址的路徑段、WebView2 Runtime 的 EdgeUpdate 用戶端代碼。
+PUBLIC_UUIDS = {'7f8d8b9eec5049d58c71dd24b007cb3e', 'f3017226fe2a42958bdf00c3a9a7e4c5'}
 PRIVATE_WORDS = ["in" + "no", "AI" + " Team", "土" + "木", "Chro" + "nos", "Ath" + "ena", "As" + "una"]
 
 
@@ -36,16 +38,17 @@ def violations(repo):
             continue
         for number, line in enumerate(lines, 1):
             lower = line.lower()
+            public_lower = lower.replace("inno setup", "")
             reasons = []
             if any(domain in lower for domain in DOMAINS):
                 reasons.append("頁面網址")
             for match in UUID.finditer(line):
-                value = match.group().replace("-", "")
-                if value != "0" * 32:  # 全零 UUID 是測試假值。
+                value = match.group().replace("-", "").lower()
+                if value != "0" * 32 and value not in PUBLIC_UUIDS:  # 全零 UUID 是測試假值。
                     reasons.append("識別碼")
             if PREFIXED.search(line):
                 reasons.append("前綴識別碼")
-            if re.search(r"(?<!\w)" + PRIVATE_WORDS[0] + r"(?!\w)", line, re.I) or any(word.lower() in lower for word in PRIVATE_WORDS[1:]):
+            if re.search(r"(?<!\w)" + PRIVATE_WORDS[0] + r"(?!\w)", public_lower, re.I) or any(word.lower() in lower for word in PRIVATE_WORDS[1:]):
                 reasons.append("私有詞彙")
             if reasons:
                 found.append((str(path.relative_to(repo)), number, ", ".join(sorted(set(reasons)))))
@@ -77,6 +80,17 @@ class RepoHygieneTests(unittest.TestCase):
             (root / "sample.txt").write_text("00000000-0000-0000-0000-000000000000\n" + "a" * 64 + "\nexample-page-id\n", encoding="utf-8")
             subprocess.run(["git", "-C", str(root), "add", "sample.txt"], check=True)
             self.assertEqual(violations(root), [])
+
+    def test_public_identifiers_case_insensitive_and_other_identifier_blocked(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            subprocess.run(["git", "init", "-q", str(root)], check=True)
+            (root / "sample.txt").write_text(
+                "7F8D8B9E-EC50-49D5-8C71-DD24B007CB3E\n"
+                "F3017226FE2A42958BDF00C3A9A7E4C5\n"
+                "1234567890ABCDEF" + "1234567890ABCDEF\n", encoding="utf-8")
+            subprocess.run(["git", "-C", str(root), "add", "sample.txt"], check=True)
+            self.assertEqual([(path, line) for path, line, _ in violations(root)], [("sample.txt", 3)])
 
 
 if __name__ == "__main__":

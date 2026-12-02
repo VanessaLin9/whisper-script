@@ -90,6 +90,37 @@ class PackagingTests(unittest.TestCase):
                 path.write_text('private', encoding='utf-8')
             self.assertEqual(len(check_bundle.check_bundle(root)), 7)
 
+    def test_frozen_windows_bundle_candidates_and_explicit_override(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for relative in ('bin/ffmpeg.exe', 'bin/ffprobe.exe', 'whisper/build/bin/whisper-cli.exe'):
+                target = root / relative
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(b'fake')
+            with patch.object(platform, 'is_windows', return_value=True), patch.object(platform, 'is_frozen', return_value=True), patch.object(sys, 'executable', str(root / 'Meeting Desk Web.exe')), patch.object(platform.shutil, 'which', return_value=str(root / 'other.exe')):
+                self.assertEqual(platform.find_executable('ffmpeg'), (root / 'bin/ffmpeg.exe').resolve())
+                self.assertEqual(platform.find_executable('ffprobe'), (root / 'bin/ffprobe.exe').resolve())
+                self.assertEqual(platform.find_executable('whisper-cli'), (root / 'whisper/build/bin/whisper-cli.exe').resolve())
+                extra = root / 'extra.exe'
+                extra.write_bytes(b'x')
+                self.assertEqual(platform.find_executable('ffmpeg', explicit=extra), extra.resolve())
+
+    def test_development_self_test(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {'WHISPER_SCRIPT_CONFIG_DIR': str(Path(tmp) / 'config'), 'WHISPER_SCRIPT_DATA_DIR': str(Path(tmp) / 'data'), 'MEETING_RECORDS_DIR': str(Path(tmp) / 'meetings')}):
+            try:
+                self.assertEqual(entry.main(['--self-test']), 0)
+            except PermissionError:
+                self.skipTest('sandbox 不允許 loopback socket')
+
+    def test_frozen_windows_self_test_rejects_path_fallback(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with patch.object(entry, 'is_frozen', return_value=True), \
+                 patch.object(entry, 'is_windows', return_value=True), \
+                 patch.object(sys, 'executable', str(root / 'Meeting Desk Web.exe')), \
+                 patch.object(entry, 'find_executable', return_value=root / 'path/ffmpeg.exe'):
+                self.assertEqual(entry.main(['--self-test']), 1)
+
     def test_window_flags_are_windows_only(self):
         with patch.object(platform, 'is_windows', return_value=True):
             self.assertEqual(platform.subprocess_window_flags()['creationflags'],

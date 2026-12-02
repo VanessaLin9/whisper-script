@@ -4,11 +4,12 @@ import logging
 import sys
 import threading
 import webbrowser
+import http.client
 from contextlib import ExitStack
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
-from src.platform_support import data_dir, file_lock, is_frozen, is_windows, show_instance_message
+from src.platform_support import data_dir, file_lock, find_executable, is_frozen, is_windows, show_instance_message
 from .server import WebServer
 
 
@@ -83,6 +84,8 @@ def _serve_app(server, webview) -> None:
 
 
 def main(argv=None):
+    if argv == ["--self-test"]:
+        return _self_test()
     parser = argparse.ArgumentParser(description="啟動 Meeting Desk 本機介面")
     parser.add_argument("--app", action="store_true", help="以獨立視窗開啟（需要 pywebview）")
     args = parser.parse_args(argv)
@@ -130,6 +133,44 @@ def main(argv=None):
             logging.getLogger("meeting_desk.launch").error("啟動失敗：%s", type(exc).__name__)
         raise
     return 0
+
+
+def _self_test() -> int:
+    """CI 專用：以真正的 HTTP handler 驗證本機邊界，不讀使用者資料。"""
+    if is_frozen() and is_windows():
+        install = Path(sys.executable).resolve().parent
+        for name, relative in (("whisper-cli", "whisper/build/bin/whisper-cli.exe"),
+                               ("ffmpeg", "bin/ffmpeg.exe")):
+            expected = (install / relative).resolve()
+            try:
+                if find_executable(name) != expected or not expected.is_file():
+                    return 1
+            except FileNotFoundError:
+                return 1
+    server = WebServer(0)
+    worker = threading.Thread(target=server.serve_forever, daemon=True)
+    worker.start()
+    try:
+        def status(path, host, token=None):
+            connection = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=5)
+            headers = {"Host": host}
+            if token:
+                headers["X-Meeting-Desk-Token"] = token
+            try:
+                connection.request("GET", path, headers=headers)
+                response = connection.getresponse()
+                response.read()
+                return response.status
+            finally:
+                connection.close()
+        host = f"127.0.0.1:{server.server_port}"
+        return 0 if (status("/", host) == 200 and
+                     status("/api/model/status", host) == 401 and
+                     status("/", "invalid.example") == 403) else 1
+    finally:
+        server.shutdown()
+        server.server_close()
+        worker.join(timeout=5)
 
 
 if __name__ == "__main__":

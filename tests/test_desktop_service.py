@@ -12,6 +12,7 @@ from unittest.mock import patch
 from src.common.cancellation import CancellationController, OperationCancelled
 from src.desktop.service import ACTION_REGISTRY, HANDLERS, DesktopService, digest, dispatch, meeting_lock, read_json
 from src.output_manager import SourceKind
+from src.platform_support import find_executable as real_find_executable
 
 REPO = Path(__file__).resolve().parents[1]
 
@@ -189,6 +190,19 @@ class DesktopTests(unittest.TestCase):
         self.assertIn("失敗", self.service.row(folder)["status"])
         self.assertTrue(Path(read_json(folder / "source_meta.json")["audio_path_for_core"]).exists())
         self.assertTrue(self.service.process(str(folder))["meeting"]["prepared"])
+
+    def test_ffmpeg_request_uses_default_or_resolved_executable(self):
+        for resolved in (None, self.home / "ffmpeg.exe"):
+            with self.subTest(resolved=resolved):
+                folder = self.add()
+                with patch("src.desktop.service.find_executable",
+                           side_effect=lambda name, **kwargs: resolved if name == "ffmpeg" else real_find_executable(name, **kwargs)), \
+                     patch.object(self.service, "environment", return_value={"checks": []}), \
+                     patch("src.desktop.service.transcribe", side_effect=RuntimeError("擷取請求")) as transcribe:
+                    with self.assertRaisesRegex(RuntimeError, "擷取請求"):
+                        self.service.process(str(folder))
+                self.assertEqual(transcribe.call_args.args[0].ffmpeg, resolved or Path("ffmpeg"))
+                shutil.rmtree(folder)
 
     def test_cancellation_keeps_audio_and_can_resume(self):
         folder = self.add()

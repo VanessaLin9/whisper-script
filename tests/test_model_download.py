@@ -84,7 +84,10 @@ class DownloadTests(unittest.TestCase):
             "url": "https://huggingface.co/model"}}}
         Handler.mode = "normal"
         Handler.ranges = []
-        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        try:
+            self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        except PermissionError:
+            self.skipTest("sandbox 不允許本機 loopback socket")
         self.addCleanup(self.server.server_close)
         self.addCleanup(self.server.shutdown)
         threading.Thread(target=self.server.serve_forever, daemon=True).start()

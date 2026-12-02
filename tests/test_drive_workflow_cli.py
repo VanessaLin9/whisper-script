@@ -254,7 +254,7 @@ class DriveWorkflowCliTests(unittest.TestCase):
 
 class ReadmeContractTests(unittest.TestCase):
     def test_readme_paths_match_planner_and_record_meeting(self) -> None:
-        readme = Path("README.md").read_text(encoding="utf-8")
+        readme = Path("docs/development.md").read_text(encoding="utf-8")
         dirname = workspace_dirname("2026-07-17_1500", "safe_stem")
         self.assertEqual(dirname, "2026-07-17_1500_safe_stem")
         artifacts = planned_artifact_paths(
