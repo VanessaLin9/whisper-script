@@ -78,13 +78,13 @@ def _run_windows_whisper(
             shutil.copyfile(audio_path, input_path)
         model_arg = _stage_model(model_path, work)
         command = build_whisper_command(
-            whisper_cli=Path("whisper-cli"), model_path=Path(model_arg),
+            whisper_cli=whisper_cli.resolve(), model_path=Path(model_arg),
             audio_path=Path("input.wav"), language=language, threads=threads,
             output_base=Path("out"), outputs=outputs, prompt=prompt,
         )
-        if any(not _ascii(arg) for arg in command):
+        if any(not _ascii(arg) for arg in command[1:]):
             raise TranscriptionError(Stage.TRANSCRIBE, "Windows 版 whisper-cli 的參數必須使用純英文路徑與文字。")
-        _execute_whisper(command, runner, cancellation, cwd=work, executable=whisper_cli.resolve())
+        _execute_whisper(command, runner, cancellation, cwd=work)
         if cancellation is not None:
             cancellation.throw_if_cancelled(Stage.TRANSCRIBE.value)
         for kind in sorted(outputs, key=lambda item: item.value):
@@ -182,14 +182,11 @@ def run_whisper(
 def _execute_whisper(
     command: list[str], runner: SubprocessRunner,
     cancellation: CancellationToken | None, *, cwd: Path | None = None,
-    executable: Path | None = None,
 ) -> None:
     try:
         kwargs = {"cancellation": cancellation, "cancel_stage": Stage.TRANSCRIBE.value}
         if cwd is not None:
             kwargs["cwd"] = cwd
-        if executable is not None:
-            kwargs["executable"] = executable
         result = runner.run(command, **kwargs)
     except OperationCancelled:
         raise

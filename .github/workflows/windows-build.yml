@@ -24,7 +24,7 @@ jobs:
         run: |
           $env:PYTHONPATH = (Get-Location).Path
           $failed = @()
-          @('test_repo_hygiene.py','test_platform_support.py','test_packaging.py','test_model_download.py','test_web_ui.py','test_desktop_service.py','test_subprocess_runner.py','test_windows_build.py','test_doc_links.py') | ForEach-Object {
+          @('test_repo_hygiene.py','test_platform_support.py','test_packaging.py','test_model_download.py','test_web_ui.py','test_desktop_service.py','test_subprocess_runner.py','test_windows_whisper_paths.py','test_windows_build.py','test_doc_links.py') | ForEach-Object {
             python "tests/$_"
             if ($LASTEXITCODE -ne 0) { $failed += $_ }
           }

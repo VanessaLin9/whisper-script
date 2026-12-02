@@ -39,7 +39,6 @@ class SubprocessRunner(Protocol):
         command: Sequence[str],
         *,
         cwd: Path | None = None,
-        executable: Path | None = None,
         cancellation: CancellationToken | None = None,
         cancel_stage: str = "transcribe",
     ) -> CommandResult:
@@ -113,7 +112,6 @@ def _run_cancellable_popen(
     command: Sequence[str],
     *,
     cwd: Path | None,
-    executable: Path | None,
     cancellation: CancellationToken | None,
     cancel_stage: str,
     stream: bool,
@@ -135,8 +133,6 @@ def _run_cancellable_popen(
         "errors": "replace",
         "bufsize": 1 if stream else -1,
     }
-    if executable is not None:
-        popen_kwargs["executable"] = str(executable)
     use_process_group = sys.platform != "win32"
     if use_process_group:
         popen_kwargs["start_new_session"] = True
@@ -256,12 +252,10 @@ class DefaultSubprocessRunner:
         command: Sequence[str],
         *,
         cwd: Path | None = None,
-        executable: Path | None = None,
         cancellation: CancellationToken | None = None,
         cancel_stage: str = "transcribe",
     ) -> CommandResult:
         if cancellation is None:
-            executable_kwargs = {"executable": str(executable)} if executable is not None else {}
             completed = subprocess.run(
                 list(command),
                 cwd=cwd,
@@ -270,7 +264,6 @@ class DefaultSubprocessRunner:
                 encoding="utf-8",
                 errors="replace",
                 check=False,
-                **executable_kwargs,
                 **subprocess_window_flags(),
             )
             return CommandResult(
@@ -281,7 +274,6 @@ class DefaultSubprocessRunner:
         return _run_cancellable_popen(
             command,
             cwd=cwd,
-            executable=executable,
             cancellation=cancellation,
             cancel_stage=cancel_stage,
             stream=False,
@@ -315,14 +307,12 @@ class StreamingSubprocessRunner:
         command: Sequence[str],
         *,
         cwd: Path | None = None,
-        executable: Path | None = None,
         cancellation: CancellationToken | None = None,
         cancel_stage: str = "transcribe",
     ) -> CommandResult:
         return _run_cancellable_popen(
             command,
             cwd=cwd,
-            executable=executable,
             cancellation=cancellation,
             cancel_stage=cancel_stage,
             stream=True,

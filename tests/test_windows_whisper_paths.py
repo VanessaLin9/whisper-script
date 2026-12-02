@@ -4,12 +4,13 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from src.common import OperationCancelled
+from src.common import CancellationController, OperationCancelled
 from src.transcription import ArtifactKind, Stage, TranscriptionError
 from src.transcription.subprocess_runner import DefaultSubprocessRunner
 from src.transcription.whisper import run_whisper
@@ -20,11 +21,11 @@ class RecordingRunner:
         self.calls = []
         self.cancel = cancel
 
-    def run(self, command, *, cwd=None, executable=None, cancellation=None, cancel_stage="transcribe"):
-        self.calls.append((list(command), cwd, executable))
+    def run(self, command, *, cwd=None, cancellation=None, cancel_stage="transcribe"):
+        self.calls.append((list(command), cwd))
         if self.cancel:
             raise OperationCancelled(stage=cancel_stage)
-        return DefaultSubprocessRunner().run(command, cwd=cwd, executable=executable, cancellation=cancellation,
+        return DefaultSubprocessRunner().run(command, cwd=cwd, cancellation=cancellation,
                                              cancel_stage=cancel_stage)
 
 
@@ -39,9 +40,10 @@ class WindowsWhisperPathTests(unittest.TestCase):
         self.model = self.root / "中文模型" / "ggml.bin"
         self.model.parent.mkdir()
         self.model.write_bytes(b"model")
-        self.cli = self.root / "中文使用者" / "whisper-cli"
+        self.cli = self.root / "中文使用者" / ("whisper-cli.cmd" if os.name == "nt" else "whisper-cli")
         self.cli.parent.mkdir()
-        self.cli.write_text(
+        script = self.cli.with_suffix(".py") if os.name == "nt" else self.cli
+        script.write_text(
             "#!/usr/bin/env python3\n"
             "import json, os, sys\n"
             "from pathlib import Path\n"
@@ -56,6 +58,8 @@ class WindowsWhisperPathTests(unittest.TestCase):
             "    if '--output-'+ext in a: Path(str(base)+'.'+ext).write_text(ext)\n",
             encoding="ascii",
         )
+        if os.name == "nt":
+            self.cli.write_text('@"%WHISPER_TEST_PYTHON%" "%~dp0whisper-cli.py" %*\n', encoding="ascii")
         self.cli.chmod(0o755)
         self.log = self.root / "arguments.json"
         self.base = self.output / "中文逐字稿"
@@ -63,14 +67,15 @@ class WindowsWhisperPathTests(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def invoke(self, runner=None, prompt=None):
+    def invoke(self, runner=None, prompt=None, cancellation=None):
         runner = runner or RecordingRunner()
         with patch("src.transcription.whisper.is_windows", return_value=True), \
-             patch.dict(os.environ, {"WHISPER_TEST_LOG": str(self.log)}):
+             patch.dict(os.environ, {"WHISPER_TEST_LOG": str(self.log),
+                                  "WHISPER_TEST_PYTHON": sys.executable}):
             run_whisper(whisper_cli=self.cli, model_path=self.model, audio_path=self.audio,
                         language="zh", threads=2, output_base=self.base,
                         outputs=frozenset({ArtifactKind.TXT, ArtifactKind.SRT, ArtifactKind.JSON}),
-                        runner=runner, prompt=prompt)
+                        runner=runner, cancellation=cancellation, prompt=prompt)
         return runner
 
     def assert_clean(self):
@@ -80,10 +85,10 @@ class WindowsWhisperPathTests(unittest.TestCase):
 
     def test_hardlinks_and_unicode_output(self):
         runner = self.invoke()
-        args, cwd, executable = runner.calls[0]
-        self.assertTrue(all(arg.isascii() for arg in args))
+        args, cwd = runner.calls[0]
+        self.assertEqual(args[0], str(self.cli.resolve()))
+        self.assertTrue(all(arg.isascii() for arg in args[1:]))
         self.assertEqual(cwd.parent, self.output)
-        self.assertEqual(executable, self.cli.resolve())
         self.assertEqual(args[args.index("-f") + 1], "input.wav")
         self.assertEqual(args[args.index("-m") + 1], "model.bin")
         self.assertEqual(args[args.index("--output-file") + 1], "out")
@@ -139,6 +144,34 @@ class WindowsWhisperPathTests(unittest.TestCase):
             with self.assertRaises(TranscriptionError):
                 self.invoke()
         self.assert_clean()
+        cancellation = CancellationController()
+        cancellation.cancel()
+        with self.assertRaises(OperationCancelled):
+            self.invoke(cancellation=cancellation.token)
+        self.assert_clean()
+
+    @unittest.skipIf(os.name == "nt", "POSIX fake_bin 使用 Bash")
+    def test_fake_bin_success_failure_and_cancel(self):
+        fake = Path(__file__).parent / "fake_bin" / "whisper-cli"
+        shutil.copyfile(fake, self.cli)
+        self.cli.chmod(0o755)
+        runner = self.invoke()
+        args, cwd = runner.calls[0]
+        self.assertEqual(args[0], str(self.cli.resolve()))
+        self.assertTrue(all(arg.isascii() for arg in args[1:]))
+        self.assertEqual(cwd.parent, self.output)
+        for ext in ("txt", "srt", "json"):
+            self.assertTrue(Path(f"{self.base}.{ext}").is_file())
+        self.assert_clean()
+
+        for ext in ("txt", "srt", "json"):
+            Path(f"{self.base}.{ext}").unlink()
+        with patch.dict(os.environ, {"FAIL_WHISPER": "1"}):
+            with self.assertRaises(TranscriptionError) as ctx:
+                self.invoke()
+        self.assertIn("simulated whisper-cli failure", ctx.exception.diagnostic or "")
+        self.assert_clean()
+
         with self.assertRaises(OperationCancelled):
             self.invoke(RecordingRunner(cancel=True))
         self.assert_clean()
