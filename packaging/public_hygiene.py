@@ -3,6 +3,7 @@ import argparse
 import re
 import subprocess
 from pathlib import Path
+from _console import safe_console
 
 PRODUCT = "not" + "ion"
 DOMAINS = [PRODUCT + ".so", PRODUCT + ".site", "app." + PRODUCT + ".com/p/"]
@@ -59,6 +60,7 @@ def _scan_lines(name, lines):
     return found
 
 def main():
+    safe_console()
     parser = argparse.ArgumentParser()
     parser.add_argument("file", type=Path)
     args = parser.parse_args()

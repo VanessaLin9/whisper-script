@@ -7,6 +7,7 @@ import re
 import urllib.request
 from pathlib import Path
 from urllib.parse import urlsplit
+from _console import safe_console
 
 NAMES = {'whisper_cli', 'ffmpeg', 'webview2', 'ci_tiny_model', 'ci_speech_sample', 'inno_setup', 'traditional_chinese_isl'}
 
@@ -51,6 +52,7 @@ def fetch(spec: dict, folder: Path) -> Path:
 
 
 def main() -> None:
+    safe_console()
     parser = argparse.ArgumentParser()
     parser.add_argument('--manifest', type=Path, default=Path('packaging/dependencies.json'))
     parser.add_argument('--output', type=Path, required=True)

@@ -7,6 +7,7 @@ import re
 import shutil
 import zipfile
 from pathlib import Path
+from _console import safe_console
 
 
 def version(ref: str, sha: str) -> tuple[str, str]:
@@ -14,7 +15,7 @@ def version(ref: str, sha: str) -> tuple[str, str]:
         value = ref.removeprefix('refs/tags/v')
         if not re.fullmatch(r'\d+\.\d+\.\d+(?:[-.][0-9A-Za-z.-]+)?', value):
             raise ValueError('tag 版本不合法')
-        numeric = '.'.join(value.split('-')[0].split('.')[:3])
+        numeric = '.'.join(re.match(r'(\d+)\.(\d+)\.(\d+)', value).groups())
         return value, numeric
     if not re.fullmatch(r'[0-9a-f]{7,40}', sha):
         raise ValueError('commit SHA 不合法')
@@ -25,7 +26,8 @@ def copy_inputs(bundle: Path, deps: Path) -> None:
     with zipfile.ZipFile(deps / 'whisper-bin-x64.zip') as archive:
         wanted = [name for name in archive.namelist() if name.startswith('Release/') and
                   (name == 'Release/whisper-cli.exe' or (name.lower().endswith('.dll') and not name.endswith('SDL2.dll')))]
-        if 'Release/whisper-cli.exe' not in wanted or not any(name.endswith('.dll') for name in wanted):
+        if ('Release/whisper-cli.exe' not in wanted or
+                not any(Path(name).name.lower().startswith('ggml-cpu') and name.lower().endswith('.dll') for name in wanted)):
             raise ValueError('whisper-cli zip 內容異常')
         target = bundle / 'whisper/build/bin'
         target.mkdir(parents=True, exist_ok=True)
@@ -68,6 +70,7 @@ def release_notes(template: Path, sums_path: Path, version_value: str, output: P
 
 
 def main() -> None:
+    safe_console()
     parser = argparse.ArgumentParser()
     parser.add_argument('action', choices=['version', 'assemble', 'zip', 'list', 'sums', 'notes'])
     parser.add_argument('args', nargs='*')

@@ -129,6 +129,8 @@ def _run_cancellable_popen(
         "stdout": subprocess.PIPE,
         "stderr": subprocess.STDOUT if stream else subprocess.PIPE,
         "text": True,
+        "encoding": "utf-8",
+        "errors": "replace",
         "bufsize": 1 if stream else -1,
     }
     use_process_group = sys.platform != "win32"
@@ -259,6 +261,8 @@ class DefaultSubprocessRunner:
                 cwd=cwd,
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 check=False,
                 **subprocess_window_flags(),
             )

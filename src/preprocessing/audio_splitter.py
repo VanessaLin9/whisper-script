@@ -75,7 +75,7 @@ def detect_silences(
     
     print(f"[INFO] Detecting silences (threshold: {noise_threshold_db}dB, min: {min_silence_duration}s)...")
     
-    result = subprocess.run(cmd, capture_output=True, text=True)
+    result = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
     
     # Parse ffmpeg stderr output
     silences = []
@@ -120,7 +120,7 @@ def get_audio_duration(audio_file: Path) -> float:
         str(audio_file)
     ]
     
-    result = subprocess.run(cmd, capture_output=True, text=True, check=True)
+    result = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", check=True)
     return float(result.stdout.strip())
 
 
@@ -198,7 +198,7 @@ def calculate_segment_silence_ratio(
         "-"
     ]
     
-    result = subprocess.run(cmd, capture_output=True, text=True)
+    result = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
     
     total_silence = 0.0
     for line in result.stderr.split('\n'):

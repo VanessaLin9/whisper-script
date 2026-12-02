@@ -20,6 +20,7 @@ from src.prompt_profiles import default_prompt_notes_dir
 from src.web_ui import __main__ as entry
 from src.transcription.subprocess_runner import DefaultSubprocessRunner
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'packaging'))
 check_spec = importlib.util.spec_from_file_location('bundle_check', Path(__file__).resolve().parents[1] / 'packaging' / 'check_bundle.py')
 check_bundle = importlib.util.module_from_spec(check_spec)
 check_spec.loader.exec_module(check_bundle)

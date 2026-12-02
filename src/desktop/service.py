@@ -473,7 +473,7 @@ class DesktopService:
         if date is None:
             try:
                 result = subprocess.run([str(find_executable("ffprobe", settings=self.settings)), "-v", "error", "-show_entries", "format_tags=creation_time",
-                                         "-of", "json", str(path)], capture_output=True, text=True, timeout=8, check=True,
+                                         "-of", "json", str(path)], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=8, check=True,
                                         **subprocess_window_flags())
                 value = json.loads(result.stdout).get("format", {}).get("tags", {}).get("creation_time")
                 if value:

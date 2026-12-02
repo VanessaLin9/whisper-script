@@ -8,6 +8,7 @@ import tempfile
 import threading
 from pathlib import Path
 from unittest.mock import patch
+from _console import safe_console
 
 from src.desktop.service import DesktopService, read_json
 
@@ -64,6 +65,7 @@ def smoke_transcription(bundle: Path, model: Path, audio: Path, *, timeout: int 
 
 
 def main() -> None:
+    safe_console()
     bundle = Path(os.environ['BUNDLE_DIR']).resolve()
     model = Path(os.environ['CI_MODEL']).resolve()
     audio = Path(os.environ['CI_SPEECH_SAMPLE']).resolve()

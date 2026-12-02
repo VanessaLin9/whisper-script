@@ -30,6 +30,8 @@ class PlatformSupportTests(unittest.TestCase):
                     print("繁體中文", file=sys.stderr)
                 self.assertEqual(output.errors, "replace")
                 self.assertEqual(error.errors, "replace")
+                self.assertEqual(output.encoding, "utf-8")
+                self.assertEqual(error.encoding, "utf-8")
         with patch.object(platform_support, "is_windows", return_value=True), \
              patch.object(sys, "stdout", None), patch.object(sys, "stderr", None):
             platform_support.safe_console()

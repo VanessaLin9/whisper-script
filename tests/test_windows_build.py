@@ -1,4 +1,5 @@
 """Windows 交付的離線契約測試。"""
+import ast
 import hashlib
 import json
 import os
@@ -86,12 +87,14 @@ class WindowsBuildTests(unittest.TestCase):
             with zipfile.ZipFile(deps / 'whisper-bin-x64.zip', 'w') as archive:
                 archive.writestr('Release/whisper-cli.exe', b'cli')
                 archive.writestr('Release/whisper.dll', b'dll')
+                archive.writestr('Release/ggml-cpu.dll', b'cpu')
             with zipfile.ZipFile(deps / 'ffmpeg-win64.zip', 'w') as archive:
                 for name in ('bin/ffmpeg.exe', 'bin/ffprobe.exe', 'LICENSE.txt'):
                     archive.writestr('ffmpeg/' + name, b'fixture')
             bundle = root / 'bundle'
             bundle.mkdir()
             windows_build.copy_inputs(bundle, deps)
+            self.assertTrue((bundle / 'whisper/build/bin/ggml-cpu.dll').is_file())
             self.assertFalse(any(path.suffix.lower() == '.wav' for path in bundle.rglob('*')))
             output = root / 'bundle.zip'
             windows_build.make_zip(bundle, output)
@@ -100,6 +103,7 @@ class WindowsBuildTests(unittest.TestCase):
 
     def test_version_and_notes_hygiene(self):
         self.assertEqual(windows_build.version('refs/tags/v1.2.3', 'a' * 40), ('1.2.3', '1.2.3'))
+        self.assertEqual(windows_build.version('refs/tags/v1.2.3.rc1', 'a' * 40), ('1.2.3.rc1', '1.2.3'))
         self.assertEqual(windows_build.version('refs/heads/main', 'a' * 40), ('0.0.0-dev-aaaaaaa', '0.0.0'))
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -127,6 +131,10 @@ class WindowsBuildTests(unittest.TestCase):
         self.assertIn('(Resolve-Path build-deps/jfk.wav).Path', text)
         self.assertIn('--draft', text)
         self.assertIn('retention-days: 14', text)
+        self.assertEqual(text.count("PYTHONUTF8: '1'"), 2)
+        self.assertEqual(text.count("PYTHONIOENCODING: 'utf-8'"), 2)
+        self.assertIn('Get-Content release/bundle-files.txt -Encoding utf8', text)
+        self.assertIn('Get-Content release/installer-files.txt -Encoding utf8', text)
         self.assertIn('RELEASE_TAG: ${{ github.ref_name }}', text)
         self.assertIn('./packaging/windows_install_test.ps1', text)
         self.assertLess(text.index('實際安裝、首次啟動與解除安裝'), text.index('actions/upload-artifact@'))
@@ -137,18 +145,26 @@ class WindowsBuildTests(unittest.TestCase):
 
     def test_installer_round_trip_checks_first_run_and_keeps_model(self):
         script = (ROOT / 'packaging/windows_install_test.ps1').read_text(encoding="utf-8")
-        for required in ('/CURRENTUSER', '/VERYSILENT', '--self-test', '--expect-first-run',
+        for required in ('/VERYSILENT', '--self-test', '--expect-first-run',
                          'Meeting Desk Web.exe', 'whisper\\build\\bin\\whisper-cli.exe',
                          'bin\\ffmpeg.exe', 'THIRD_PARTY_LICENSES.txt', 'FFmpeg-LICENSE.txt',
-                         'unins000.exe', 'HKCU:', 'Start-Process', '-Wait -PassThru',
+                         'unins000.exe', 'HKCU:', 'ProcessStartInfo', 'ArgumentList.Add',
+                         'WaitForExit', 'WHISPER_SCRIPT_CONFIG_DIR', 'WHISPER_SCRIPT_DATA_DIR',
                          'Test-Path $model -PathType Leaf', 'Remove-Item $model',
                          'Get-Content $installLog -Tail 50'):
             self.assertIn(required, script)
+        self.assertNotIn('/CURRENTUSER', script)
+        self.assertNotIn('Start-Job', script)
 
     def test_installer_uses_external_traditional_chinese_and_precise_model_cleanup(self):
         text = (ROOT / 'packaging/windows/meeting_desk.iss').read_text(encoding="utf-8")
         self.assertIn('Source: "{#BundleDir}\\*"; DestDir: "{app}"', text)
         self.assertIn('MessagesFile: "{#TraditionalChineseIsl}"', text)
+        self.assertIn('ArchitecturesAllowed=x64compatible', text)
+        self.assertIn('PrivilegesRequired=lowest', text)
+        self.assertIn('{autoprograms}', text)
+        self.assertIn('{autodesktop}', text)
+        self.assertIn('chinesetraditional.DesktopShortcut=', text)
         self.assertNotIn('compiler:Default.isl', text)
         self.assertIn('if not UninstallSilent then', text)
         self.assertIn('MB_YESNO or MB_DEFBUTTON2', text)
@@ -167,6 +183,44 @@ class WindowsBuildTests(unittest.TestCase):
         self.assertNotIn('build_whisper_command', text)
         for suffix in ('txt', 'srt', 'json'):
             self.assertIn("('txt', 'srt', 'json')", text)
+
+    def test_packaging_entrypoints_make_console_safe(self):
+        for path in (ROOT / 'packaging').glob('*.py'):
+            if path.name == '_console.py':
+                continue
+            with self.subTest(script=path.name):
+                tree = ast.parse(path.read_text(encoding='utf-8'))
+                if path.name == 'entry.py':
+                    self.assertTrue(any(isinstance(node, ast.Call) and
+                                        isinstance(node.func, ast.Name) and node.func.id == 'safe_console'
+                                        for node in ast.walk(tree)))
+                    continue
+                main = next((node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == 'main'), None)
+                self.assertIsNotNone(main)
+                self.assertIsInstance(main.body[0], ast.Expr)
+                self.assertIsInstance(main.body[0].value, ast.Call)
+                self.assertEqual(main.body[0].value.func.id, 'safe_console')
+
+    def test_text_subprocesses_pin_utf8(self):
+        for folder in ('src', 'packaging'):
+            for path in (ROOT / folder).rglob('*.py'):
+                with self.subTest(script=str(path.relative_to(ROOT))):
+                    tree = ast.parse(path.read_text(encoding='utf-8'))
+                    for node in ast.walk(tree):
+                        if not isinstance(node, ast.Call):
+                            continue
+                        keywords = {item.arg: item.value for item in node.keywords if item.arg}
+                        if not any(key in keywords for key in ('text', 'universal_newlines', 'encoding')):
+                            continue
+                        if not isinstance(node.func, ast.Attribute) or node.func.attr not in ('run', 'Popen', 'check_output'):
+                            continue
+                        self.assertIn('encoding', keywords)
+                        self.assertEqual(ast.literal_eval(keywords['encoding']), 'utf-8')
+                        self.assertIn('errors', keywords)
+                        self.assertEqual(ast.literal_eval(keywords['errors']), 'replace')
+        runner = (ROOT / 'src/transcription/subprocess_runner.py').read_text(encoding='utf-8')
+        self.assertIn('"encoding": "utf-8"', runner)
+        self.assertIn('"errors": "replace"', runner)
 
     @unittest.skipIf(os.name == 'nt', '此案例使用 POSIX Bash 假執行檔；Windows 真實執行檔由後續無畫面煙霧測試驗證')
     def test_smoke_transcription_offline_success_and_failure(self):

@@ -9,6 +9,9 @@ permissions:
 jobs:
   build:
     runs-on: windows-latest
+    env:
+      PYTHONUTF8: '1'
+      PYTHONIOENCODING: 'utf-8'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -78,7 +81,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python packaging/windows_build.py list "$env:BUNDLE_DIR" release/installer-files.txt
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          if (Compare-Object (Get-Content release/bundle-files.txt) (Get-Content release/installer-files.txt)) { throw '安裝檔來源與檢查過的 onedir 清單不同' }
+          if (Compare-Object (Get-Content release/bundle-files.txt -Encoding utf8) (Get-Content release/installer-files.txt -Encoding utf8)) { throw '安裝檔來源與檢查過的 onedir 清單不同' }
           python packaging/check_bundle.py release/installer-files.txt
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: 無畫面冒煙測試
@@ -117,6 +120,9 @@ jobs:
     needs: build
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: windows-latest
+    env:
+      PYTHONUTF8: '1'
+      PYTHONIOENCODING: 'utf-8'
     permissions:
       contents: write
     steps:
@@ -133,8 +139,11 @@ jobs:
           gh release view $env:RELEASE_TAG --repo $env:GITHUB_REPOSITORY *> $null
           if ($LASTEXITCODE -eq 0) { throw '此 tag 已有 Release，拒絕覆寫' }
           $files = @(Get-ChildItem release/MeetingDesk-Setup-*.exe | Where-Object { $_.Name -ne 'MeetingDesk-Setup-win64.exe' } | Select-Object -ExpandProperty FullName)
+          if ($files.Count -ne 1) { throw '版本安裝檔數量不符' }
           $files += (Resolve-Path release/MeetingDesk-Setup-win64.exe).Path
-          $files += @(Get-ChildItem release/MeetingDesk-*-win64.zip | Select-Object -ExpandProperty FullName)
+          $zips = @(Get-ChildItem release/MeetingDesk-*-win64.zip | Select-Object -ExpandProperty FullName)
+          if ($zips.Count -ne 1) { throw '免安裝 zip 數量不符' }
+          $files += $zips
           $files += (Resolve-Path release/SHA256SUMS.txt).Path
           $files += (Resolve-Path release/bundle-files.txt).Path
           gh release create $env:RELEASE_TAG $files --repo $env:GITHUB_REPOSITORY --draft --title "Meeting Desk $env:RELEASE_TAG" --notes-file release/release-notes.md

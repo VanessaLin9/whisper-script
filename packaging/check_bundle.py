@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 from pathlib import Path, PurePosixPath
 from zipfile import ZipFile
+from _console import safe_console
 
 PRIVATE_DIRS = {'.local', '.git', '.venv', 'meetingrecords', 'prompt_notes', 'tests'}
 PRIVATE_FILES = {'desktop_settings.json', 'prompt_sources.json'}
@@ -45,6 +46,7 @@ def check_bundle(source: Path) -> list[Path]:
 
 
 def main() -> int:
+    safe_console()
     parser = argparse.ArgumentParser(description='檢查資料夾、zip 或逐行檔案清單')
     parser.add_argument('source', type=Path)
     parser.add_argument('--list-out', type=Path)
