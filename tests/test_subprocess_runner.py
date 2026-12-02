@@ -4,12 +4,13 @@
 from __future__ import annotations
 
 import io
+import signal
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from src.transcription.subprocess_runner import (
     StreamingSubprocessRunner,
@@ -32,6 +33,14 @@ class BoundedTailTests(unittest.TestCase):
         self.assertEqual(_escalate_terminate(proc, wait_seconds=0.01, use_process_group=False), -9)
         self.assertEqual(proc.wait.call_count, 2)
         proc.terminate.assert_called_once()
+        proc.kill.assert_called_once()
+
+    def test_kill_without_sigkill_constant(self) -> None:
+        proc = Mock(pid=123)
+        proc.poll.return_value = None
+        proc.wait.side_effect = [subprocess.TimeoutExpired('fake', 0.01), 0]
+        with patch.object(signal, 'SIGKILL', None, create=True):
+            self.assertEqual(_escalate_terminate(proc, wait_seconds=0.01, use_process_group=False), 0)
         proc.kill.assert_called_once()
 
 

@@ -1,5 +1,6 @@
 """啟動本機 Meeting Desk 網頁與選用的獨立視窗。"""
 import argparse
+import json
 import logging
 import sys
 import threading
@@ -84,8 +85,9 @@ def _serve_app(server, webview) -> None:
 
 
 def main(argv=None):
-    if argv == ["--self-test"]:
-        return _self_test()
+    argv = sys.argv[1:] if argv is None else argv
+    if argv in (["--self-test"], ["--self-test", "--expect-first-run"]):
+        return _self_test(expect_first_run=argv == ["--self-test", "--expect-first-run"])
     parser = argparse.ArgumentParser(description="啟動 Meeting Desk 本機介面")
     parser.add_argument("--app", action="store_true", help="以獨立視窗開啟（需要 pywebview）")
     args = parser.parse_args(argv)
@@ -135,7 +137,7 @@ def main(argv=None):
     return 0
 
 
-def _self_test() -> int:
+def _self_test(*, expect_first_run: bool = False) -> int:
     """CI 專用：以真正的 HTTP handler 驗證本機邊界，不讀使用者資料。"""
     if is_frozen() and is_windows():
         install = Path(sys.executable).resolve().parent
@@ -151,7 +153,7 @@ def _self_test() -> int:
     worker = threading.Thread(target=server.serve_forever, daemon=True)
     worker.start()
     try:
-        def status(path, host, token=None):
+        def request(path, host, token=None):
             connection = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=5)
             headers = {"Host": host}
             if token:
@@ -159,14 +161,23 @@ def _self_test() -> int:
             try:
                 connection.request("GET", path, headers=headers)
                 response = connection.getresponse()
-                response.read()
-                return response.status
+                return response.status, response.read()
             finally:
                 connection.close()
         host = f"127.0.0.1:{server.server_port}"
-        return 0 if (status("/", host) == 200 and
-                     status("/api/model/status", host) == 401 and
-                     status("/", "invalid.example") == 403) else 1
+        boundaries_ok = (request("/", host)[0] == 200 and
+                         request("/api/model/status", host)[0] == 401 and
+                         request("/", "invalid.example")[0] == 403)
+        if not boundaries_ok:
+            return 1
+        if is_frozen() or expect_first_run:
+            status, body = request("/api/setup", host, server.token)
+            if status != 200:
+                return 1
+            setup = json.loads(body)
+            if not setup.get("frozen") or (expect_first_run and not setup.get("wizard")):
+                return 1
+        return 0
     finally:
         server.shutdown()
         server.server_close()

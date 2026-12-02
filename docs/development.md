@@ -487,6 +487,8 @@ whisper-script/
 
 Python 平台邊界集中在 `src/platform_support.py`，包含跨平台檔案鎖、預設路徑、執行檔查找、剪貼簿與檔案管理器指令。macOS 的 `desktop_settings.json` 與提示詞筆記預設仍位於 repo 的 `.local/`；Windows 預設分別使用 `%APPDATA%/WhisperScript` 與 `%LOCALAPPDATA%/WhisperScript`。
 
+臺北時間優先使用系統 IANA 時區資料；Windows Python 若缺少該資料，會改用固定 UTC+8，無須安裝 `tzdata`。取消程序時也會在 Windows 使用程序 API 強制結束，避免依賴 POSIX 專用訊號。
+
 可用環境變數如下：
 
 - `WHISPER_SCRIPT_CONFIG_DIR`：覆寫 desktop 設定目錄。
@@ -512,3 +514,5 @@ GitHub Actions 的「Windows 建置」可手動觸發。手動建置只保留 14
 Windows CI 執行 `test_repo_hygiene.py`、`test_platform_support.py`、`test_packaging.py`、`test_model_download.py`、`test_web_ui.py`、`test_desktop_service.py`、`test_subprocess_runner.py`、`test_windows_build.py`、`test_doc_links.py`。Bash 與 macOS 原生測試只在本機完整測試流程執行。Inno Setup 的 `[Files]` 僅從已檢查的 onedir 資料夾遞迴複製；`installer-files.txt` 是該來源資料夾的完整清單，編譯後再次檢查並上傳。Inno Setup 不提供安裝檔 payload 的獨立內容清單，因此以來源目錄與 `[Files]` 規則比對。手動版的顯示版本為 `0.0.0-dev-<短 commit>`，安裝檔數字版本為 `0.0.0`。
 
 無畫面煙霧測試在 CI 下載並核對固定版本的公開真人語音樣本 `jfk.wav`，經原始碼 DesktopService 匯入後，明確指定打包目錄內的 ffmpeg 與 whisper-cli 完成正規化及轉錄；檢查狀態成功與 TXT／SRT／JSON 逐字稿存在。ffmpeg 的 `-version` 啟動檢查仍會執行。樣本只留在 `build-deps`，不進入安裝檔、zip 或 bundle。打包版 Windows 的內建工具查找由 `Meeting Desk Web.exe --self-test` 覆蓋。建置器固定安裝已核對的 Inno Setup 6.7.4，繁體中文語言檔於建置時下載並核對，不存入 repo。
+
+安裝檔編譯後，CI 會以目前使用者身分靜默安裝，檢查安裝檔案、開始功能表捷徑與 HKCU 解除安裝項目，再執行已安裝程式的 `--self-test --expect-first-run`。此模式以有效本機權杖讀取 `/api/setup`，確認打包狀態與首次使用引導；讀取不會寫入設定檔或會議資料夾。CI 接著放入暫時假模型、靜默解除安裝，確認程式與捷徑移除且模型保留，最後清除假模型。每個程序都有逾時限制；失敗時會顯示安裝日誌最後 50 行。

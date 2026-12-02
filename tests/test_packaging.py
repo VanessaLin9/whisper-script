@@ -1,6 +1,7 @@
 """打包路徑與內容的離線檢查。"""
 import os
 import importlib.util
+import json
 import subprocess
 import sys
 import tempfile
@@ -120,6 +121,51 @@ class PackagingTests(unittest.TestCase):
                  patch.object(sys, 'executable', str(root / 'Meeting Desk Web.exe')), \
                  patch.object(entry, 'find_executable', return_value=root / 'path/ffmpeg.exe'):
                 self.assertEqual(entry.main(['--self-test']), 1)
+
+    def test_frozen_self_test_checks_setup_and_first_run(self):
+        from src.web_ui import __main__ as entry
+        class Response:
+            status = 200
+            def __init__(self, payload):
+                self.payload = payload
+            def read(self):
+                return json.dumps(self.payload).encode()
+        class Connection:
+            def __init__(self, *args, **kwargs):
+                pass
+            def request(self, method, path, headers):
+                self.path, self.headers = path, headers
+            def getresponse(self):
+                if self.path == '/api/model/status':
+                    result = Response({})
+                    result.status = 401
+                    return result
+                if self.headers['Host'] == 'invalid.example':
+                    result = Response({})
+                    result.status = 403
+                    return result
+                if self.path == '/api/setup':
+                    self_test_headers.append(self.headers)
+                    return Response(setup)
+                return Response({})
+            def close(self):
+                pass
+        setup = {'frozen': True, 'wizard': True}
+        self_test_headers = []
+        server = types.SimpleNamespace(server_port=12345, token='fixture-token',
+                                       serve_forever=lambda: None, shutdown=lambda: None,
+                                       server_close=lambda: None)
+        with patch.object(entry, 'is_frozen', return_value=True), \
+             patch.object(entry, 'is_windows', return_value=False), \
+             patch.object(entry, 'WebServer', return_value=server), \
+             patch.object(entry.http.client, 'HTTPConnection', Connection):
+            self.assertEqual(entry.main(['--self-test', '--expect-first-run']), 0)
+            self.assertEqual(self_test_headers[-1]['X-Meeting-Desk-Token'], server.token)
+            setup['wizard'] = False
+            self.assertEqual(entry.main(['--self-test', '--expect-first-run']), 1)
+            self.assertEqual(entry.main(['--self-test']), 0)
+            setup['frozen'] = False
+            self.assertEqual(entry.main(['--self-test']), 1)
 
     def test_window_flags_are_windows_only(self):
         with patch.object(platform, 'is_windows', return_value=True):

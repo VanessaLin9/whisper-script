@@ -3,17 +3,37 @@
 from __future__ import annotations
 
 import os
+import importlib
 import sys
 import tempfile
 import types
 import unittest
+from datetime import datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import src.platform_support as platform_support
 
 
 class PlatformSupportTests(unittest.TestCase):
+    def test_taipei_timezone_falls_back_when_iana_data_is_missing(self) -> None:
+        import src.desktop.service as service
+        with patch.object(platform_support, "ZoneInfo", side_effect=ZoneInfoNotFoundError("Asia/Taipei")):
+            self.assertEqual(datetime(2026, 12, 2, tzinfo=platform_support.taipei_timezone()).utcoffset(), timedelta(hours=8))
+            try:
+                importlib.reload(service)
+                self.assertEqual(datetime(2026, 12, 2, tzinfo=service.TZ).utcoffset(), timedelta(hours=8))
+            finally:
+                importlib.reload(service)
+
+    def test_taipei_timezone_keeps_iana_when_available(self) -> None:
+        try:
+            ZoneInfo("Asia/Taipei")
+        except ZoneInfoNotFoundError:
+            self.skipTest("系統沒有 IANA 時區資料")
+        self.assertIsInstance(platform_support.taipei_timezone(), ZoneInfo)
+
     def test_macos_defaults_keep_home_meeting_records_and_repo_local(self) -> None:
         with tempfile.TemporaryDirectory() as tmp, patch.object(platform_support, "is_windows", return_value=False):
             repo = Path(tmp) / "repo"

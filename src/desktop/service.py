@@ -14,7 +14,6 @@ import tempfile
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
-from zoneinfo import ZoneInfo
 
 from env_loader import load_env
 from src import prompt_transfer
@@ -38,7 +37,7 @@ from src.desktop.jobs import (
 )
 from src.desktop.segments import SegmentationError, write_job_segments
 from src.output_manager import SourceDescriptor, SourceKind, create_workspace, plan_workspace
-from src.platform_support import default_meeting_root, file_lock, find_executable, config_dir, is_frozen, subprocess_window_flags, open_directory
+from src.platform_support import default_meeting_root, file_lock, find_executable, config_dir, is_frozen, subprocess_window_flags, open_directory, taipei_timezone
 from src.output_manager.workspace import exclusive_write_text
 from src.postprocessing.preparer import prepare_file
 from src.prompt_profiles import default_prompt_notes_dir, load_prompt_profiles
@@ -46,7 +45,7 @@ from src.transcription.core import transcribe
 from src.transcription.types import ArtifactKind, TranscribeRequest
 
 REPO = Path(__file__).resolve().parents[2]
-TZ = ZoneInfo("Asia/Taipei")
+TZ = taipei_timezone()
 AUDIO_EXTENSIONS = {".m4a", ".mp3", ".wav", ".aac", ".flac", ".aiff", ".aif", ".mp4", ".caf", ".ogg"}
 STATE_NAME = "desktop_state.json"
 

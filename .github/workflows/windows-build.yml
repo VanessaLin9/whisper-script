@@ -81,6 +81,9 @@ jobs:
           $env:PYTHONPATH = (Get-Location).Path
           python packaging/windows_smoke.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: 實際安裝、首次啟動與解除安裝
+        shell: pwsh
+        run: ./packaging/windows_install_test.ps1
       - name: 免安裝 zip 與 SHA-256
         shell: pwsh
         run: |

@@ -11,11 +11,21 @@ import os
 import shutil
 import subprocess
 import sys
+from datetime import timedelta, timezone
 from pathlib import Path
 from typing import Iterator
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 
 _EXECUTABLE_ENV = {"whisper-cli": "WHISPER_CLI", "ffmpeg": "FFMPEG", "ffprobe": "FFPROBE"}
+
+
+def taipei_timezone():
+    """使用 IANA 時區；Windows 無時區資料時採用臺灣現行的 UTC+8。"""
+    try:
+        return ZoneInfo("Asia/Taipei")
+    except ZoneInfoNotFoundError:
+        return timezone(timedelta(hours=8), "Asia/Taipei")
 
 
 def _expand_path(value: str | Path) -> Path:

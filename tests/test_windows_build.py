@@ -128,10 +128,22 @@ class WindowsBuildTests(unittest.TestCase):
         self.assertIn('--draft', text)
         self.assertIn('retention-days: 14', text)
         self.assertIn('RELEASE_TAG: ${{ github.ref_name }}', text)
+        self.assertIn('./packaging/windows_install_test.ps1', text)
+        self.assertLess(text.index('實際安裝、首次啟動與解除安裝'), text.index('actions/upload-artifact@'))
         self.assertNotIn('gh release create ${{', text)
         import re
         for action in re.findall(r'uses:\s*(\S+)', text):
             self.assertRegex(action, r'@[0-9a-f]{40}$')
+
+    def test_installer_round_trip_checks_first_run_and_keeps_model(self):
+        script = (ROOT / 'packaging/windows_install_test.ps1').read_text()
+        for required in ('/CURRENTUSER', '/VERYSILENT', '--self-test', '--expect-first-run',
+                         'Meeting Desk Web.exe', 'whisper\\build\\bin\\whisper-cli.exe',
+                         'bin\\ffmpeg.exe', 'THIRD_PARTY_LICENSES.txt', 'FFmpeg-LICENSE.txt',
+                         'unins000.exe', 'HKCU:', 'Start-Process', '-Wait -PassThru',
+                         'Test-Path $model -PathType Leaf', 'Remove-Item $model',
+                         'Get-Content $installLog -Tail 50'):
+            self.assertIn(required, script)
 
     def test_installer_uses_external_traditional_chinese_and_precise_model_cleanup(self):
         text = (ROOT / 'packaging/windows/meeting_desk.iss').read_text()
