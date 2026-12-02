@@ -35,6 +35,7 @@ PYTHONPATH="$ROOT" python3 tests/test_backend_cancellation_07_2.py -v
 PYTHONPATH="$ROOT" python3 tests/test_llm_jobs.py -v
 PYTHONPATH="$ROOT" python3 tests/test_desktop_service.py -v
 PYTHONPATH="$ROOT" python3 tests/test_mcp_server.py -v
+PYTHONPATH="$ROOT" python3 tests/test_mcp_transcription.py -v
 PYTHONPATH="$ROOT" python3 tests/test_web_ui.py -v
 PYTHONPATH="$ROOT" python3 tests/test_model_download.py -v
 bash tests/test_recorder_audio.sh

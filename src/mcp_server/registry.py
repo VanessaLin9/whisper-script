@@ -74,6 +74,8 @@ def _is_json_type(value: Any, type_name: str) -> bool:
         return isinstance(value, str)
     if type_name == "boolean":
         return isinstance(value, bool)
+    if type_name == "integer":
+        return isinstance(value, int) and not isinstance(value, bool)
     return False
 
 
@@ -95,6 +97,8 @@ def validate_json_schema(schema: dict[str, Any], value: Any, path: str = "$") ->
         return [f"{path} 必須是 {type_name}。"]
 
     errors: list[str] = []
+    if type_name == "integer" and not schema.get("minimum", value) <= value <= schema.get("maximum", value):
+        errors.append(f"{path} 超出允許範圍。")
     if type_name == "object":
         properties = schema.get("properties", {})
         for name in schema.get("required", []):
@@ -154,3 +158,21 @@ def action_tool_specs(registry: Iterable[dict[str, Any]] = ACTION_REGISTRY) -> l
             "action": action,
         })
     return specs
+
+
+def transcription_tool_specs() -> list[dict[str, Any]]:
+    """MCP 專用工具，不加入 DesktopService 的 action registry。"""
+    definitions = (
+        ("transcribe_start", "匯入這台電腦的音檔並開始背景轉錄。拖入或附上的音檔若可見本機絕對路徑，直接使用；外層引號與 shell 跳脫先還原。看不到路徑時，先用 agent 的檔案工具找最近音檔並請使用者選。",
+         {"path": {"type": "string"}, "title": {"type": "string"}, "meeting_time": {"type": "string"}}, ["path"], False),
+        ("transcribe_status", "查看轉錄進度；完成時主動詢問是否清洗。",
+         {"job_id": {"type": "string"}, "wait_seconds": {"type": "integer", "minimum": 0, "maximum": 25}}, ["job_id"], True),
+        ("transcribe_cancel", "停止正在執行的轉錄。",
+         {"job_id": {"type": "string"}}, ["job_id"], False),
+    )
+    return [{"name": name, "description": description,
+             "inputSchema": {"type": "object", "properties": properties,
+                             "required": required, "additionalProperties": False},
+             "annotations": {"readOnlyHint": read_only, "destructiveHint": False,
+                             "idempotentHint": name != "transcribe_start"}}
+            for name, description, properties, required, read_only in definitions]

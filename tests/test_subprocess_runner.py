@@ -4,13 +4,16 @@
 from __future__ import annotations
 
 import io
+import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import Mock
 
 from src.transcription.subprocess_runner import (
     StreamingSubprocessRunner,
+    _escalate_terminate,
     bounded_tail,
 )
 from src.transcription import ArtifactKind, Stage, TranscriptionError, transcribe
@@ -21,6 +24,15 @@ class BoundedTailTests(unittest.TestCase):
     def test_bounded_tail_keeps_suffix(self) -> None:
         self.assertEqual(bounded_tail("abcdef", max_chars=3), "def")
         self.assertEqual(bounded_tail("abc", max_chars=10), "abc")
+
+    def test_kill_wait_is_bounded_if_child_stays_stuck(self) -> None:
+        proc = Mock(pid=123)
+        proc.poll.return_value = None
+        proc.wait.side_effect = subprocess.TimeoutExpired('fake', 0.01)
+        self.assertEqual(_escalate_terminate(proc, wait_seconds=0.01, use_process_group=False), -9)
+        self.assertEqual(proc.wait.call_count, 2)
+        proc.terminate.assert_called_once()
+        proc.kill.assert_called_once()
 
 
 class StreamingSubprocessRunnerTests(unittest.TestCase):

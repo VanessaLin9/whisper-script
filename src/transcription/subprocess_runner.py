@@ -95,9 +95,13 @@ def _escalate_terminate(
         )
 
     _signal_group_or_proc(signal.SIGKILL)
-    returncode = proc.wait()
-    logger.info("subprocess killed pid=%s returncode=%s", proc.pid, returncode)
-    return returncode
+    try:
+        returncode = proc.wait(timeout=wait_seconds)
+        logger.info("subprocess killed pid=%s returncode=%s", proc.pid, returncode)
+        return returncode
+    except subprocess.TimeoutExpired:
+        logger.warning("subprocess kill wait timed out pid=%s", proc.pid)
+        return proc.poll() if proc.poll() is not None else -int(signal.SIGKILL)
 
 
 def _run_cancellable_popen(

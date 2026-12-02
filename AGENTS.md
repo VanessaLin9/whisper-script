@@ -74,7 +74,7 @@ cwd = "/絕對路徑/whisper-script"
 
 Windows 對應寫法：`command = "C:\\絕對路徑\\whisper-script\\.venv\\Scripts\\python.exe"`，`args = ["-m", "src.mcp_server"]`，並將 `cwd` 設為 repo 絕對路徑。
 
-開放工具為 `help`、`environment`、`list`、`list_jobs`、`preview`（唯讀），以及 `handoff`、`import_cleaned`、`import_job`、`import_notes`（交接用寫入）。`review` 保留給 Vanessa 的人工關卡；`settings`、`rename`、`save_edit`、`import`、`process`、`inspect` 不開放，以避免 MCP 直接改設定、人工內容或啟動長任務。寫入 Notion 不是 MCP 工具，仍須人同意。
+開放工具為 `help`、`environment`、`list`、`list_jobs`、`preview`（唯讀），以及 `transcribe_start`、`transcribe_status`、`transcribe_cancel`（開始、查詢、取消轉錄），和 `handoff`、`import_cleaned`、`import_job`、`import_notes`（交接用寫入）。`review` 保留給 Vanessa 的人工關卡；`settings`、`rename`、`save_edit`、`import`、`process`、`inspect` 不直接開放；轉錄只透過上述 MCP 工具安全地匯入、背景處理。寫入 Notion 不是 MCP 工具，仍須人同意。
 
 換電腦時重新 clone repo、建立 venv、安裝 `requirements-mcp.txt`，確認 Meeting Desk 的環境與本機提示詞設定，再把上述範例中的絕對路徑改成新電腦路徑；不要搬移或提交 `.env`、`.local/` 或 `~/.codex` 設定。
 
@@ -92,7 +92,9 @@ bash tests/run_tests.sh
 
 網頁首次設定畫面只會在打包版自動出現。測試或驗收可設定 `MEETING_DESK_FORCE_WIZARD=1` 強制顯示；同時用 `WHISPER_SCRIPT_CONFIG_DIR`、`WHISPER_SCRIPT_DATA_DIR`、`MEETING_RECORDS_DIR` 指向暫存資料夾，不要碰正式會議資料。
 
-Agent 每完成一步，都要用白話告訴使用者剛完成什麼、下一步是什麼、為什麼需要，並主動提供選項。流程為轉錄、選提示詞並清洗、請使用者確認清洗稿、再詢問是否做筆記。沒有提示詞時先引導建立。轉錄一完成就主動問「要接著清洗嗎？」，不可等使用者自己下指令。MCP 目前沒有開放轉錄工具；若轉錄由網頁完成，從會議清單與工作清單接續引導。
+Agent 每完成一步，都要用白話告訴使用者剛完成什麼、下一步是什麼、為什麼需要，並主動提供選項。流程為轉錄、選提示詞並清洗、請使用者確認清洗稿、再詢問是否做筆記。沒有提示詞時先引導建立。轉錄一完成就主動問「要接著清洗嗎？」，不可等使用者自己下指令。透過 MCP 處理錄音時，預設從轉錄一路協助到清洗完成：開始轉錄後定期查進度，轉錄完成立刻詢問要不要清洗，並請使用者選提示詞。支援確認按鈕的助理會跳出詢問；否則用文字詢問。若轉錄由網頁完成，從會議清單與工作清單接續引導。
+
+使用者拖入或附上音檔且可見本機絕對路徑時，還原外層引號或 shell 跳脫（如 `\ `）後直接呼叫 `transcribe_start`，不要請使用者重打。若只收到檔案內容、看不到路徑，先說明 MCP 只能讀這台電腦上的檔案；用 agent 自己的檔案工具在設定的會議資料夾、`~/Downloads`、語音備忘錄匯出位置找最近音檔，列出候選請使用者選，支援確認框時使用確認框。若仍找不到，請使用者在 Finder 對檔案按右鍵、按住 Option，選「拷貝為路徑名稱」並貼上；不用新增 MCP 工具。
 
 Job 的欄位、路徑、hash、outbox result 與匯入限制，請看 [docs/llm-job-contract.md](docs/llm-job-contract.md)。
 
