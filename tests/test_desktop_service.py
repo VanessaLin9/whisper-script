@@ -917,7 +917,7 @@ class DesktopTests(unittest.TestCase):
         folder = self.prepared()
         raw = self.service.paths(folder)["raw"].read_bytes()
         srt = self.service.paths(folder)["srt"]
-        srt.write_text(_timeline(68 * 60 * 1000), encoding="utf-8")
+        srt.write_text(_timeline(68 * 60 * 1000), encoding="utf-8", newline="\n")
         packet = self.service.handoff(str(folder), "test")
         job = json.loads(Path(packet["path"]).read_text(encoding="utf-8"))
         items = job["segments"]["items"]
@@ -1060,6 +1060,30 @@ class DesktopTests(unittest.TestCase):
         result_path.write_text("{}", encoding="utf-8")
         row = next(item for item in self.service.list_jobs()["jobs"] if item["job_id"] == Path(packet["path"]).stem)
         self.assertTrue(row["result_ready"])
+
+    def test_atomic_settings_write_requests_lf_newlines(self):
+        from src.desktop.service import atomic_json
+        real_fdopen = os.fdopen
+        seen = []
+        def recording_fdopen(*args, **kwargs):
+            seen.append(kwargs.get("newline"))
+            return real_fdopen(*args, **kwargs)
+        target = self.home / "desktop_settings.json"
+        with patch("src.desktop.service.os.fdopen", side_effect=recording_fdopen):
+            atomic_json(target, {"title": "繁體中文"})
+        self.assertEqual(seen, ["\n"])
+        self.assertNotIn(b"\r\n", target.read_bytes())
+
+    def test_manual_srt_revision_uses_lf_bytes(self):
+        from src.desktop.editing import store_revision
+        folder = self.home / "meeting"
+        folder.mkdir()
+        source = folder / "sample.srt"
+        source.write_bytes(b"1\r\n00:00:00,000 --> 00:00:01,000\r\ntext\r\n")
+        state = {}
+        revised = store_revision(folder, {"srt": source}, state, "srt",
+                                 "1\n00:00:00,000 --> 00:00:01,000\n中文\n", "srt")
+        self.assertEqual(revised.read_bytes(), "1\n00:00:00,000 --> 00:00:01,000\n中文\n".encode("utf-8"))
 
     def test_list_jobs_cli_is_read_only_and_uses_temporary_meeting_root(self):
         folder = self.prepared()

@@ -9,6 +9,8 @@ import argparse
 from pathlib import Path
 from typing import List
 
+from src.platform_support import safe_console
+
 
 def remove_metadata_lines(text: str) -> str:
     """
@@ -279,7 +281,7 @@ def process_file(input_file: Path, output_file: Path = None, aggressive: bool = 
             output_file = input_file.parent / f"{input_file.stem}_cleaned{input_file.suffix}"
         
         # Write output
-        output_file.write_text(cleaned_text, encoding='utf-8')
+        output_file.write_text(cleaned_text, encoding='utf-8', newline="\n")
         
         # Show stats
         input_lines = len([l for l in input_text.split('\n') if l.strip()])
@@ -301,6 +303,7 @@ def process_file(input_file: Path, output_file: Path = None, aggressive: bool = 
 
 
 def main():
+    safe_console()
     parser = argparse.ArgumentParser(
         description="Clean up meeting transcripts (remove markers, hallucinations, fillers)"
     )

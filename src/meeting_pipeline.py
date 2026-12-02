@@ -17,8 +17,8 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Callable, Iterable
 
+from src.platform_support import default_meeting_root, safe_console
 from src.postprocessing.preparer import prepare_file
-from src.platform_support import default_meeting_root
 from src.prompt_profiles import PROMPT_PROFILES
 
 
@@ -268,7 +268,7 @@ def write_state(path: Path, state: dict, *, force: bool = False) -> Path:
     path = path.resolve()
     if path.exists() and not force:
         raise FileExistsError(f"Pipeline state already exists: {path}; use --force-state to refresh")
-    path.write_text(json.dumps(state, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    path.write_text(json.dumps(state, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
     return path
 
 
@@ -319,6 +319,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: Iterable[str] | None = None) -> int:
+    safe_console()
     args = build_parser().parse_args(list(argv) if argv is not None else None)
     try:
         candidates = discover_meetings(args.root, date_filter=args.date_filter)

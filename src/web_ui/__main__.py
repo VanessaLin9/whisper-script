@@ -10,7 +10,7 @@ from contextlib import ExitStack
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
-from src.platform_support import data_dir, file_lock, find_executable, is_frozen, is_windows, show_instance_message
+from src.platform_support import data_dir, file_lock, find_executable, is_frozen, is_windows, safe_console, show_instance_message
 from .server import WebServer
 
 
@@ -85,6 +85,7 @@ def _serve_app(server, webview) -> None:
 
 
 def main(argv=None):
+    safe_console()
     argv = sys.argv[1:] if argv is None else argv
     if argv in (["--self-test"], ["--self-test", "--expect-first-run"]):
         return _self_test(expect_first_run=argv == ["--self-test", "--expect-first-run"])

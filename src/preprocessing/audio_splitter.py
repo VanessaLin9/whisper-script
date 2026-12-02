@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import List, Dict, Tuple
 from dataclasses import dataclass, asdict
 
-from src.platform_support import find_executable
+from src.platform_support import find_executable, safe_console
 
 try:
     from dotenv import load_dotenv
@@ -349,13 +349,14 @@ def save_metadata(segments: List[AudioSegment], output_file: Path, source_file: 
         "segments": [asdict(seg) for seg in segments]
     }
     
-    with output_file.open('w', encoding='utf-8') as f:
+    with output_file.open('w', encoding='utf-8', newline='\n') as f:
         json.dump(metadata, f, indent=2, ensure_ascii=False)
     
     print(f"[INFO] Metadata saved to: {output_file}")
 
 
 def main():
+    safe_console()
     parser = argparse.ArgumentParser(
         description="Preprocess audio files: split at silences for mixed-language transcription"
     )

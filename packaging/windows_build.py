@@ -53,18 +53,18 @@ def make_zip(bundle: Path, output: Path) -> None:
 
 
 def file_list(bundle: Path, output: Path) -> None:
-    output.write_text('\n'.join(p.relative_to(bundle).as_posix() for p in sorted(bundle.rglob('*')) if p.is_file()) + '\n', encoding='utf-8')
+    output.write_text('\n'.join(p.relative_to(bundle).as_posix() for p in sorted(bundle.rglob('*')) if p.is_file()) + '\n', encoding='utf-8', newline="\n")
 
 
 def sums(paths: list[Path], output: Path) -> None:
-    output.write_text(''.join(f'{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.name}\n' for p in paths), encoding='utf-8')
+    output.write_text(''.join(f'{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.name}\n' for p in paths), encoding='utf-8', newline="\n")
 
 
 def release_notes(template: Path, sums_path: Path, version_value: str, output: Path) -> None:
     if not re.fullmatch(r'[0-9A-Za-z.-]+', version_value):
         raise ValueError('版本字串不合法')
     text = template.read_text(encoding='utf-8').replace('{version}', version_value).replace('{sha256sums}', sums_path.read_text(encoding='utf-8'))
-    output.write_text(text, encoding='utf-8')
+    output.write_text(text, encoding='utf-8', newline="\n")
 
 
 def main() -> None:

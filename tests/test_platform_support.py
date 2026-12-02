@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import os
 import importlib
 import sys
@@ -17,6 +18,32 @@ import src.platform_support as platform_support
 
 
 class PlatformSupportTests(unittest.TestCase):
+    def test_safe_console_replaces_unrepresentable_chinese_on_windows(self) -> None:
+        for encoding in ("cp1252", "cp950"):
+            with self.subTest(encoding=encoding):
+                output = io.TextIOWrapper(io.BytesIO(), encoding=encoding)
+                error = io.TextIOWrapper(io.BytesIO(), encoding=encoding)
+                with patch.object(platform_support, "is_windows", return_value=True), \
+                     patch.object(sys, "stdout", output), patch.object(sys, "stderr", error):
+                    platform_support.safe_console()
+                    print("繁體中文")
+                    print("繁體中文", file=sys.stderr)
+                self.assertEqual(output.errors, "replace")
+                self.assertEqual(error.errors, "replace")
+        with patch.object(platform_support, "is_windows", return_value=True), \
+             patch.object(sys, "stdout", None), patch.object(sys, "stderr", None):
+            platform_support.safe_console()
+
+    def test_windows_development_reads_existing_local_settings(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, patch.object(platform_support, "is_windows", return_value=True), \
+             patch.dict(os.environ, {"APPDATA": str(Path(tmp) / "roaming")}, clear=False):
+            repo = Path(tmp) / "repo"
+            self.assertEqual(platform_support.config_dir(repo), Path(tmp) / "roaming" / "WhisperScript")
+            local = repo / ".local"
+            local.mkdir(parents=True)
+            (local / "desktop_settings.json").write_text("{}", encoding="utf-8")
+            self.assertEqual(platform_support.config_dir(repo), local)
+
     def test_taipei_timezone_falls_back_when_iana_data_is_missing(self) -> None:
         import src.desktop.service as service
         with patch.object(platform_support, "ZoneInfo", side_effect=ZoneInfoNotFoundError("Asia/Taipei")):

@@ -42,7 +42,7 @@ def main() -> int:
                     ".srt": "1\n00:00:00,000 --> 00:00:02,000\ntranscript line\n",
                     ".vtt": "WEBVTT\n", ".json": "{}\n"}
         for suffix in suffixes:
-            Path(str(output) + suffix).write_text(contents[suffix], encoding="utf-8")
+            Path(str(output) + suffix).write_text(contents[suffix], encoding="utf-8", newline="\n")
         return 0
     raise ValueError(tool)
 

@@ -3,6 +3,8 @@ import json
 import signal
 import sys
 
+from src.platform_support import safe_console
+
 from src.common.cancellation import CancellationController, OperationCancelled
 from .service import DesktopService, dispatch
 
@@ -12,6 +14,7 @@ def emit(value):
 
 
 def main():
+    safe_console()
     controller = CancellationController()
     signal.signal(signal.SIGTERM, lambda *_: controller.cancel())
     signal.signal(signal.SIGINT, lambda *_: controller.cancel())

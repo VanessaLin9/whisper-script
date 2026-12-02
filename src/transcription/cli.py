@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import argparse
 import sys
+
+from src.platform_support import safe_console
 from pathlib import Path
 
 from src.output_manager import default_outputs_arg
@@ -124,6 +126,7 @@ def request_from_args(args: argparse.Namespace) -> TranscribeRequest:
 
 
 def main(argv: list[str] | None = None) -> int:
+    safe_console()
     parser = build_parser()
     args = parser.parse_args(argv)
     request = request_from_args(args)

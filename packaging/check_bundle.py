@@ -51,7 +51,7 @@ def main() -> int:
     args = parser.parse_args()
     names = file_names(args.source)
     if args.list_out:
-        args.list_out.write_text('\n'.join(names) + '\n', encoding='utf-8')
+        args.list_out.write_text('\n'.join(names) + '\n', encoding='utf-8', newline='\n')
     bad = check_bundle(args.source)
     if bad:
         print('打包內容含有禁止的檔案：' + ', '.join(map(str, bad)))

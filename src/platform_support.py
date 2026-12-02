@@ -20,6 +20,15 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 _EXECUTABLE_ENV = {"whisper-cli": "WHISPER_CLI", "ffmpeg": "FFMPEG", "ffprobe": "FFPROBE"}
 
 
+def safe_console() -> None:
+    """Keep Windows console encoding errors from aborting CLI entrypoints."""
+    if not is_windows():
+        return
+    for stream in (sys.stdout, sys.stderr):
+        if stream is not None and hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="replace")
+
+
 def taipei_timezone():
     """使用 IANA 時區；Windows 無時區資料時採用臺灣現行的 UTC+8。"""
     try:
@@ -95,6 +104,9 @@ def config_dir(repo: Path) -> Path:
     if is_frozen() and is_windows():
         return Path(os.getenv("APPDATA") or (Path.home() / "AppData" / "Roaming")) / "WhisperScript"
     if is_windows():
+        local_settings = repo / ".local" / "desktop_settings.json"
+        if local_settings.is_file():
+            return local_settings.parent
         return Path(os.getenv("APPDATA") or (Path.home() / "AppData" / "Roaming")) / "WhisperScript"
     return repo / ".local"
 
