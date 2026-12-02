@@ -1,0 +1,180 @@
+"""離線驗證 Windows whisper-cli 的 ANSI 路徑隔離。"""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from src.common import OperationCancelled
+from src.transcription import ArtifactKind, Stage, TranscriptionError
+from src.transcription.subprocess_runner import DefaultSubprocessRunner
+from src.transcription.whisper import run_whisper
+
+
+class RecordingRunner:
+    def __init__(self, *, cancel=False):
+        self.calls = []
+        self.cancel = cancel
+
+    def run(self, command, *, cwd=None, executable=None, cancellation=None, cancel_stage="transcribe"):
+        self.calls.append((list(command), cwd, executable))
+        if self.cancel:
+            raise OperationCancelled(stage=cancel_stage)
+        return DefaultSubprocessRunner().run(command, cwd=cwd, executable=executable, cancellation=cancellation,
+                                             cancel_stage=cancel_stage)
+
+
+class WindowsWhisperPathTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.output = self.root / "中文會議" / "逐字稿"
+        self.output.mkdir(parents=True)
+        self.audio = self.output / "罕見字😀_norm16k.wav"
+        self.audio.write_bytes(b"audio")
+        self.model = self.root / "中文模型" / "ggml.bin"
+        self.model.parent.mkdir()
+        self.model.write_bytes(b"model")
+        self.cli = self.root / "中文使用者" / "whisper-cli"
+        self.cli.parent.mkdir()
+        self.cli.write_text(
+            "#!/usr/bin/env python3\n"
+            "import json, os, sys\n"
+            "from pathlib import Path\n"
+            "a=sys.argv[1:]\n"
+            "assert all(x.isascii() for x in a)\n"
+            "assert Path(a[a.index('-f')+1]).is_file()\n"
+            "assert Path(a[a.index('-m')+1]).is_file()\n"
+            "Path(os.environ['WHISPER_TEST_LOG']).write_text(json.dumps({'argv':sys.argv,'cwd':os.getcwd()}))\n"
+            "if os.environ.get('WHISPER_TEST_FAIL'): sys.exit(2)\n"
+            "base=Path(a[a.index('--output-file')+1])\n"
+            "for ext in ('txt','srt','json'):\n"
+            "    if '--output-'+ext in a: Path(str(base)+'.'+ext).write_text(ext)\n",
+            encoding="ascii",
+        )
+        self.cli.chmod(0o755)
+        self.log = self.root / "arguments.json"
+        self.base = self.output / "中文逐字稿"
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def invoke(self, runner=None, prompt=None):
+        runner = runner or RecordingRunner()
+        with patch("src.transcription.whisper.is_windows", return_value=True), \
+             patch.dict(os.environ, {"WHISPER_TEST_LOG": str(self.log)}):
+            run_whisper(whisper_cli=self.cli, model_path=self.model, audio_path=self.audio,
+                        language="zh", threads=2, output_base=self.base,
+                        outputs=frozenset({ArtifactKind.TXT, ArtifactKind.SRT, ArtifactKind.JSON}),
+                        runner=runner, prompt=prompt)
+        return runner
+
+    def assert_clean(self):
+        self.assertEqual(list(self.output.glob(".whisper-work-*")), [])
+        self.assertEqual(self.audio.read_bytes(), b"audio")
+        self.assertEqual(self.model.read_bytes(), b"model")
+
+    def test_hardlinks_and_unicode_output(self):
+        runner = self.invoke()
+        args, cwd, executable = runner.calls[0]
+        self.assertTrue(all(arg.isascii() for arg in args))
+        self.assertEqual(cwd.parent, self.output)
+        self.assertEqual(executable, self.cli.resolve())
+        self.assertEqual(args[args.index("-f") + 1], "input.wav")
+        self.assertEqual(args[args.index("-m") + 1], "model.bin")
+        self.assertEqual(args[args.index("--output-file") + 1], "out")
+        self.assertEqual(Path(json.loads(self.log.read_text())["cwd"]), cwd.resolve())
+        for ext in ("txt", "srt", "json"):
+            self.assertEqual(Path(f"{self.base}.{ext}").read_text(), ext)
+        self.assert_clean()
+
+    def test_short_path_when_model_link_fails(self):
+        ascii_model = self.root / "short-model.bin"
+        os.link(self.model, ascii_model)
+        real_link = os.link
+        def link(src, dst, *args, **kwargs):
+            if Path(dst).name == "model.bin":
+                raise OSError("model link unavailable")
+            return real_link(src, dst, *args, **kwargs)
+        with patch("src.transcription.whisper.os.link", side_effect=link), \
+             patch("src.transcription.whisper._windows_short_path", return_value=str(ascii_model)):
+            runner = self.invoke()
+        self.assertEqual(runner.calls[0][0][runner.calls[0][0].index("-m") + 1], str(ascii_model))
+        self.assert_clean()
+
+    def test_ascii_model_path_when_link_fails(self):
+        ascii_model = self.root / "model-plain.bin"
+        ascii_model.write_bytes(b"model")
+        real_link = os.link
+        def link(src, dst, *args, **kwargs):
+            if Path(dst).name == "model.bin":
+                raise OSError("model link unavailable")
+            return real_link(src, dst, *args, **kwargs)
+        with patch("src.transcription.whisper.os.link", side_effect=link), \
+             patch("src.transcription.whisper._windows_short_path") as short_path:
+            self.model = ascii_model
+            runner = self.invoke()
+        short_path.assert_not_called()
+        self.assertEqual(runner.calls[0][0][runner.calls[0][0].index("-m") + 1], str(ascii_model.resolve()))
+        self.assert_clean()
+
+    def test_copy_when_links_and_short_path_unavailable(self):
+        real_link = os.link
+        def link(src, dst, *args, **kwargs):
+            if Path(dst).name in ("model.bin", "input.wav"):
+                raise OSError("link unavailable")
+            return real_link(src, dst, *args, **kwargs)
+        with patch("src.transcription.whisper.os.link", side_effect=link), \
+             patch("src.transcription.whisper._windows_short_path", return_value=str(self.model)):
+            runner = self.invoke()
+        self.assertEqual(runner.calls[0][0][runner.calls[0][0].index("-m") + 1], "model.bin")
+        self.assert_clean()
+
+    def test_failure_and_cancel_clean_work_directory(self):
+        with patch.dict(os.environ, {"WHISPER_TEST_FAIL": "1"}):
+            with self.assertRaises(TranscriptionError):
+                self.invoke()
+        self.assert_clean()
+        with self.assertRaises(OperationCancelled):
+            self.invoke(RecordingRunner(cancel=True))
+        self.assert_clean()
+
+    def test_existing_output_is_preserved(self):
+        existing = Path(f"{self.base}.srt")
+        existing.write_text("original")
+        with self.assertRaises(TranscriptionError):
+            self.invoke()
+        self.assertEqual(existing.read_text(), "original")
+        self.assertFalse(Path(f"{self.base}.json").exists())
+        self.assert_clean()
+
+    def test_insufficient_space_for_model_copy(self):
+        real_link = os.link
+        def link(src, dst, *args, **kwargs):
+            if Path(dst).name == "model.bin":
+                raise OSError("link unavailable")
+            return real_link(src, dst, *args, **kwargs)
+        usage = shutil.disk_usage(self.root)
+        with patch("src.transcription.whisper.os.link", side_effect=link), \
+             patch("src.transcription.whisper._windows_short_path", return_value=str(self.model)), \
+             patch("src.transcription.whisper.shutil.disk_usage",
+                   return_value=type(usage)(usage.total, usage.used, 0)):
+            with self.assertRaises(TranscriptionError) as ctx:
+                self.invoke()
+        self.assertIn("磁碟空間不足", ctx.exception.message)
+        self.assert_clean()
+
+    def test_non_ascii_prompt_is_rejected(self):
+        with self.assertRaises(TranscriptionError) as ctx:
+            self.invoke(prompt="中文提示詞")
+        self.assertEqual(ctx.exception.stage, Stage.TRANSCRIBE)
+        self.assertIn("無法接收中文提示詞", ctx.exception.message)
+        self.assert_clean()
+
+
+if __name__ == "__main__":
+    unittest.main()

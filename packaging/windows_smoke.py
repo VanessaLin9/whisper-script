@@ -21,7 +21,8 @@ def smoke_transcription(bundle: Path, model: Path, audio: Path, *, timeout: int 
             'WHISPER_SCRIPT_DATA_DIR': str(root / 'data'),
             'MEETING_RECORDS_DIR': str(root / 'meetings'),
         }):
-            whisper_root = root / 'whisper'
+            # 中文模型路徑與中文會議標題同時覆蓋 ANSI 字碼頁造成的路徑損壞。
+            whisper_root = root / '中文模型'
             (whisper_root / 'models').mkdir(parents=True)
             shutil.copy2(model, whisper_root / 'models/ggml-tiny.bin')
             # 匯入及轉錄明確指定打包工具；內建工具查找由 exe 的 frozen --self-test 覆蓋。

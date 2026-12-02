@@ -517,4 +517,6 @@ Windows CI 執行 `test_repo_hygiene.py`、`test_platform_support.py`、`test_pa
 
 無畫面煙霧測試在 CI 下載並核對固定版本的公開真人語音樣本 `jfk.wav`，經原始碼 DesktopService 匯入後，明確指定打包目錄內的 ffmpeg 與 whisper-cli 完成正規化及轉錄；檢查狀態成功與 TXT／SRT／JSON 逐字稿存在。ffmpeg 的 `-version` 啟動檢查仍會執行。樣本只留在 `build-deps`，不進入安裝檔、zip 或 bundle。打包版 Windows 的內建工具查找由 `Meeting Desk Web.exe --self-test` 覆蓋。建置器固定安裝已核對的 Inno Setup 6.7.4，繁體中文語言檔於建置時下載並核對，不存入 repo。
 
+Windows 版 whisper-cli 使用 ANSI 命令列，無法接收中文等非 ASCII 的 `--prompt` 文字；轉錄核心會以繁體中文錯誤明確拒絕。音檔、模型與輸出路徑則透過每次轉錄的 ASCII 暫存工作目錄處理。
+
 安裝檔編譯後，CI 會以目前使用者身分靜默安裝，檢查安裝檔案、開始功能表捷徑與 HKCU 解除安裝項目，再執行已安裝程式的 `--self-test --expect-first-run`。此模式以有效本機權杖讀取 `/api/setup`，確認打包狀態與首次使用引導；讀取不會寫入設定檔或會議資料夾。CI 接著放入暫時假模型、靜默解除安裝，確認程式與捷徑移除且模型保留，最後清除假模型。每個程序都有逾時限制；失敗時會顯示安裝日誌最後 50 行。
