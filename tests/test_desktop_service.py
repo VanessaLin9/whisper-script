@@ -70,7 +70,8 @@ class DesktopTests(unittest.TestCase):
 
     def test_prompt_actions_and_immediate_profile_reload(self):
         info = dispatch(self.service, {"action": "prompts_info"})
-        self.assertEqual(info, {"path": str(self.notes.resolve()), "count": 2})
+        self.assertEqual(info["count"], 2)
+        self.assertTrue(os.path.samefile(info["path"], self.notes))
         created = dispatch(self.service, {"action": "create_prompt_template"})
         profiles = dispatch(self.service, {"action": "environment"})["profiles"]
         self.assertIn(created["key"], [p["key"] for p in profiles])
@@ -233,7 +234,7 @@ class DesktopTests(unittest.TestCase):
         paths = self.service.paths(folder)
         packet = self.service.handoff(str(folder), "test")
         job = json.loads(Path(packet["path"]).read_text(encoding="utf-8"))
-        self.assertEqual(packet["text"], str(Path(packet["path"])))
+        self.assertTrue(os.path.samefile(packet["text"], packet["path"]))
         self.assertEqual(job["stage"], "clean")
         self.assertEqual([item["id"] for item in job["segments"]["items"]], ["seg-01"])
         self.assertNotIn("private vocabulary", Path(packet["path"]).read_text(encoding="utf-8"))
@@ -249,7 +250,7 @@ class DesktopTests(unittest.TestCase):
         self.assertTrue(result["meeting"]["reviewed"])
         summary = self.service.handoff(str(folder), "test", summary=True)
         notes = json.loads(Path(summary["path"]).read_text(encoding="utf-8"))
-        self.assertEqual(summary["text"], summary["path"])
+        self.assertTrue(os.path.samefile(summary["text"], summary["path"]))
         self.assertEqual(notes["stage"], "notes")
         self.assertIn("不要寫入 Notion", notes["instructions"])
         self.assertNotIn(paths["cleaned"].read_text(encoding="utf-8"), Path(summary["path"]).read_text(encoding="utf-8"))
@@ -272,7 +273,7 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual(len(notes_files), 1)
         job = json.loads(notes_files[0].read_text(encoding="utf-8"))
         self.assertEqual(job["stage"], "notes")
-        self.assertEqual(job["inputs"]["cleaned"]["path"], str(paths["cleaned"]))
+        self.assertTrue(os.path.samefile(job["inputs"]["cleaned"]["path"], paths["cleaned"]))
         self.assertEqual(result["notes_job"]["job_id"], job["job_id"])
 
     def test_review_reuses_notes_job_for_same_cleaned_hash(self):
@@ -408,7 +409,7 @@ class DesktopTests(unittest.TestCase):
         (bad / "source_meta.json").write_text("broken", encoding="utf-8")
         listing = self.service.meetings()
         self.assertEqual(len(listing["warnings"]), 1)
-        self.assertEqual(listing["meetings"][0]["id"], str(good))
+        self.assertTrue(os.path.samefile(listing["meetings"][0]["id"], good))
 
     def test_missing_model_preserves_import_for_later(self):
         folder = self.add()
@@ -492,9 +493,9 @@ class DesktopTests(unittest.TestCase):
         packet = self.service.handoff(str(folder), "test")
         job = json.loads(Path(packet["path"]).read_text(encoding="utf-8"))
         self.assertEqual(job["inputs"]["srt"]["role"], "corrected")
-        self.assertEqual(job["inputs"]["srt"]["path"], saved["path"])
+        self.assertTrue(os.path.samefile(job["inputs"]["srt"]["path"], saved["path"]))
         self.assertIn("訂正 第一段 API 名稱", Path(saved["path"]).read_text(encoding="utf-8"))
-        self.assertIn(saved["path"], packet["files"])
+        self.assertTrue(any(os.path.samefile(saved["path"], path) for path in packet["files"]))
         self.assertNotIn("訂正 第一段 API 名稱", packet["text"])
 
     def test_srt_rejects_times_order_counts_and_timestamp_injection(self):
@@ -640,7 +641,7 @@ class DesktopTests(unittest.TestCase):
         raw = self.service.paths(folder)["raw"].read_bytes()
         packet = self.service.handoff(str(folder), "test")
         job = self.write_outbox(packet, self.service.paths(folder)["prepared"].read_text(encoding="utf-8") + "。")
-        self.assertEqual(job["inputs"]["vocab"]["path"], str(folder / "meeting_vocab.md"))
+        self.assertTrue(os.path.samefile(job["inputs"]["vocab"]["path"], folder / "meeting_vocab.md"))
         self.assertNotIn("transcript for", Path(packet["path"]).read_text(encoding="utf-8"))
         imported = self.service.import_job(str(folder))
         self.assertFalse(imported["meeting"]["reviewed"])
@@ -651,7 +652,9 @@ class DesktopTests(unittest.TestCase):
         self.assertFalse(Path(packet["path"]).exists())
         archived = json.loads((self.root / ".llm_jobs" / "archive" / Path(packet["path"]).name).read_text(encoding="utf-8"))
         self.assertEqual(archived["status"], "imported")
-        self.assertEqual([item["id"] for item in self.service.meetings()["meetings"]], [str(folder)])
+        meetings = self.service.meetings()["meetings"]
+        self.assertEqual(len(meetings), 1)
+        self.assertTrue(os.path.samefile(meetings[0]["id"], folder))
 
     def test_profile_or_output_mismatch_does_not_publish_cleaned(self):
         folder = self.prepared()
@@ -959,7 +962,7 @@ class DesktopTests(unittest.TestCase):
         self.assertIn("input", listed["jobs"][0])
         self.assertIn("updated_at", listed["jobs"][0])
         self.assertFalse(listed["jobs"][0]["stale"])
-        self.assertEqual(self.service.list_jobs(stage="notes")["jobs"][0]["meeting_dir"], str(notes_folder))
+        self.assertTrue(os.path.samefile(self.service.list_jobs(stage="notes")["jobs"][0]["meeting_dir"], notes_folder))
         self.assertEqual(self.service.list_jobs(status="queued")["jobs"][0]["status"], "queued")
         self.assertEqual(self.service.list_jobs(folder=str(folder))["jobs"][0]["stage"], "clean")
         self.assertEqual(self.service.list_jobs(stage="clean", status=["queued"], folder=str(folder))["jobs"][0]["job_id"], clean["job_id"])
@@ -970,7 +973,8 @@ class DesktopTests(unittest.TestCase):
         before = {path: digest(path) for path in self.root.rglob("*") if path.is_file()}
         self.assertEqual(len(self.service.list_jobs()["jobs"]), 2)
         self.assertEqual(len(self.service.list_jobs(include_archive=True)["jobs"]), 3)
-        self.assertTrue(all(job["location"] == "archive" for job in self.service.list_jobs(include_archive=True)["jobs"] if job["job_path"] == str(archive)))
+        self.assertTrue(all(job["location"] == "archive" for job in self.service.list_jobs(include_archive=True)["jobs"]
+                            if os.path.samefile(job["job_path"], archive)))
         self.assertEqual(before, {path: digest(path) for path in self.root.rglob("*") if path.is_file()})
 
     def test_list_jobs_sorts_created_at_and_job_id(self):
@@ -1112,7 +1116,7 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual(process.returncode, 0, process.stderr)
         self.assertTrue(result["ok"])
         self.assertEqual([job["job_id"] for job in result["jobs"]], [packet["job_id"]])
-        self.assertEqual(result["root"], str(self.root.resolve()))
+        self.assertTrue(os.path.samefile(result["root"], self.root))
         self.assertEqual(before_files, {path: digest(path) for path in self.root.rglob("*") if path.is_file()})
         self.assertEqual(before_tree, sorted(str(path.relative_to(self.root)) for path in self.root.rglob("*")))
         self.assertEqual(env_path.read_bytes(), env_before)

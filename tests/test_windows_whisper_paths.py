@@ -51,7 +51,7 @@ class WindowsWhisperPathTests(unittest.TestCase):
             "assert all(x.isascii() for x in a)\n"
             "assert Path(a[a.index('-f')+1]).is_file()\n"
             "assert Path(a[a.index('-m')+1]).is_file()\n"
-            "Path(os.environ['WHISPER_TEST_LOG']).write_text(json.dumps({'argv':sys.argv,'cwd':os.getcwd()}))\n"
+            "Path(os.environ['WHISPER_TEST_LOG']).write_text(json.dumps({'argv':sys.argv,'cwd':os.getcwd()}), encoding='utf-8')\n"
             "if os.environ.get('WHISPER_TEST_FAIL'): sys.exit(2)\n"
             "base=Path(a[a.index('--output-file')+1])\n"
             "for ext in ('txt','srt','json'):\n"
@@ -86,13 +86,16 @@ class WindowsWhisperPathTests(unittest.TestCase):
     def test_hardlinks_and_unicode_output(self):
         runner = self.invoke()
         args, cwd = runner.calls[0]
-        self.assertEqual(args[0], str(self.cli.resolve()))
+        self.assertTrue(os.path.samefile(args[0], self.cli))
         self.assertTrue(all(arg.isascii() for arg in args[1:]))
-        self.assertEqual(cwd.parent, self.output)
+        self.assertTrue(os.path.samefile(cwd.parent, self.output))
         self.assertEqual(args[args.index("-f") + 1], "input.wav")
         self.assertEqual(args[args.index("-m") + 1], "model.bin")
         self.assertEqual(args[args.index("--output-file") + 1], "out")
-        self.assertEqual(Path(json.loads(self.log.read_text())["cwd"]), cwd.resolve())
+        logged_cwd = Path(json.loads(self.log.read_text(encoding="utf-8"))["cwd"])
+        # run_whisper removes the work directory before returning; its parent still exists.
+        self.assertTrue(os.path.samefile(logged_cwd.parent, cwd.parent))
+        self.assertEqual(os.path.normcase(logged_cwd.name), os.path.normcase(cwd.name))
         for ext in ("txt", "srt", "json"):
             self.assertEqual(Path(f"{self.base}.{ext}").read_text(), ext)
         self.assert_clean()
@@ -108,7 +111,9 @@ class WindowsWhisperPathTests(unittest.TestCase):
         with patch("src.transcription.whisper.os.link", side_effect=link), \
              patch("src.transcription.whisper._windows_short_path", return_value=str(ascii_model)):
             runner = self.invoke()
-        self.assertEqual(runner.calls[0][0][runner.calls[0][0].index("-m") + 1], str(ascii_model))
+        args = runner.calls[0][0]
+        self.assertEqual(os.path.normcase(os.path.realpath(args[args.index("-m") + 1])),
+                         os.path.normcase(os.path.realpath(ascii_model)))
         self.assert_clean()
 
     def test_ascii_model_path_when_link_fails(self):
@@ -124,7 +129,9 @@ class WindowsWhisperPathTests(unittest.TestCase):
             self.model = ascii_model
             runner = self.invoke()
         short_path.assert_not_called()
-        self.assertEqual(runner.calls[0][0][runner.calls[0][0].index("-m") + 1], str(ascii_model.resolve()))
+        args = runner.calls[0][0]
+        self.assertEqual(os.path.normcase(os.path.realpath(args[args.index("-m") + 1])),
+                         os.path.normcase(os.path.realpath(ascii_model)))
         self.assert_clean()
 
     def test_copy_when_links_and_short_path_unavailable(self):
@@ -157,9 +164,9 @@ class WindowsWhisperPathTests(unittest.TestCase):
         self.cli.chmod(0o755)
         runner = self.invoke()
         args, cwd = runner.calls[0]
-        self.assertEqual(args[0], str(self.cli.resolve()))
+        self.assertTrue(os.path.samefile(args[0], self.cli))
         self.assertTrue(all(arg.isascii() for arg in args[1:]))
-        self.assertEqual(cwd.parent, self.output)
+        self.assertTrue(os.path.samefile(cwd.parent, self.output))
         for ext in ("txt", "srt", "json"):
             self.assertTrue(Path(f"{self.base}.{ext}").is_file())
         self.assert_clean()
