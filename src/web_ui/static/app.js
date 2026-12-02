@@ -4,12 +4,12 @@ const params = new URLSearchParams(location.search);
 const token = params.get('token') || sessionStorage.getItem('meetingDeskToken') || '';
 if (params.has('token')) { sessionStorage.setItem('meetingDeskToken', token); history.replaceState(null, '', '/'); }
 let meetings = [], selected = null, draft = null, preview = null, previewKind = null;
-let promptPreview = null;
+let promptPreview = null, exportPreview = null;
 let processId = null, busy = false, environment = null, editDirty = false;
 let setup = null, wizardPage = 0, wizardMode = 'first', wizardModel = 'medium', downloadTimer = null, wizardVerifyFailed = false;
 const progressLabels = {validate_input:'檢查音訊',check_outputs:'檢查輸出',normalize:'準備音訊',transcribe:'Whisper 正在轉錄',validate_artifacts:'檢查逐字稿',cleanup:'整理產物',preclean:'整理逐字稿段落'};
 const kindLabels = {raw:'原始稿',prepared:'預清洗稿',corrected:'人工訂正',cleaned:'清洗稿',srt:'時間軸'};
-const actionButtons = ['promptsButton','guideTemplate','guideImport','guideFolder','openPromptsDir','createTemplate','refreshPrompts','exportPrompts','previewPrompts','applyPrompts','refresh','openImport','welcomeImport','rename','showFolder','process','handoffClean','importJob','importCleaned','review','handoffNotes','importNotes','edit','jobsToggle','refreshJobs','settingsButton','inspect','importAudio','saveRename','saveSettings','saveEdit','submitCleaned','copyFolder'];
+const actionButtons = ['promptsButton','guideTemplate','guideImport','guideFolder','openPromptsDir','createTemplate','refreshPrompts','exportPrompts','applyExportPrompts','previewPrompts','applyPrompts','refresh','openImport','welcomeImport','rename','showFolder','process','handoffClean','importJob','importCleaned','review','handoffNotes','importNotes','edit','jobsToggle','refreshJobs','settingsButton','inspect','importAudio','saveRename','saveSettings','saveEdit','submitCleaned','copyFolder'];
 window.meetingDeskConfirmClose = async () => {
   try {
     if(processId && !await ask('關閉 Meeting Desk','轉錄仍在進行。要取消轉錄並關閉視窗嗎？',{danger:true,yes:'取消並關閉'})) {
@@ -184,10 +184,32 @@ async function applyPrompts() {
 }
 async function exportPrompts() {
   const destination=$('promptsDestination').value.trim();
-  if(!await ask('匯出提示詞','匯出檔可能含有公司內部用語。檔案只會存在你的電腦，不會自動上傳；分享前請自行檢查內容。\n確認匯出至：'+destination+'？')) return;
-  const data=await action('export_prompts',{destination});
+  clearExportPreview();
+  const data=await action('export_prompts',{destination,dry_run:true});
+  exportPreview={destination,preview_token:data.preview_token};
+  const wrap=$('exportPreview'); wrap.replaceChildren(); wrap.hidden=false;
+  wrap.append(el('p','可匯出 '+data.count+' 份，略過 '+data.skipped.length+' 份。檔案只會存在你的電腦；分享前請自行檢查內容。'));
+  for(const item of data.skipped) wrap.append(el('p',item.file+'：'+item.reason));
+  for(const item of data.warnings) for(const finding of item.categories)
+    wrap.append(el('p',item.key+' · '+item.title+'：'+finding.category+'，'+finding.count+' 次。'));
+  if(data.warnings.length) wrap.prepend(el('p','以下提示詞含可能敏感的內容，請選擇匯出方式。'));
+  $('exportWarningChoice').hidden=!data.warnings.length;
+  $('applyExportPrompts').hidden=false; $('applyExportPrompts').disabled=false;
+}
+function clearExportPreview() {
+  exportPreview=null; $('exportPreview').hidden=true; $('exportWarningChoice').hidden=true;
+  $('applyExportPrompts').hidden=true; $('applyExportPrompts').disabled=true;
+}
+async function applyExportPrompts() {
+  if(!exportPreview) throw new Error('請先預覽匯出。');
+  const pending=exportPreview;
+  const on_warning=$('exportWarningChoice').hidden?'all':document.querySelector('input[name="exportWarning"]:checked').value;
+  const preview=on_warning==='all'?pending:await action('export_prompts',{destination:pending.destination,on_warning,dry_run:true});
+  if(!await ask('匯出提示詞','確認匯出 '+preview.count+' 份提示詞至：'+pending.destination+'？')) return;
+  const data=await action('export_prompts',{destination:pending.destination,on_warning,dry_run:false,preview_token:preview.preview_token});
+  clearExportPreview();
   await refreshPrompts();
-  notify('已匯出 '+data.count+' 份提示詞至 '+data.destination+(data.skipped.length?'；略過 '+data.skipped.length+' 份無效或重複提示詞。':'。'),'success');
+  notify('已匯出 '+data.count+' 份提示詞至 '+data.destination+(data.skipped.length?'；略過 '+data.skipped.length+' 份無法安全處理的提示詞。':'。'),'success');
 }
 const jobStage={clean:'清洗',notes:'會議記錄'};
 const jobStatus={queued:'等待處理',running:'處理中',done:'已完成',imported:'已匯入',stale:'內容已變更',failed:'失敗'};
@@ -271,6 +293,8 @@ bind('refreshPrompts',async()=>{clearPromptPreview();await refreshPrompts();});
 bind('previewPrompts',previewPrompts);
 bind('applyPrompts',applyPrompts);
 bind('exportPrompts',exportPrompts);
+bind('applyExportPrompts',applyExportPrompts);
+$('promptsDestination').addEventListener('input',clearExportPreview);
 $('promptsSource').addEventListener('input',clearPromptPreview);
 $('renamePromptConflicts').addEventListener('change',clearPromptPreview);
 bind('settingsButton',async()=>{await refreshSetup();await loadEnvironment();openDialog('settingsDialog');});

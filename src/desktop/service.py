@@ -117,8 +117,9 @@ class DesktopService:
     def prompts_info(self) -> dict:
         return prompt_transfer.prompts_info(default_prompt_notes_dir())
 
-    def export_prompts(self, destination: str) -> dict:
-        return prompt_transfer.export_prompts(default_prompt_notes_dir(), destination)
+    def export_prompts(self, destination: str, *, dry_run=True, on_warning="all", preview_token=None) -> dict:
+        return prompt_transfer.export_prompts(default_prompt_notes_dir(), destination, dry_run=dry_run,
+                                              on_warning=on_warning, preview_token=preview_token)
 
     def import_prompts(self, source: str, *, dry_run=True, on_conflict="skip", preview_token=None) -> dict:
         return prompt_transfer.import_prompts(default_prompt_notes_dir(), source, dry_run=dry_run,
@@ -129,8 +130,13 @@ class DesktopService:
 
     def open_prompts_dir(self) -> dict:
         directory = default_prompt_notes_dir()
-        directory.mkdir(parents=True, exist_ok=True)
-        open_directory(directory)
+        try:
+            if directory.exists() and not directory.is_dir():
+                raise ValueError("提示詞目錄不是資料夾，請檢查設定後重試。")
+            directory.mkdir(parents=True, exist_ok=True)
+            open_directory(directory)
+        except OSError as exc:
+            raise ValueError("無法讀寫提示詞檔案，請確認路徑、權限及磁碟空間後重試。") from exc
         return self.prompts_info()
 
     def _executable(self, name: str, *, root: Path | None = None) -> Path | None:
@@ -1086,8 +1092,10 @@ ACTION_REGISTRY = [
     {"name": "prompts_info", "summary": "取得本機提示詞目錄與可用提示詞數量（不透過 MCP）。",
      "required": {}, "optional": {}, "returns": ["path", "count"],
      "read_only": True, "long_running": False, "cancellable": False, "handler": "prompts_info"},
-    {"name": "export_prompts", "summary": "匯出提示詞 zip 到指定絕對路徑；不覆蓋、不上傳、不透過 MCP。",
-     "required": {"destination": "string"}, "optional": {}, "returns": ["destination", "count", "skipped"],
+    {"name": "export_prompts", "summary": "預覽提示詞風險後匯出 zip；套用須帶 preview_token，可選全部或排除有警告的提示詞。不覆蓋、不透過 MCP。",
+     "required": {"destination": "string"}, "optional": {"dry_run": {"type": "boolean", "default": True},
+         "on_warning": {"type": "string", "default": "all"}, "preview_token": {"type": "string", "default": None}},
+     "returns": ["destination", "count", "skipped", "warnings", "dry_run", "preview_token"],
      "read_only": False, "long_running": False, "cancellable": False, "handler": "export_prompts"},
     {"name": "import_prompts", "summary": "從絕對路徑的 zip 或資料夾預覽後匯入。套用須帶預覽回傳的 preview_token；衝突預設跳過，rename 另存新 key。不透過 MCP。",
      "required": {"source": "string"},
@@ -1155,7 +1163,9 @@ ACTION_REGISTRY = [
 
 HANDLERS = {
     "prompts_info": lambda service, request, cancellation, progress: service.prompts_info(),
-    "export_prompts": lambda service, request, cancellation, progress: service.export_prompts(request["destination"]),
+    "export_prompts": lambda service, request, cancellation, progress: service.export_prompts(
+        request["destination"], dry_run=request.get("dry_run", True), on_warning=request.get("on_warning", "all"),
+        preview_token=request.get("preview_token")),
     "import_prompts": lambda service, request, cancellation, progress: service.import_prompts(
         request["source"], dry_run=request.get("dry_run", True), on_conflict=request.get("on_conflict", "skip"),
         preview_token=request.get("preview_token")),

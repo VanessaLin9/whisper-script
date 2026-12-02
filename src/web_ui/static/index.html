@@ -61,7 +61,13 @@
   <p class="muted">每份提示詞是一個 Markdown 檔。建立範例後，請在資料夾用文字編輯器修改內容，再按「重新整理提示詞」。</p>
   <div class="prompt-buttons"><button id="openPromptsDir" class="button subtle" type="button">開啟提示詞資料夾</button><button id="createTemplate" class="button secondary" type="button">建立範例提示詞</button><button id="refreshPrompts" class="button subtle" type="button">重新整理提示詞</button></div>
   <label>匯出 zip 的本機絕對路徑<input id="promptsDestination" placeholder="請輸入尚未存在的 zip 檔路徑"></label>
-  <button id="exportPrompts" class="button secondary" type="button">匯出</button>
+  <button id="exportPrompts" class="button secondary" type="button">預覽匯出</button>
+  <div id="exportPreview" class="prompt-preview" aria-live="polite" hidden></div>
+  <fieldset id="exportWarningChoice" hidden><legend>發現警告時的匯出方式</legend>
+    <label class="prompt-checkbox"><input type="radio" name="exportWarning" value="all" checked> 仍要匯出全部</label>
+    <label class="prompt-checkbox"><input type="radio" name="exportWarning" value="exclude"> 排除這些提示詞後匯出</label>
+  </fieldset>
+  <button id="applyExportPrompts" class="button secondary" type="button" disabled hidden>確認匯出</button>
   <label>匯入 zip 或資料夾的本機絕對路徑<input id="promptsSource"></label>
   <label class="prompt-checkbox"><input id="renamePromptConflicts" type="checkbox"> 衝突時另存新名稱</label>
   <p class="muted">預設跳過重複 key，不覆蓋既有提示詞。另存會使用 -2、-3 等新名稱。檔案不經瀏覽器上傳。</p>

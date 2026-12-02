@@ -7,7 +7,9 @@ import os
 import re
 import stat
 import tempfile
+import unicodedata
 import zipfile
+from functools import wraps
 from datetime import datetime, timezone
 from pathlib import Path, PureWindowsPath
 
@@ -18,8 +20,13 @@ MAX_FILES = 200
 MAX_FILE_SIZE = 256 * 1024
 MAX_TOTAL_SIZE = 8 * 1024 * 1024
 MAX_KEY_LENGTH = 64
-KEY = re.compile(r"[a-z0-9_-]{1,64}\Z")
-SYNC_FIELDS = {"source", "page_id"}
+SYNC_FIELDS = {"source", "page_id", "synced_at"}
+RESERVED = {"new", "con", "prn", "aux", "nul", *[f"{p}{i}" for p in ("com", "lpt") for i in range(1, 10)]}
+SENSITIVE = {
+    "Notion 連結或頁面 ID": re.compile(r"https?://(?:[\w-]+\.)?notion\.(?:so|site)(?:/[^\s<>]*)?|(?<![\da-fA-F])[\da-fA-F]{32}(?![\da-fA-F])|(?<![\da-fA-F])[\da-fA-F]{8}(?:-[\da-fA-F]{4}){3}-[\da-fA-F]{12}(?![\da-fA-F])", re.I),
+    "疑似金鑰或 token": re.compile(r"\b(?:ntn_|secret_|sk-|ghp_|github_pat_|xox[a-z]?[-_]|AKIA)[A-Za-z0-9_-]+|\bBearer\s+\S+|-----BEGIN [^-\r\n]*PRIVATE KEY-----|\b(?:api[_-]?key|token|password)\s*[:=]\s*[^\s,;]+", re.I),
+    "本機絕對路徑": re.compile(r"(?<!\w)(?:/Users/|/home/|~/|[A-Za-z]:\\Users\\)[^\s<>\"']+"),
+}
 TEMPLATE = """---
 key: my-prompt
 title: 我的清洗提示詞（請編輯）
@@ -45,7 +52,44 @@ def _sha(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def _parse(data: bytes) -> tuple[str, dict, list[str], int]:
+def _friendly_io(operation):
+    @wraps(operation)
+    def run(*args, **kwargs):
+        try:
+            return operation(*args, **kwargs)
+        except OSError as exc:
+            raise ValueError("無法讀寫提示詞檔案，請確認路徑、權限及磁碟空間後重試。") from exc
+    return run
+
+
+def _warnings(data: bytes) -> list[dict]:
+    text = data.decode("utf-8")
+    return [{"category": category, "count": len(pattern.findall(text))}
+            for category, pattern in SENSITIVE.items() if pattern.search(text)]
+
+
+def _safe_label(value: str) -> str:
+    return "（已遮蔽敏感名稱）" if SENSITIVE["疑似金鑰或 token"].search(value) else value
+
+
+def _key_identity(key: str) -> str:
+    return unicodedata.normalize("NFC", key).casefold()
+
+
+def _validate_key(key: str) -> None:
+    normalized = unicodedata.normalize("NFC", key)
+    if (not 1 <= len(normalized) <= MAX_KEY_LENGTH or normalized[0].isspace()
+            or normalized[-1].isspace() or normalized[0] == "." or normalized[-1] == "."
+            or ".." in normalized or any(not (char == "-" or char == "_" or char.isspace()
+                                              and unicodedata.category(char) == "Zs"
+                                              or unicodedata.category(char)[0] in "LN")
+                                       for char in normalized)):
+        raise ValueError("key 僅可用文字、數字、空白、底線或連字號，長度 1–64，且不可有開頭或結尾空白、句點。")
+    if _key_identity(key) in RESERVED:
+        raise ValueError("key 不可為系統保留檔名。")
+
+
+def _parse(data: bytes, *, filename: str | None = None) -> tuple[str, dict, list[str], int]:
     if len(data) > MAX_FILE_SIZE:
         raise ValueError("單檔不可超過 256 KB。")
     try:
@@ -55,22 +99,26 @@ def _parse(data: bytes) -> tuple[str, dict, list[str], int]:
     lines = text.splitlines(keepends=True)
     end = next((i for i in range(1, min(len(lines), 65)) if lines[i].strip() == "---"), None)
     if not lines or lines[0].strip() != "---" or end is None:
-        raise ValueError("必須有完整的 front matter（最多 64 行）。")
-    metadata = _front_matter("".join(lines[:end + 1]))
-    key = metadata.get("key", "")
-    if not KEY.fullmatch(key) or key == "new":
-        raise ValueError("key 僅可用小寫英數、底線、連字號，長度 1–64，且不可為 new。")
-    # Windows 裝置名稱無法作為檔名，搬移時一併拒絕。
-    if key in {"con", "prn", "aux", "nul", *[f"{p}{i}" for p in ("com", "lpt") for i in range(1, 10)]}:
-        raise ValueError("key 不可為系統保留檔名。")
+        if filename is None:
+            raise ValueError("必須有完整的 front matter（最多 64 行）。")
+        metadata, end = {"key": Path(filename).stem}, -1
+    else:
+        metadata = _front_matter("".join(lines[:end + 1]))
+    raw_key = next((line.split(":", 1)[1].removeprefix(" ").rstrip("\r\n")
+                    for line in reversed(lines[1:end]) if ":" in line and line.split(":", 1)[0].strip() == "key"), None) if end >= 0 else None
+    key = raw_key if raw_key is not None else metadata.get("key", Path(filename).stem if filename else "")
+    _validate_key(key)
+    metadata["key"] = key
     return text, metadata, lines, end
 
 
-def _sanitize(data: bytes, *, imported=False, key=None) -> tuple[bytes, dict]:
-    _, metadata, lines, end = _parse(data)
-    newline = "\r\n" if lines[0].endswith("\r\n") else "\n"
-    header = [lines[0]]
-    for line in lines[1:end]:
+def _sanitize(data: bytes, *, imported=False, key=None, filename=None) -> tuple[bytes, dict]:
+    _, metadata, lines, end = _parse(data, filename=filename)
+    newline = "\r\n" if lines and lines[0].endswith("\r\n") else "\n"
+    header = [lines[0]] if end >= 0 else [f"---{newline}", f"key: {key or metadata['key']}{newline}", f"title: {metadata['key']}{newline}"]
+    if end >= 0 and not any(line.split(":", 1)[0].strip() == "key" for line in lines[1:end]):
+        header.append(f"key: {key or metadata['key']}{newline}")
+    for line in (lines[1:end] if end >= 0 else []):
         field = line.split(":", 1)[0].strip() if ":" in line else None
         if field in SYNC_FIELDS:
             continue
@@ -80,7 +128,7 @@ def _sanitize(data: bytes, *, imported=False, key=None) -> tuple[bytes, dict]:
             header.append(line)
     if imported:
         header.append(f"source: imported{newline}")
-    result = ("".join(header + lines[end:])).encode("utf-8")
+    result = ("".join(header + (lines[end:] if end >= 0 else [f"---{newline}"] + lines))).encode("utf-8")
     _parse(result)  # 新增來源欄位後仍須符合大小與 front matter 上限。
     return result, metadata
 
@@ -121,7 +169,7 @@ def _entries(source: Path) -> list[dict]:
                 raise ValueError("單檔不可超過 256 KB。")
             item["data"] = reader()
         except (ValueError, OSError, RuntimeError, zipfile.BadZipFile) as exc:
-            item["reason"] = str(exc)
+            item["reason"] = str(exc) if isinstance(exc, ValueError) else "無法讀取檔案，請檢查權限或檔案內容。"
         entries.append(item)
 
     if source.is_dir():
@@ -185,14 +233,14 @@ def _manifest_errors(entries: list[dict]) -> dict[str, str]:
 
 def _occupied(directory: Path) -> set[str]:
     # 也保留舊格式的檔名，避免覆蓋尚未補 front matter 的筆記。
-    keys = {path.stem.casefold() for path in directory.glob("*.md")}
+    keys = {_key_identity(path.stem) for path in directory.glob("*.md")}
     for path in directory.glob("*.md"):
         if path.is_symlink() or not path.is_file():
             continue
         try:
             with path.open("rb") as stream:
                 _, metadata, _, _ = _parse(_read_bounded(stream))
-            keys.add(metadata["key"])
+            keys.add(_key_identity(metadata["key"]))
         except (ValueError, OSError):
             continue
     return keys
@@ -201,9 +249,9 @@ def _occupied(directory: Path) -> set[str]:
 def _next_key(key: str, occupied: set[str]) -> str:
     index = 2
     candidate = key
-    while candidate in occupied:
+    while _key_identity(candidate) in occupied:
         suffix = f"-{index}"
-        candidate = key[:MAX_KEY_LENGTH - len(suffix)] + suffix
+        candidate = unicodedata.normalize("NFC", key)[:MAX_KEY_LENGTH - len(suffix)] + suffix
         index += 1
     return candidate
 
@@ -235,26 +283,48 @@ def _publish(path: Path, data: bytes) -> None:
         Path(temporary).unlink(missing_ok=True)
 
 
-def export_prompts(directory: Path, destination: str | Path) -> dict:
+@_friendly_io
+def export_prompts(directory: Path, destination: str | Path, *, dry_run=True, on_warning="all", preview_token=None) -> dict:
     destination = absolute_path(destination)
+    if type(dry_run) is not bool or on_warning not in ("all", "exclude"):
+        raise ValueError("dry_run 必須為布林值；on_warning 請選 all 或 exclude。")
     if destination.exists() or destination.is_symlink():
         raise ValueError("目標檔案已存在，不會覆蓋。")
+    if not destination.parent.is_dir():
+        raise ValueError("匯出位置的資料夾不存在，請先建立資料夾或選擇其他位置。")
     entries = _entries(directory) if directory.exists() else []
-    files, skipped, names = [], [], set()
+    files, skipped, names, warnings = [], [], set(), []
     for item in entries:
         if item["file"] == "manifest.json":
             continue
         try:
             if item["reason"]:
                 raise ValueError(item["reason"])
-            data, metadata = _sanitize(item["data"])
+            data, metadata = _sanitize(item["data"], filename=item["file"])
             name = metadata["key"] + ".md"
-            if name in names:
+            if _key_identity(name) in names:
                 raise ValueError("key 重複。")
-            names.add(name)
-            files.append((name, data))
+            names.add(_key_identity(name))
+            matches = _warnings(data)
+            if matches:
+                warnings.append({"key": _safe_label(metadata["key"]),
+                                 "title": _safe_label(metadata.get("title") or metadata.get("label") or metadata["key"]),
+                                 "categories": matches})
+            if not matches or on_warning == "all":
+                files.append((name, data))
         except ValueError as exc:
             skipped.append({"file": item["file"], "reason": str(exc)})
+    fingerprint = {"directory": str(directory.absolute()), "destination": str(destination),
+                   "on_warning": on_warning,
+                   "entries": [(e["file"], _sha(e["data"]), e["reason"]) for e in entries],
+                   "files": [(name, _sha(data)) for name, data in files], "skipped": skipped}
+    token = _sha(json.dumps(fingerprint, ensure_ascii=False, sort_keys=True).encode("utf-8"))
+    result = {"destination": str(destination), "count": len(files), "skipped": skipped,
+              "warnings": warnings, "dry_run": dry_run, "preview_token": token}
+    if dry_run:
+        return result
+    if preview_token != token:
+        raise ValueError("請先預覽；提示詞內容或匯出選項已改變時，請重新預覽。")
     manifest = {"format_version": 1, "exported_at": datetime.now(timezone.utc).isoformat(),
                 "files": [{"name": name, "sha256": _sha(data)} for name, data in files]}
     # zip 也先完成暫存，再以不可覆蓋的原子發布交付。
@@ -267,12 +337,16 @@ def export_prompts(directory: Path, destination: str | Path) -> dict:
                 archive.writestr("manifest.json", json.dumps(manifest, ensure_ascii=False, indent=2).encode("utf-8"))
             stream.flush()
             os.fsync(stream.fileno())
+        current = _entries(directory) if directory.exists() else []
+        if [(e["file"], _sha(e["data"]), e["reason"]) for e in current] != fingerprint["entries"]:
+            raise ValueError("提示詞內容已改變，請重新預覽。")
         _replace_new(temporary, destination)
     finally:
         Path(temporary).unlink(missing_ok=True)
-    return {"destination": str(destination), "count": len(files), "skipped": skipped}
+    return result
 
 
+@_friendly_io
 def import_prompts(directory: Path, source: str | Path, *, dry_run=True, on_conflict="skip", preview_token=None) -> dict:
     source = absolute_path(source)
     if type(dry_run) is not bool or on_conflict not in ("skip", "rename"):
@@ -289,20 +363,21 @@ def import_prompts(directory: Path, source: str | Path, *, dry_run=True, on_conf
         try:
             if entry["reason"] or errors.get(name):
                 raise ValueError(entry["reason"] or errors[name])
-            if not name.endswith(".md") or name in seen:
+            if not name.endswith(".md") or _key_identity(name) in seen:
                 raise ValueError("只接受不重複的 .md 檔案。")
-            seen.add(name)
-            data, metadata = _sanitize(entry["data"], imported=True)
+            _validate_key(name[:-3])
+            seen.add(_key_identity(name))
+            data, metadata = _sanitize(entry["data"], imported=True, filename=name)
             key = metadata["key"]
             item.update(key=key, title=metadata.get("title") or metadata.get("label") or key)
-            conflict = key in occupied
+            conflict = _key_identity(key) in occupied
             item.update(status="conflict" if conflict else "new", reason="key 或檔名已存在。" if conflict else "")
             target_key = _next_key(key, occupied) if on_conflict == "rename" else key
             item["target_key"] = target_key
             if not conflict or on_conflict == "rename":
-                data, _ = _sanitize(entry["data"], imported=True, key=target_key if conflict else None)
+                data, _ = _sanitize(entry["data"], imported=True, key=target_key if conflict else None, filename=name)
                 planned.append((target_key + ".md", data))
-                occupied.add(target_key)
+                occupied.add(_key_identity(target_key))
         except ValueError as exc:
             item["reason"] = str(exc)
         items.append(item)
@@ -321,7 +396,7 @@ def import_prompts(directory: Path, source: str | Path, *, dry_run=True, on_conf
         directory.mkdir(parents=True, exist_ok=True)
         with file_lock(directory / ".prompt-transfer.lock"):
             # 鎖內再確認目的地 key，避免另一個匯入工作剛寫入同名 key。
-            if any(Path(name).stem in _occupied(directory) for name, _ in planned):
+            if any(_key_identity(Path(name).stem) in _occupied(directory) for name, _ in planned):
                 raise ValueError("提示詞目錄內容已改變，請重新預覽。")
             for name, data in planned:
                 _publish(directory / name, data)
@@ -329,11 +404,17 @@ def import_prompts(directory: Path, source: str | Path, *, dry_run=True, on_conf
     return result
 
 
+@_friendly_io
 def prompts_info(directory: Path) -> dict:
+    if directory.exists() and not directory.is_dir():
+        raise ValueError("提示詞目錄不是資料夾，請檢查設定後重試。")
     return {"path": str(directory), "count": len(load_prompt_profiles(directory)) - 1}
 
 
+@_friendly_io
 def create_prompt_template(directory: Path) -> dict:
+    if directory.exists() and not directory.is_dir():
+        raise ValueError("提示詞目錄不是資料夾，請檢查設定後重試。")
     directory.mkdir(parents=True, exist_ok=True)
     with file_lock(directory / ".prompt-transfer.lock"):
         key = _next_key("my-prompt", _occupied(directory))

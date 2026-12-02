@@ -243,7 +243,10 @@ class WebUITests(unittest.TestCase):
         call('create_prompt_template')
         self.assertEqual(call('environment')['profiles'][0]['key'], 'my-prompt')
         destination = Path(self.temp.name) / 'prompts.zip'
-        call('export_prompts', destination=str(destination))
+        export_preview = call('export_prompts', destination=str(destination))
+        self.assertFalse(destination.exists())
+        call('export_prompts', destination=str(destination), dry_run=False,
+             preview_token=export_preview['preview_token'])
         preview = call('import_prompts', source=str(destination), on_conflict='rename')
         self.assertEqual(preview['counts']['conflict'], 1)
         self.assertEqual(call('prompts_info')['count'], 1)
@@ -266,8 +269,11 @@ class WebUITests(unittest.TestCase):
         js = (static / 'app.js').read_text(encoding='utf-8')
         for label in ('用範例開始', '從舊電腦匯入', '自己在資料夾新增', '衝突時另存新名稱'):
             self.assertIn(label, html)
-        self.assertIn('檔案只會存在你的電腦，不會自動上傳；分享前請自行檢查內容', js)
+        self.assertIn('檔案只會存在你的電腦；分享前請自行檢查內容', js)
         self.assertIn('preview_token:pending.preview_token', js)
+        self.assertIn('仍要匯出全部', html)
+        self.assertIn('排除這些提示詞後匯出', html)
+        self.assertIn('on_warning,dry_run:false', js)
         self.assertIn("$('promptsSource').addEventListener('input',clearPromptPreview)", js)
         self.assertIn("$('renamePromptConflicts').addEventListener('change',clearPromptPreview)", js)
 

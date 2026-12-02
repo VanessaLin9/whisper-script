@@ -68,7 +68,10 @@ class DesktopTests(unittest.TestCase):
             dispatch(self.service, {"action": "open_prompts_dir"})
         opener.assert_called_once_with(self.notes.resolve())
         destination = self.home / "prompts.zip"
-        exported = dispatch(self.service, {"action": "export_prompts", "destination": str(destination)})
+        export_preview = dispatch(self.service, {"action": "export_prompts", "destination": str(destination)})
+        self.assertFalse(destination.exists())
+        exported = dispatch(self.service, {"action": "export_prompts", "destination": str(destination),
+                                           "dry_run": False, "preview_token": export_preview["preview_token"]})
         self.assertEqual(exported["count"], 3)
         preview = dispatch(self.service, {"action": "import_prompts", "source": str(destination), "on_conflict": "rename"})
         result = dispatch(self.service, {"action": "import_prompts", "source": str(destination), "on_conflict": "rename",
@@ -78,6 +81,20 @@ class DesktopTests(unittest.TestCase):
         for action, field in (("export_prompts", "destination"), ("import_prompts", "source")):
             with self.assertRaisesRegex(ValueError, "絕對路徑"):
                 dispatch(self.service, {"action": action, field: "relative"})
+
+    def test_open_prompts_dir_reports_friendly_errors(self):
+        blocked = self.home / 'prompt-path-file'
+        blocked.write_text('範例', encoding='utf-8')
+        with patch('src.desktop.service.default_prompt_notes_dir', return_value=blocked):
+            for action in ('prompts_info', 'create_prompt_template', 'open_prompts_dir'):
+                with self.subTest(action=action):
+                    with self.assertRaisesRegex(ValueError, '提示詞目錄不是資料夾') as error:
+                        dispatch(self.service, {'action': action})
+                    self.assertNotIn(str(blocked), str(error.exception))
+        with patch('src.desktop.service.open_directory', side_effect=OSError('PRIVATE_PATH')):
+            with self.assertRaisesRegex(ValueError, '無法讀寫提示詞檔案') as error:
+                dispatch(self.service, {'action': 'open_prompts_dir'})
+            self.assertNotIn('PRIVATE_PATH', str(error.exception))
 
     def test_help_can_return_one_action(self):
         result = dispatch(self.service, {"action": "help", "name": "list_jobs"})
