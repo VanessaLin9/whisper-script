@@ -162,6 +162,7 @@ class WindowsBuildTests(unittest.TestCase):
         self.assertIn('MessagesFile: "{#TraditionalChineseIsl}"', text)
         self.assertIn('ArchitecturesAllowed=x64compatible', text)
         self.assertIn('PrivilegesRequired=lowest', text)
+        self.assertIn('UninstallDisplayName=Meeting Desk', text)
         self.assertIn('{autoprograms}', text)
         self.assertIn('{autodesktop}', text)
         self.assertIn('chinesetraditional.DesktopShortcut=', text)

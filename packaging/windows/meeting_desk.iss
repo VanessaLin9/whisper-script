@@ -7,6 +7,7 @@
 AppId=MeetingDesk.VanessaLin9
 AppName=Meeting Desk
 AppVersion={#AppVersion}
+UninstallDisplayName=Meeting Desk
 VersionInfoVersion={#NumericVersion}
 DefaultDirName={localappdata}\Programs\Meeting Desk
 PrivilegesRequired=lowest
