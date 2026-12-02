@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import io
+import os
 import signal
 import subprocess
 import sys
@@ -81,15 +82,22 @@ class StreamingSubprocessRunnerTests(unittest.TestCase):
             audio.write_bytes(b"source")
             model = root / "m.bin"
             model.write_bytes(b"m")
-            whisper = root / "whisper-cli"
-            whisper.write_text(
-                "#!/usr/bin/env bash\n"
-                "echo 'whisper progress line' >&2\n"
-                "echo 'simulated whisper-cli failure' >&2\n"
-                "exit 1\n",
-                encoding="utf-8",
-            )
-            whisper.chmod(0o755)
+            if os.name == "nt":
+                whisper = root / "whisper-cli.cmd"
+                whisper.write_text(
+                    f'@"{sys.executable}" -c "import sys; print(\'whisper progress line\', file=sys.stderr); print(\'simulated whisper-cli failure\', file=sys.stderr); sys.exit(1)"\n',
+                    encoding="utf-8",
+                )
+            else:
+                whisper = root / "whisper-cli"
+                whisper.write_text(
+                    "#!/usr/bin/env bash\n"
+                    "echo 'whisper progress line' >&2\n"
+                    "echo 'simulated whisper-cli failure' >&2\n"
+                    "exit 1\n",
+                    encoding="utf-8",
+                )
+                whisper.chmod(0o755)
             request = TranscribeRequest(
                 audio_path=audio,
                 language="zh",

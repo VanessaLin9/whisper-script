@@ -498,6 +498,8 @@ Python 平台邊界集中在 `src/platform_support.py`，包含跨平台檔案�
 
 執行檔查找順序是明確設定、`PATH`、既有預設位置；Windows 會額外查找 `whisper-cli.exe` 與 `build/bin/Release/whisper-cli.exe`。Windows 剪貼簿使用 `clip` 並以 UTF-16LE 傳送文字；顯示檔案使用 `explorer /select,`。
 
+Windows 開發模式的 `.env` 路徑請用正斜線（例如 `C:/資料夾/MeetingRecords`），或將反斜線路徑包在單引號內（例如 `'C:\資料夾\MeetingRecords'`）。未加引號的反斜線會依現有解析規則當成跳脫字元。
+
 ## License
 
 Open source — 可自由用於個人或專業的會議轉錄工作流程。

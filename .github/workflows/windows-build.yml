@@ -20,7 +20,15 @@ jobs:
         shell: pwsh
         run: |
           $env:PYTHONPATH = (Get-Location).Path
-          @('test_repo_hygiene.py','test_platform_support.py','test_packaging.py','test_model_download.py','test_web_ui.py','test_desktop_service.py','test_subprocess_runner.py','test_windows_build.py','test_doc_links.py') | ForEach-Object { python "tests/$_"; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE } }
+          $failed = @()
+          @('test_repo_hygiene.py','test_platform_support.py','test_packaging.py','test_model_download.py','test_web_ui.py','test_desktop_service.py','test_subprocess_runner.py','test_windows_build.py','test_doc_links.py') | ForEach-Object {
+            python "tests/$_"
+            if ($LASTEXITCODE -ne 0) { $failed += $_ }
+          }
+          if ($failed.Count -gt 0) {
+            Write-Output "離線測試失敗：$($failed -join ', ')"
+            exit 1
+          }
       - name: 固定版本與下載校驗
         shell: pwsh
         run: |

@@ -369,7 +369,7 @@ class WebUITests(unittest.TestCase):
 
     def test_webview_is_optional_only(self):
         root = Path(__file__).resolve().parents[1]
-        self.assertIn('pywebview', (root / 'requirements-webview.txt').read_text())
+        self.assertIn('pywebview', (root / 'requirements-webview.txt').read_text(encoding="utf-8"))
         for path in [root / 'setup.py', *root.glob('requirements*.txt')]:
             if path.name == 'requirements-webview.txt':
                 continue

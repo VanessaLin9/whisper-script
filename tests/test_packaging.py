@@ -1,5 +1,6 @@
 """打包路徑與內容的離線檢查。"""
 import os
+import shlex
 import importlib.util
 import json
 import subprocess
@@ -30,7 +31,7 @@ class PackagingTests(unittest.TestCase):
             base = Path(tmp)
             repo = base / 'repo'
             repo.mkdir()
-            (repo / '.env').write_text('MEETING_RECORDS_DIR=' + str(base / 'meetings') + '\n', encoding='utf-8')
+            (repo / '.env').write_text('MEETING_RECORDS_DIR=' + shlex.quote((base / 'meetings').as_posix()) + '\n', encoding='utf-8')
             with patch.object(platform, 'is_frozen', return_value=False), \
                  patch.object(prompt_profiles, 'is_frozen', return_value=False), \
                  patch.object(service_module, 'is_frozen', return_value=False), \

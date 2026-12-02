@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 class WindowsBuildTests(unittest.TestCase):
     def test_manifest_pins(self):
-        data = json.loads((ROOT / 'packaging/dependencies.json').read_text())
+        data = json.loads((ROOT / 'packaging/dependencies.json').read_text(encoding="utf-8"))
         fetch_windows_deps.validate(data['windows_build'])
         language = data['windows_build']['traditional_chinese_isl']
         self.assertEqual(language['filename'], 'ChineseTraditional.isl')
@@ -55,14 +55,14 @@ class WindowsBuildTests(unittest.TestCase):
             for name in ['pkg/README.md', 'pkg/tests_helper.dll', 'pkg/metadata.md']:
                 path = root / name
                 path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_text('ok')
+                path.write_text('ok', encoding="utf-8")
             self.assertEqual(check_bundle.check_bundle(root), [])
             for name in ['.env', '.env.production', '.local/a', 'desktop_settings.json',
                          'prompt_sources.json', 'prompt_notes/secret.md', 'tests/test.py',
                          'MeetingRecords/audio.wav', '.venv/bin/python', '.git/config', 'prompt-private.md']:
                 path = root / name
                 path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_text('private')
+                path.write_text('private', encoding="utf-8")
             self.assertEqual(len(check_bundle.check_bundle(root)), 11)
             archive = root.parent / 'fixture-bundle.zip'
             try:
@@ -70,7 +70,7 @@ class WindowsBuildTests(unittest.TestCase):
                     z.writestr('prompt_notes/private.md', 'x')
                 self.assertEqual(len(check_bundle.check_bundle(archive)), 1)
                 listing = root.parent / 'fixture-list.txt'
-                listing.write_text('bin/ffmpeg.exe\n.env\n')
+                listing.write_text('bin/ffmpeg.exe\n.env\n', encoding="utf-8")
                 self.assertEqual(len(check_bundle.check_bundle(listing)), 1)
             finally:
                 archive.unlink(missing_ok=True)
@@ -104,15 +104,15 @@ class WindowsBuildTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             sums = root / 'SHA256SUMS.txt'
-            sums.write_text('a' * 64 + '  installer.exe\n')
+            sums.write_text('a' * 64 + '  installer.exe\n', encoding="utf-8")
             notes = root / 'notes.md'
             windows_build.release_notes(ROOT / 'packaging/release-notes-template.md', sums, '1.2.3', notes)
             self.assertEqual(public_hygiene.check_file(notes), [])
-            notes.write_text('https://not' + 'ion.so/private')
+            notes.write_text('https://not' + 'ion.so/private', encoding="utf-8")
             self.assertTrue(public_hygiene.check_file(notes))
 
     def test_workflow_rules(self):
-        text = (ROOT / '.github/workflows/windows-build.yml').read_text()
+        text = (ROOT / '.github/workflows/windows-build.yml').read_text(encoding="utf-8")
         self.assertIn('workflow_dispatch:', text)
         self.assertIn("- 'v*'", text)
         self.assertNotIn('pull_request_target:', text)
@@ -136,7 +136,7 @@ class WindowsBuildTests(unittest.TestCase):
             self.assertRegex(action, r'@[0-9a-f]{40}$')
 
     def test_installer_round_trip_checks_first_run_and_keeps_model(self):
-        script = (ROOT / 'packaging/windows_install_test.ps1').read_text()
+        script = (ROOT / 'packaging/windows_install_test.ps1').read_text(encoding="utf-8")
         for required in ('/CURRENTUSER', '/VERYSILENT', '--self-test', '--expect-first-run',
                          'Meeting Desk Web.exe', 'whisper\\build\\bin\\whisper-cli.exe',
                          'bin\\ffmpeg.exe', 'THIRD_PARTY_LICENSES.txt', 'FFmpeg-LICENSE.txt',
@@ -146,7 +146,7 @@ class WindowsBuildTests(unittest.TestCase):
             self.assertIn(required, script)
 
     def test_installer_uses_external_traditional_chinese_and_precise_model_cleanup(self):
-        text = (ROOT / 'packaging/windows/meeting_desk.iss').read_text()
+        text = (ROOT / 'packaging/windows/meeting_desk.iss').read_text(encoding="utf-8")
         self.assertIn('Source: "{#BundleDir}\\*"; DestDir: "{app}"', text)
         self.assertIn('MessagesFile: "{#TraditionalChineseIsl}"', text)
         self.assertNotIn('compiler:Default.isl', text)
@@ -157,7 +157,7 @@ class WindowsBuildTests(unittest.TestCase):
             self.assertIn("'" + pattern + "'", text)
 
     def test_smoke_uses_ci_speech_sample_without_speech_api(self):
-        text = (ROOT / 'packaging/windows_smoke.py').read_text()
+        text = (ROOT / 'packaging/windows_smoke.py').read_text(encoding="utf-8")
         self.assertNotIn('lavfi', text)
         self.assertIn("os.environ['CI_SPEECH_SAMPLE']", text)
         self.assertIn("('bin/ffmpeg.exe', '-version')", text)
@@ -168,6 +168,7 @@ class WindowsBuildTests(unittest.TestCase):
         for suffix in ('txt', 'srt', 'json'):
             self.assertIn("('txt', 'srt', 'json')", text)
 
+    @unittest.skipIf(os.name == 'nt', '此案例使用 POSIX Bash 假執行檔；Windows 真實執行檔由後續無畫面煙霧測試驗證')
     def test_smoke_transcription_offline_success_and_failure(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

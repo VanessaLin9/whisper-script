@@ -169,7 +169,7 @@ class WizardTests(unittest.TestCase):
                 self.assertFalse(wizard_needed(service))
             with patch("src.web_ui.server.is_frozen", return_value=True), patch.dict(os.environ, {"MEETING_DESK_FORCE_WIZARD": ""}):
                 self.assertTrue(wizard_needed(service))
-                settings.write_text("{}")
+                settings.write_text("{}", encoding="utf-8")
                 self.assertTrue(wizard_needed(service))
                 (root / "models").mkdir(parents=True)
                 (root / "models" / "ggml-medium.bin").write_bytes(b"ok")
@@ -237,7 +237,7 @@ class VerificationTests(unittest.TestCase):
     def test_frozen_macos_with_existing_cafile_uses_default_context(self):
         with tempfile.TemporaryDirectory() as temp:
             cafile = Path(temp) / "cert.pem"
-            cafile.write_text("fixture")
+            cafile.write_text("fixture", encoding="utf-8")
             with patch("src.model_download.is_frozen", return_value=True), \
                  patch("src.model_download.sys.platform", "darwin"), \
                  patch("src.model_download.ssl.get_default_verify_paths",

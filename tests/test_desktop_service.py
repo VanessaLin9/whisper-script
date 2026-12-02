@@ -29,8 +29,17 @@ class DesktopTests(unittest.TestCase):
         (self.whisper / "models").mkdir(parents=True)
         (self.whisper / "models/ggml-medium.bin").write_bytes(b"model")
         (self.whisper / "build/bin").mkdir(parents=True)
-        (self.whisper / "build/bin/whisper-cli").symlink_to(REPO / "tests/fake_bin/whisper-cli")
-        self.service = DesktopService(self.repo, {"output_root": str(self.root), "whisper_root": str(self.whisper)})
+        settings = {"output_root": str(self.root), "whisper_root": str(self.whisper)}
+        if os.name == "nt":
+            fake_dir = self.home / "fake_bin"
+            fake_dir.mkdir()
+            for name in ("ffmpeg", "ffprobe", "whisper-cli"):
+                wrapper = fake_dir / f"{name}.cmd"
+                wrapper.write_text(f'@"{sys.executable}" "{REPO / "tests/fake_bin/fake_tool.py"}" {name} %*\n', encoding="utf-8")
+                settings[name.replace("-", "_")] = str(wrapper)
+        else:
+            (self.whisper / "build/bin/whisper-cli").symlink_to(REPO / "tests/fake_bin/whisper-cli")
+        self.service = DesktopService(self.repo, settings)
         self.audio = self.home / "Voice Memo.m4a"
         self.audio.write_bytes(b"original audio")
         self.env = patch.dict(os.environ, {"PATH": str(REPO / "tests/fake_bin") + os.pathsep + os.environ["PATH"]})
@@ -458,7 +467,7 @@ class DesktopTests(unittest.TestCase):
         self.edit(folder, "corrected", "第二次訂正 API")
         state = read_json(folder / "desktop_state.json")
         self.assertEqual(len(state["edit_history"]), 2)
-        self.assertEqual(Path(first["path"]).read_text(), "第一次訂正 API")
+        self.assertEqual(Path(first["path"]).read_text(encoding="utf-8"), "第一次訂正 API")
         self.assertEqual(self.service.preview(str(folder), "corrected")["text"], "第二次訂正 API")
 
     def test_stale_editor_cannot_overwrite_newer_correction(self):
@@ -519,7 +528,7 @@ class DesktopTests(unittest.TestCase):
         folder = self.prepared()
         self.service.handoff(str(folder), "test")
         output = self.home / "clean.txt"
-        output.write_text(self.service.preview(str(folder), "prepared")["text"])
+        output.write_text(self.service.preview(str(folder), "prepared")["text"], encoding="utf-8")
         self.service.import_cleaned(str(folder), str(output))
         self.service.review(str(folder))
         self.edit(folder, "prepared", "訂正後內容，有新專有名詞 ProjectX。")
@@ -532,12 +541,12 @@ class DesktopTests(unittest.TestCase):
         folder = self.prepared()
         self.service.handoff(str(folder), "test")
         output = self.home / "clean.txt"
-        output.write_text(self.service.preview(str(folder), "prepared")["text"])
+        output.write_text(self.service.preview(str(folder), "prepared")["text"], encoding="utf-8")
         self.service.import_cleaned(str(folder), str(output))
         self.service.review(str(folder))
         original_path = self.service.paths(folder)["cleaned"]
         before = original_path.read_bytes()
-        edited = output.read_text() + " 加入人工訂正專有名詞 ProjectX。"
+        edited = output.read_text(encoding="utf-8") + " 加入人工訂正專有名詞 ProjectX。"
         self.edit(folder, "cleaned", edited)
         self.assertFalse(self.service.row(folder)["reviewed"])
         self.assertEqual(original_path.read_bytes(), before)
@@ -550,22 +559,22 @@ class DesktopTests(unittest.TestCase):
     def test_new_llm_result_after_input_edit_is_versioned(self):
         folder = self.prepared()
         first = self.home / "clean.txt"
-        first.write_text(self.service.preview(str(folder), "prepared")["text"])
+        first.write_text(self.service.preview(str(folder), "prepared")["text"], encoding="utf-8")
         self.service.handoff(str(folder), "test")
         self.service.import_cleaned(str(folder), str(first))
         original = self.service.paths(folder)["cleaned"].read_bytes()
         self.edit(folder, "prepared", "新的來源內容，新模型名稱與 API。")
         self.service.handoff(str(folder), "test")
-        first.write_text("新的來源內容，新模型名稱與 API，修正後。")
+        first.write_text("新的來源內容，新模型名稱與 API，修正後。", encoding="utf-8")
         self.service.import_cleaned(str(folder), str(first))
         self.assertEqual(self.service.paths(folder)["cleaned"].read_bytes(), original)
-        self.assertEqual(self.service.preview(str(folder), "cleaned")["text"], first.read_text())
+        self.assertEqual(self.service.preview(str(folder), "cleaned")["text"], first.read_text(encoding="utf-8"))
         self.service.review(str(folder))
 
     def test_short_manual_cleaned_is_saved_but_cannot_be_approved(self):
         folder = self.prepared()
         cleaned = self.service.paths(folder)["cleaned"]
-        cleaned.write_text(self.service.preview(str(folder), "prepared")["text"])
+        cleaned.write_text(self.service.preview(str(folder), "prepared")["text"], encoding="utf-8")
         result = self.edit(folder, "cleaned", "短")
         self.assertTrue(result["warning"])
         self.assertEqual(self.service.preview(str(folder), "cleaned")["text"], "短")
@@ -579,7 +588,7 @@ class DesktopTests(unittest.TestCase):
         edits = [{"id": c["id"], "text": "訂正 " + c["text"]} for c in opened["cues"]]
         self.service.save_edit(str(folder), "srt", opened["token"], cues=edits)
         cleaned = self.home / "clean.txt"
-        cleaned.write_text(self.service.preview(str(folder), "prepared")["text"])
+        cleaned.write_text(self.service.preview(str(folder), "prepared")["text"], encoding="utf-8")
         with self.assertRaises(ValueError): self.service.import_cleaned(str(folder), str(cleaned))
 
     def test_noop_edit_does_not_invalidate_handoff(self):
@@ -594,7 +603,7 @@ class DesktopTests(unittest.TestCase):
         folder = self.prepared()
         self.edit(folder, "prepared", "人工訂正內容")
         path = Path(self.service.preview(str(folder), "corrected")["path"])
-        path.write_text("外部變更")
+        path.write_text("外部變更", encoding="utf-8")
         with self.assertRaisesRegex(ValueError, "外部變更"):
             self.service.handoff(str(folder), "test")
 
