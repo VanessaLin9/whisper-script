@@ -426,6 +426,18 @@ class PromptTransferTests(unittest.TestCase):
         self.assertEqual(Path(first['path']).read_bytes(), original)
         self.assertEqual(list(self.target.glob('.prompt-*')), [self.target / '.prompt-transfer.lock'])
 
+    def test_template_content_loads_and_exports_without_warnings(self):
+        created = transfer.create_prompt_template(self.target)
+        content = Path(created['path']).read_text(encoding='utf-8')
+        self.assertIn('my-prompt', load_prompt_profiles(self.target))
+        for rule in ('[待確認：疑似 XXX]', '[內容不清，需回聽]', '20%', '不要猜測講者姓名'):
+            self.assertIn(rule, content)
+        for path_prefix in ('/Users/', '/home/', '~/', 'C:\\Users\\'):
+            self.assertNotIn(path_prefix, content)
+        preview = transfer.export_prompts(self.target, self.base / 'template.zip')
+        self.assertEqual(preview['count'], 1)
+        self.assertEqual(preview['warnings'], [])
+
     def test_prompt_directory_errors_are_friendly(self):
         blocked = self.base / 'blocked'
         blocked.write_text('範例', encoding='utf-8')
