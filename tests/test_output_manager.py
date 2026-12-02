@@ -27,6 +27,7 @@ from src.output_manager import (
     resolve_outputs,
 )
 from src.output_manager.paths import sanitize_stem
+from src.output_manager import workspace as workspace_module
 from src.transcription.types import ArtifactKind
 
 
@@ -52,6 +53,35 @@ class PathTests(unittest.TestCase):
         self.assertEqual(sanitize_stem("市民大道八段544–590號.m4a"), "市民大道八段544–590號")
         self.assertEqual(sanitize_stem("Voice Memo.m4a"), "Voice_Memo")
         self.assertEqual(sanitize_stem("a/b:c*.wav"), "b-c")
+
+
+class BinaryOpenTests(unittest.TestCase):
+    def test_workspace_creates_files_with_binary_flag(self) -> None:
+        fake_binary = 1 << 28
+        real_binary = getattr(os, "O_BINARY", 0)
+        real_open = os.open
+        opened = []
+
+        def tracked_open(path, flags, *args):
+            opened.append((Path(path), flags))
+            return real_open(path, (flags & ~fake_binary) | real_binary, *args)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "source"
+            source.write_bytes(b"audio")
+            lock = workspace_module._WorkspaceCreateLock(root)
+            with patch.object(os, "O_BINARY", fake_binary, create=True), \
+                 patch("src.output_manager.workspace.os.open", side_effect=tracked_open):
+                lock.acquire()
+                lock.release()
+                workspace_module.exclusive_write_text(root / "text", "第一行\n第二行\n")
+                with patch("src.output_manager.workspace.os.link", side_effect=OSError):
+                    workspace_module.exclusive_copy_file(source, root / "copy")
+
+            self.assertEqual([path.name for path, _ in opened], [".create.lock", "text", "copy"])
+            self.assertTrue(all(flags & fake_binary for _, flags in opened))
+            self.assertEqual((root / "text").read_bytes(), "第一行\n第二行\n".encode("utf-8"))
 
 
 class LocalReferenceTests(unittest.TestCase):

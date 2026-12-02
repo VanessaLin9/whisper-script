@@ -259,7 +259,7 @@ def _next_key(key: str, occupied: set[str]) -> str:
 def _replace_new(temporary: str, path: Path) -> None:
     """以獨佔建立保留新檔名，再原子替換；不依賴檔案系統的硬連結。"""
     try:
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600)
     except FileExistsError as exc:
         raise ValueError("目標檔案已存在，不會覆蓋。") from exc
     os.close(fd)

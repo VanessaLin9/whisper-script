@@ -23,6 +23,27 @@ class PromptTransferTests(unittest.TestCase):
         self.source.mkdir()
         self.target = self.base / 'target'
 
+    def test_replace_new_opens_reserved_file_in_binary_mode(self):
+        fake_binary = 1 << 28
+        real_binary = getattr(os, 'O_BINARY', 0)
+        real_open = os.open
+        opened = []
+
+        def tracked_open(path, flags, *args):
+            opened.append(flags)
+            return real_open(path, (flags & ~fake_binary) | real_binary, *args)
+
+        temporary = self.base / 'temporary'
+        destination = self.base / 'destination'
+        temporary.write_bytes(b'content')
+        with patch.object(os, 'O_BINARY', fake_binary, create=True), \
+             patch('src.prompt_transfer.os.open', side_effect=tracked_open):
+            transfer._replace_new(str(temporary), destination)
+
+        self.assertEqual(len(opened), 1)
+        self.assertTrue(opened[0] & fake_binary)
+        self.assertEqual(destination.read_bytes(), b'content')
+
     def note(self, key='example', title='範例', extra='', body='保留原意。\n'):
         return f'---\nkey: {key}\ntitle: {title}\n{extra}---\n\n{body}'.encode('utf-8')
 

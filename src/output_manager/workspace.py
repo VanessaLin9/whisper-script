@@ -185,7 +185,7 @@ class _WorkspaceCreateLock:
         try:
             self._fd = os.open(
                 self.path,
-                os.O_CREAT | os.O_EXCL | os.O_WRONLY,
+                os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_BINARY", 0),
             )
         except FileExistsError as exc:
             raise WorkspaceError(
@@ -224,7 +224,7 @@ def exclusive_write_text(path: Path, text: str) -> None:
     """Create ``path`` only if missing; never overwrite an existing file."""
     data = text.encode("utf-8")
     try:
-        fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_BINARY", 0))
     except FileExistsError as exc:
         raise WorkspaceError(
             WorkspaceStage.CHECK_CONFLICTS,
@@ -260,7 +260,7 @@ def exclusive_copy_file(source: Path, destination: Path) -> None:
             ) from exc
         except OSError:
             try:
-                fd = os.open(destination, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+                fd = os.open(destination, os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_BINARY", 0))
             except FileExistsError as exc:
                 raise WorkspaceError(
                     WorkspaceStage.CHECK_CONFLICTS,
