@@ -55,7 +55,46 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual(listed, [item["name"] for item in ACTION_REGISTRY])
         self.assertEqual(set(listed), {"help", "environment", "settings", "list", "list_jobs", "inspect",
                                        "import", "process", "handoff", "import_cleaned", "import_job",
-                                       "import_notes", "review", "preview", "rename", "save_edit"})
+                                       "import_notes", "review", "preview", "rename", "save_edit", "prompts_info",
+                                       "export_prompts", "import_prompts", "create_prompt_template", "open_prompts_dir"})
+
+    def test_prompt_actions_and_immediate_profile_reload(self):
+        info = dispatch(self.service, {"action": "prompts_info"})
+        self.assertEqual(info, {"path": str(self.notes.resolve()), "count": 2})
+        created = dispatch(self.service, {"action": "create_prompt_template"})
+        profiles = dispatch(self.service, {"action": "environment"})["profiles"]
+        self.assertIn(created["key"], [p["key"] for p in profiles])
+        with patch("src.desktop.service.open_directory") as opener:
+            dispatch(self.service, {"action": "open_prompts_dir"})
+        opener.assert_called_once_with(self.notes.resolve())
+        destination = self.home / "prompts.zip"
+        export_preview = dispatch(self.service, {"action": "export_prompts", "destination": str(destination)})
+        self.assertFalse(destination.exists())
+        exported = dispatch(self.service, {"action": "export_prompts", "destination": str(destination),
+                                           "dry_run": False, "preview_token": export_preview["preview_token"]})
+        self.assertEqual(exported["count"], 3)
+        preview = dispatch(self.service, {"action": "import_prompts", "source": str(destination), "on_conflict": "rename"})
+        result = dispatch(self.service, {"action": "import_prompts", "source": str(destination), "on_conflict": "rename",
+                                         "dry_run": False, "preview_token": preview["preview_token"]})
+        self.assertEqual(len(result["imported"]), 3)
+        self.assertEqual(len(self.service.environment()["profiles"]), 6)
+        for action, field in (("export_prompts", "destination"), ("import_prompts", "source")):
+            with self.assertRaisesRegex(ValueError, "絕對路徑"):
+                dispatch(self.service, {"action": action, field: "relative"})
+
+    def test_open_prompts_dir_reports_friendly_errors(self):
+        blocked = self.home / 'prompt-path-file'
+        blocked.write_text('範例', encoding='utf-8')
+        with patch('src.desktop.service.default_prompt_notes_dir', return_value=blocked):
+            for action in ('prompts_info', 'create_prompt_template', 'open_prompts_dir'):
+                with self.subTest(action=action):
+                    with self.assertRaisesRegex(ValueError, '提示詞目錄不是資料夾') as error:
+                        dispatch(self.service, {'action': action})
+                    self.assertNotIn(str(blocked), str(error.exception))
+        with patch('src.desktop.service.open_directory', side_effect=OSError('PRIVATE_PATH')):
+            with self.assertRaisesRegex(ValueError, '無法讀寫提示詞檔案') as error:
+                dispatch(self.service, {'action': 'open_prompts_dir'})
+            self.assertNotIn('PRIVATE_PATH', str(error.exception))
 
     def test_help_can_return_one_action(self):
         result = dispatch(self.service, {"action": "help", "name": "list_jobs"})
@@ -1004,12 +1043,13 @@ class DesktopTests(unittest.TestCase):
         packet = self.service.handoff(str(folder), "test")
         before_files = {path: digest(path) for path in self.root.rglob("*") if path.is_file()}
         before_tree = sorted(str(path.relative_to(self.root)) for path in self.root.rglob("*"))
-        env_path = REPO / ".env"
-        had_env = env_path.exists()
-        env_before = (env_path.stat().st_mtime_ns, env_path.read_bytes()) if had_env else None
         tmp_repo = self.home / "cli-repo"
         shutil.copytree(REPO / "src", tmp_repo / "src")
         shutil.copy2(REPO / "env_loader.py", tmp_repo / "env_loader.py")
+        # CLI 的環境設定檢查也只使用暫存 fixture，不讀 repo 的私人設定。
+        env_path = tmp_repo / ".env"
+        env_path.write_text("THREADS=2\n", encoding="utf-8")
+        env_before = env_path.read_bytes()
         (tmp_repo / ".local").mkdir()
         (tmp_repo / ".local" / "desktop_settings.json").write_text(
             json.dumps({"output_root": str(self.root)}), encoding="utf-8"
@@ -1027,8 +1067,7 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual(result["root"], str(self.root.resolve()))
         self.assertEqual(before_files, {path: digest(path) for path in self.root.rglob("*") if path.is_file()})
         self.assertEqual(before_tree, sorted(str(path.relative_to(self.root)) for path in self.root.rglob("*")))
-        env_after = (env_path.stat().st_mtime_ns, env_path.read_bytes()) if had_env else None
-        self.assertEqual(env_after, env_before)
+        self.assertEqual(env_path.read_bytes(), env_before)
 
     def test_list_jobs_recomputes_clean_and_notes_stale_and_keeps_bad_files(self):
         folder = self.prepared()

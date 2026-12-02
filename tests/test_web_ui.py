@@ -232,6 +232,51 @@ class WebUITests(unittest.TestCase):
         self.assertEqual(status,400)
         self.assertIn('目前會議資料夾',json.loads(raw)['error'])
 
+    def test_prompt_transfer_http_preview_apply_and_reload(self):
+        def call(action, **fields):
+            status, raw = self.request('POST', '/api/action', {'action':action, **fields}, self.server.token)
+            self.assertEqual(status, 200, raw)
+            return json.loads(raw)
+        info = call('prompts_info')
+        self.assertEqual(info['count'], 0)
+        self.assertFalse(Path(info['path']).exists())
+        call('create_prompt_template')
+        self.assertEqual(call('environment')['profiles'][0]['key'], 'my-prompt')
+        destination = Path(self.temp.name) / 'prompts.zip'
+        export_preview = call('export_prompts', destination=str(destination))
+        self.assertFalse(destination.exists())
+        call('export_prompts', destination=str(destination), dry_run=False,
+             preview_token=export_preview['preview_token'])
+        preview = call('import_prompts', source=str(destination), on_conflict='rename')
+        self.assertEqual(preview['counts']['conflict'], 1)
+        self.assertEqual(call('prompts_info')['count'], 1)
+        call('import_prompts', source=str(destination), on_conflict='rename', dry_run=False,
+             preview_token=preview['preview_token'])
+        self.assertEqual(len(call('environment')['profiles']), 2)
+        with patch('src.desktop.service.open_directory') as opener:
+            call('open_prompts_dir')
+        opener.assert_called_once_with(Path(info['path']))
+        for fields in ({'action':'export_prompts', 'destination':'relative'},
+                       {'action':'import_prompts', 'source':str(destination), 'dry_run':False}):
+            status, raw = self.request('POST', '/api/action', fields, self.server.token)
+            self.assertEqual(status, 400, raw)
+        status, _ = self.request('POST', '/api/action', {'action':'create_prompt_template'})
+        self.assertEqual(status, 401)
+
+    def test_prompt_management_guidance_and_preview_controls(self):
+        static = Path(__file__).resolve().parents[1] / 'src/web_ui/static'
+        html = (static / 'index.html').read_text(encoding='utf-8')
+        js = (static / 'app.js').read_text(encoding='utf-8')
+        for label in ('用範例開始', '從舊電腦匯入', '自己在資料夾新增', '衝突時另存新名稱'):
+            self.assertIn(label, html)
+        self.assertIn('檔案只會存在你的電腦；分享前請自行檢查內容', js)
+        self.assertIn('preview_token:pending.preview_token', js)
+        self.assertIn('仍要匯出全部', html)
+        self.assertIn('排除這些提示詞後匯出', html)
+        self.assertIn('on_warning,dry_run:false', js)
+        self.assertIn("$('promptsSource').addEventListener('input',clearPromptPreview)", js)
+        self.assertIn("$('renamePromptConflicts').addEventListener('change',clearPromptPreview)", js)
+
     def test_static_homepage_loads(self):
         status, raw = self.request('GET','/')
         self.assertEqual(status,200)

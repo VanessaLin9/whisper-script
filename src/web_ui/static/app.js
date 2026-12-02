@@ -4,11 +4,12 @@ const params = new URLSearchParams(location.search);
 const token = params.get('token') || sessionStorage.getItem('meetingDeskToken') || '';
 if (params.has('token')) { sessionStorage.setItem('meetingDeskToken', token); history.replaceState(null, '', '/'); }
 let meetings = [], selected = null, draft = null, preview = null, previewKind = null;
+let promptPreview = null, exportPreview = null;
 let processId = null, busy = false, environment = null, editDirty = false;
 let setup = null, wizardPage = 0, wizardMode = 'first', wizardModel = 'medium', downloadTimer = null, wizardVerifyFailed = false;
 const progressLabels = {validate_input:'檢查音訊',check_outputs:'檢查輸出',normalize:'準備音訊',transcribe:'Whisper 正在轉錄',validate_artifacts:'檢查逐字稿',cleanup:'整理產物',preclean:'整理逐字稿段落'};
 const kindLabels = {raw:'原始稿',prepared:'預清洗稿',corrected:'人工訂正',cleaned:'清洗稿',srt:'時間軸'};
-const actionButtons = ['refresh','openImport','welcomeImport','rename','showFolder','process','handoffClean','importJob','importCleaned','review','handoffNotes','importNotes','edit','jobsToggle','refreshJobs','settingsButton','inspect','importAudio','saveRename','saveSettings','saveEdit','submitCleaned','copyFolder'];
+const actionButtons = ['promptsButton','guideTemplate','guideImport','guideFolder','openPromptsDir','createTemplate','refreshPrompts','exportPrompts','applyExportPrompts','previewPrompts','applyPrompts','refresh','openImport','welcomeImport','rename','showFolder','process','handoffClean','importJob','importCleaned','review','handoffNotes','importNotes','edit','jobsToggle','refreshJobs','settingsButton','inspect','importAudio','saveRename','saveSettings','saveEdit','submitCleaned','copyFolder'];
 window.meetingDeskConfirmClose = async () => {
   try {
     if(processId && !await ask('關閉 Meeting Desk','轉錄仍在進行。要取消轉錄並關閉視窗嗎？',{danger:true,yes:'取消並關閉'})) {
@@ -28,7 +29,7 @@ window.meetingDeskConfirmClose = async () => {
   }
 };
 function el(tag, value, className) { const node=document.createElement(tag); node.textContent=value == null ? '' : String(value); if(className) node.className=className; return node; }
-function notify(message, type='info') { $('noticeText').textContent=message; $('notice').dataset.type=type; $('notice').hidden=!message; }
+function notify(message, type='info') { $('noticeText').textContent=message; $('notice').dataset.type=type; $('notice').hidden=!message; if($('promptsDialog').open) { $('promptsMessage').textContent=message; $('promptsMessage').hidden=!message; } }
 async function api(path, body) {
   const response=await fetch(path,{method:body===undefined?'GET':'POST',headers:{'X-Meeting-Desk-Token':token,...(body===undefined?{}:{'Content-Type':'application/json'})},body:body===undefined?undefined:JSON.stringify(body),cache:'no-store'});
   const data=await response.json();
@@ -42,7 +43,7 @@ function syncBusy() {
   for(const button of document.querySelectorAll('#meetings button,#kinds button')) button.disabled=busy||!!processId;
   for(const input of document.querySelectorAll('input,select,textarea')) input.disabled=busy||!!processId;
   $('cancelProcess').disabled=busy||!processId;
-  if(!busy&&!processId) updateActions();
+  if(!busy&&!processId) { updateActions(); $('applyPrompts').disabled=!promptPreview||!promptPreview.planned_count; }
 }
 async function run(fn) { if(busy||processId) return; busy=true; syncBusy(); try { await fn(); } catch(e) { notify(e.message,'error'); } finally { busy=false; syncBusy(); } }
 function openDialog(id) { $(id).showModal(); const first=$(id).querySelector('input:not([disabled]),button:not(.dialog-close)'); first?.focus(); }
@@ -86,7 +87,7 @@ function updateActions() {
   $('handoffNotes').hidden=!m.reviewed;
   $('handoffNotes').disabled=!ready;
   $('importNotes').hidden=!m.reviewed;
-  $('actionHint').textContent=!m.prepared?'先完成轉錄與預清洗，再進行清洗交接。':!ready?(hasProfiles?'請先選擇可用的提示詞，才能建立 LLM 工作。':'尚未設定提示詞；請在本機提示詞目錄新增筆記，才能建立清洗工作。'):m.cleaned&&!m.reviewed?'請對照原始稿與清洗稿，再確認內容。':m.reviewed?'清洗稿已確認，可以準備或匯入會議記錄工作。':'清洗工作完成後，從 outbox 匯入結果。';
+  $('actionHint').textContent=!m.prepared?'先完成轉錄與預清洗，再進行清洗交接。':!ready?(hasProfiles?'請先選擇可用的提示詞，才能建立 LLM 工作。':'尚未設定提示詞；請用上方範例開始、從舊電腦匯入，或自己在資料夾新增清洗指示。'):m.cleaned&&!m.reviewed?'請對照原始稿與清洗稿，再確認內容。':m.reviewed?'清洗稿已確認，可以準備或匯入會議記錄工作。':'清洗工作完成後，從 outbox 匯入結果。';
   if(m.prepared&&!m.cleaned) $('actionHint').textContent+=' 清洗和筆記需要你自己的 AI 助理接手；本程式沒有金鑰，也不會自行呼叫 AI。請依「接上 AI 助理」的說明連接 Cursor 或 Codex，或讓助理直接處理工作檔。';
   for(const [id,done] of [['step1',true],['step2',m.prepared],['step3',m.cleaned],['step4',m.reviewed]]) $(id).classList.toggle('done',!!done);
   for(const button of $('kinds').querySelectorAll('button')) {
@@ -140,7 +141,75 @@ async function loadEnvironment() {
   const previous=$('profile').value; $('profile').replaceChildren(); const empty=el('option',(environment.profiles||[]).some(profile=>profile.available)?'選擇提示詞':'尚未設定提示詞'); empty.value=''; $('profile').append(empty);
   for(const profile of environment.profiles||[]) { const option=el('option',profile.label); option.value=profile.key; option.disabled=!profile.available; $('profile').append(option); }
   $('profile').value=[...$('profile').options].some(o=>o.value===previous&&!o.disabled)?previous:'';
+  $('promptGuide').hidden=(environment.profiles||[]).some(profile=>profile.available);
   updateActions();
+}
+async function refreshPrompts() {
+  const info=await action('prompts_info');
+  $('promptsCount').textContent='目前有 '+info.count+' 份提示詞';
+  $('promptsPath').textContent=info.path;
+  await loadEnvironment();
+}
+async function managePrompts({focusImport=false}={}) {
+  await refreshPrompts(); openDialog('promptsDialog');
+  if(focusImport) $('promptsSource').focus();
+}
+function clearPromptPreview() {
+  promptPreview=null; $('promptsPreview').hidden=true; $('applyPrompts').disabled=true;
+}
+async function createTemplate() {
+  const data=await action('create_prompt_template');
+  clearPromptPreview(); await refreshPrompts();
+  if(!$('promptsDialog').open) openDialog('promptsDialog');
+  notify('已建立「'+data.title+'」：'+data.path+'。請開啟提示詞資料夾，編輯內容後重新整理提示詞。','success');
+}
+async function previewPrompts() {
+  const fields={source:$('promptsSource').value.trim(),on_conflict:$('renamePromptConflicts').checked?'rename':'skip'};
+  clearPromptPreview();
+  const data=await action('import_prompts',{...fields,dry_run:true});
+  promptPreview={...data,fields};
+  const wrap=$('promptsPreview'); wrap.replaceChildren(); wrap.hidden=false;
+  wrap.append(el('p','新增 '+data.counts.new+' 份、衝突 '+data.counts.conflict+' 份、無效 '+data.counts.invalid+' 份；將匯入 '+data.planned_count+' 份。'));
+  const labels={new:'新增',conflict:'衝突',invalid:'無效'};
+  for(const item of data.items) wrap.append(el('p',item.file+' · '+(item.title||item.key||'無法讀取提示詞')+' · '+labels[item.status]+(item.target_key&&item.target_key!==item.key?' → '+item.target_key:'')+(item.reason?'：'+item.reason:'')));
+  if(!data.items.length) wrap.append(el('p','來源沒有提示詞 Markdown 檔。'));
+}
+async function applyPrompts() {
+  if(!promptPreview) throw new Error('請先預覽匯入。');
+  const pending=promptPreview;
+  if(!await ask('匯入提示詞','確認匯入 '+pending.planned_count+' 份提示詞？既有檔案不會被覆蓋。')) return;
+  const data=await action('import_prompts',{...pending.fields,dry_run:false,preview_token:pending.preview_token});
+  clearPromptPreview(); await refreshPrompts();
+  notify('已匯入 '+data.imported.length+' 份提示詞。接著可選擇提示詞建立清洗工作。','success');
+}
+async function exportPrompts() {
+  const destination=$('promptsDestination').value.trim();
+  clearExportPreview();
+  const data=await action('export_prompts',{destination,dry_run:true});
+  exportPreview={destination,preview_token:data.preview_token};
+  const wrap=$('exportPreview'); wrap.replaceChildren(); wrap.hidden=false;
+  wrap.append(el('p','可匯出 '+data.count+' 份，略過 '+data.skipped.length+' 份。檔案只會存在你的電腦；分享前請自行檢查內容。'));
+  for(const item of data.skipped) wrap.append(el('p',item.file+'：'+item.reason));
+  for(const item of data.warnings) for(const finding of item.categories)
+    wrap.append(el('p',item.key+' · '+item.title+'：'+finding.category+'，'+finding.count+' 次。'));
+  if(data.warnings.length) wrap.prepend(el('p','以下提示詞含可能敏感的內容，請選擇匯出方式。'));
+  $('exportWarningChoice').hidden=!data.warnings.length;
+  $('applyExportPrompts').hidden=false; $('applyExportPrompts').disabled=false;
+}
+function clearExportPreview() {
+  exportPreview=null; $('exportPreview').hidden=true; $('exportWarningChoice').hidden=true;
+  $('applyExportPrompts').hidden=true; $('applyExportPrompts').disabled=true;
+}
+async function applyExportPrompts() {
+  if(!exportPreview) throw new Error('請先預覽匯出。');
+  const pending=exportPreview;
+  const on_warning=$('exportWarningChoice').hidden?'all':document.querySelector('input[name="exportWarning"]:checked').value;
+  const preview=on_warning==='all'?pending:await action('export_prompts',{destination:pending.destination,on_warning,dry_run:true});
+  if(!await ask('匯出提示詞','確認匯出 '+preview.count+' 份提示詞至：'+pending.destination+'？')) return;
+  const data=await action('export_prompts',{destination:pending.destination,on_warning,dry_run:false,preview_token:preview.preview_token});
+  clearExportPreview();
+  await refreshPrompts();
+  notify('已匯出 '+data.count+' 份提示詞至 '+data.destination+(data.skipped.length?'；略過 '+data.skipped.length+' 份無法安全處理的提示詞。':'。'),'success');
 }
 const jobStage={clean:'清洗',notes:'會議記錄'};
 const jobStatus={queued:'等待處理',running:'處理中',done:'已完成',imported:'已匯入',stale:'內容已變更',failed:'失敗'};
@@ -198,7 +267,9 @@ async function pollProcess() {
     if(!data.result.ok) throw new Error(data.result.error||'轉錄失敗。');
     await loadMeetings(); if(selected?.prepared) await loadPreview('prepared');
     notify('轉錄與預清洗完成。選擇提示詞，即可準備 LLM 交接。','success');
-    if(selected?.prepared&&await ask('轉錄完成','要接著清洗嗎？請先選一個提示詞，再按「清洗」把工作交給你的 AI 助理。',{yes:'選擇提示詞'})) $('profile').focus();
+    if(selected?.prepared&&!(environment?.profiles||[]).some(profile=>profile.available)) {
+      if(await ask('轉錄完成','要接著清洗嗎？目前沒有提示詞，可以先用範例開始、從舊電腦匯入，或自己新增。',{yes:'建立提示詞'})) await managePrompts();
+    } else if(selected?.prepared&&await ask('轉錄完成','要接著清洗嗎？請先選一個提示詞，再按「清洗」把工作交給你的 AI 助理。',{yes:'選擇提示詞'})) $('profile').focus();
   } catch(e) { processId=null; $('progressBar').hidden=true; syncBusy(); notify(e.message,'error'); await loadMeetings().catch(()=>{}); }
 }
 function bind(id,fn) { $(id).addEventListener('click',()=>run(fn)); }
@@ -214,6 +285,18 @@ for(const id of ['openImport','welcomeImport']) bind(id,()=>{openDialog('importD
 bind('refresh',async()=>{await loadMeetings();await loadJobs().catch(()=>{});});
 bind('jobsToggle',async()=>{const open=$('jobsPanel').hidden; $('jobsPanel').hidden=!open; $('jobsToggle').setAttribute('aria-expanded',String(open)); if(open) await loadJobs();});
 bind('refreshJobs',loadJobs);
+bind('promptsButton',()=>managePrompts());
+bind('guideImport',()=>managePrompts({focusImport:true}));
+for(const id of ['guideTemplate','createTemplate']) bind(id,createTemplate);
+for(const id of ['guideFolder','openPromptsDir']) bind(id,async()=>{await action('open_prompts_dir');await managePrompts();notify('提示詞資料夾已開啟。請新增含 key、title 的 Markdown 檔，再重新整理提示詞。');});
+bind('refreshPrompts',async()=>{clearPromptPreview();await refreshPrompts();});
+bind('previewPrompts',previewPrompts);
+bind('applyPrompts',applyPrompts);
+bind('exportPrompts',exportPrompts);
+bind('applyExportPrompts',applyExportPrompts);
+$('promptsDestination').addEventListener('input',clearExportPreview);
+$('promptsSource').addEventListener('input',clearPromptPreview);
+$('renamePromptConflicts').addEventListener('change',clearPromptPreview);
 bind('settingsButton',async()=>{await refreshSetup();await loadEnvironment();openDialog('settingsDialog');});
 bind('rename',()=>{if(!selected)return;$('renameTitle').value=selected.title;openDialog('renameDialog');});
 bind('saveRename',async()=>{if(!selected)return; const title=$('renameTitle').value.trim(); if(title===selected.title){closeDialog('renameDialog');return;} const data=await mutate('rename',{folder:selected.id,title,expected_title:selected.title},'會議名稱已更新。',{title:'修改會議名稱',message:'確認儲存新的會議名稱？'});if(data)closeDialog('renameDialog');});

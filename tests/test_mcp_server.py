@@ -35,7 +35,8 @@ class MCPRegistryTests(unittest.TestCase):
             self.assertEqual(spec["name"], action["name"])
             self.assertTrue(spec["description"].startswith(action["summary"]))
             self.assertEqual(spec["inputSchema"], schema_for_action(action))
-        for name in {"review", "settings", "rename", "save_edit", "import", "process", "inspect"}:
+        for name in {"review", "settings", "rename", "save_edit", "import", "process", "inspect",
+                     "prompts_info", "export_prompts", "import_prompts", "create_prompt_template", "open_prompts_dir"}:
             self.assertNotIn(name, [spec["name"] for spec in specs])
 
     def test_schema_types_defaults_and_annotations(self):
@@ -81,13 +82,14 @@ class MCPRegistryTests(unittest.TestCase):
 
     def test_cli_help_remains_complete(self):
         expected = [action["name"] for action in ACTION_REGISTRY]
-        self.assertEqual(len(expected), 16)
+        self.assertEqual(len(expected), 21)
         self.assertEqual([action["name"] for action in action_help()["actions"]], expected)
         self.assertEqual(
             [action["name"] for action in dispatch(object(), {"action": "help"})["actions"]],
             expected,
         )
-        for name in {"review", "settings", "rename", "save_edit", "import", "process", "inspect"}:
+        for name in {"review", "settings", "rename", "save_edit", "import", "process", "inspect",
+                     "prompts_info", "export_prompts", "import_prompts", "create_prompt_template", "open_prompts_dir"}:
             self.assertIn(name, expected)
 
 
@@ -149,7 +151,8 @@ class MCPSDKTests(unittest.IsolatedAsyncioTestCase):
                 [action["name"] for action in help_result.structured_content["actions"]],
                 [action["name"] for action in ACTION_REGISTRY if action["name"] in ALLOWED_ACTIONS],
             )
-            for name in {"review", "settings", "rename", "save_edit", "import", "process", "inspect"}:
+            for name in {"review", "settings", "rename", "save_edit", "import", "process", "inspect",
+                         "prompts_info", "export_prompts", "import_prompts", "create_prompt_template", "open_prompts_dir"}:
                 self.assertNotIn(name, [
                     action["name"] for action in help_result.structured_content["actions"]
                 ])
