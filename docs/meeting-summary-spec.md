@@ -280,5 +280,5 @@ Notion 寫入前必須全部通過：
 - [工作契約流程.md](工作契約流程.md)
 - [meeting-automation-spec.md](meeting-automation-spec.md)
 - [meeting-pipeline-maintenance.md](meeting-pipeline-maintenance.md)
-- `standup-worklog` skill：`/Users/user/.codex/skills/standup-worklog/SKILL.md`
-- `clean-meeting-transcripts` skill：`/Users/user/.codex/skills/clean-meeting-transcripts/SKILL.md`
+- `standup-worklog` skill
+- `clean-meeting-transcripts` skill
