@@ -379,7 +379,10 @@ class UrllibClientTests(unittest.TestCase):
                 self.end_headers()
                 self.wfile.write(b"FINAL")
 
-        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        try:
+            server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        except PermissionError:
+            self.skipTest("sandbox 不允許本機 loopback socket")
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
@@ -1026,7 +1029,10 @@ class UrllibCancellationTests(unittest.TestCase):
             def log_message(self, format: str, *args: object) -> None:  # noqa: A003
                 del format, args
 
-        server = ThreadingHTTPServer(("127.0.0.1", 0), StallHandler)
+        try:
+            server = ThreadingHTTPServer(("127.0.0.1", 0), StallHandler)
+        except PermissionError:
+            self.skipTest("sandbox 不允許本機 loopback socket")
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         controller = CancellationController()
@@ -1079,7 +1085,10 @@ class UrllibCancellationTests(unittest.TestCase):
             def log_message(self, format: str, *args: object) -> None:  # noqa: A003
                 del format, args
 
-        server = ThreadingHTTPServer(("127.0.0.1", 0), SlowBodyHandler)
+        try:
+            server = ThreadingHTTPServer(("127.0.0.1", 0), SlowBodyHandler)
+        except PermissionError:
+            self.skipTest("sandbox 不允許本機 loopback socket")
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         controller = CancellationController()

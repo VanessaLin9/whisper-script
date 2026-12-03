@@ -1,6 +1,8 @@
 """打包路徑與內容的離線檢查。"""
 import os
+import shlex
 import importlib.util
+import json
 import subprocess
 import sys
 import tempfile
@@ -18,6 +20,7 @@ from src.prompt_profiles import default_prompt_notes_dir
 from src.web_ui import __main__ as entry
 from src.transcription.subprocess_runner import DefaultSubprocessRunner
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'packaging'))
 check_spec = importlib.util.spec_from_file_location('bundle_check', Path(__file__).resolve().parents[1] / 'packaging' / 'check_bundle.py')
 check_bundle = importlib.util.module_from_spec(check_spec)
 check_spec.loader.exec_module(check_bundle)
@@ -29,7 +32,7 @@ class PackagingTests(unittest.TestCase):
             base = Path(tmp)
             repo = base / 'repo'
             repo.mkdir()
-            (repo / '.env').write_text('MEETING_RECORDS_DIR=' + str(base / 'meetings') + '\n', encoding='utf-8')
+            (repo / '.env').write_text('MEETING_RECORDS_DIR=' + shlex.quote((base / 'meetings').as_posix()) + '\n', encoding='utf-8')
             with patch.object(platform, 'is_frozen', return_value=False), \
                  patch.object(prompt_profiles, 'is_frozen', return_value=False), \
                  patch.object(service_module, 'is_frozen', return_value=False), \
@@ -89,6 +92,82 @@ class PackagingTests(unittest.TestCase):
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text('private', encoding='utf-8')
             self.assertEqual(len(check_bundle.check_bundle(root)), 7)
+
+    def test_frozen_windows_bundle_candidates_and_explicit_override(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for relative in ('bin/ffmpeg.exe', 'bin/ffprobe.exe', 'whisper/build/bin/whisper-cli.exe'):
+                target = root / relative
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(b'fake')
+            with patch.object(platform, 'is_windows', return_value=True), patch.object(platform, 'is_frozen', return_value=True), patch.object(sys, 'executable', str(root / 'Meeting Desk Web.exe')), patch.object(platform.shutil, 'which', return_value=str(root / 'other.exe')):
+                self.assertEqual(platform.find_executable('ffmpeg'), (root / 'bin/ffmpeg.exe').resolve())
+                self.assertEqual(platform.find_executable('ffprobe'), (root / 'bin/ffprobe.exe').resolve())
+                self.assertEqual(platform.find_executable('whisper-cli'), (root / 'whisper/build/bin/whisper-cli.exe').resolve())
+                extra = root / 'extra.exe'
+                extra.write_bytes(b'x')
+                self.assertEqual(platform.find_executable('ffmpeg', explicit=extra), extra.resolve())
+
+    def test_development_self_test(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {'WHISPER_SCRIPT_CONFIG_DIR': str(Path(tmp) / 'config'), 'WHISPER_SCRIPT_DATA_DIR': str(Path(tmp) / 'data'), 'MEETING_RECORDS_DIR': str(Path(tmp) / 'meetings')}):
+            try:
+                self.assertEqual(entry.main(['--self-test']), 0)
+            except PermissionError:
+                self.skipTest('sandbox 不允許 loopback socket')
+
+    def test_frozen_windows_self_test_rejects_path_fallback(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with patch.object(entry, 'is_frozen', return_value=True), \
+                 patch.object(entry, 'is_windows', return_value=True), \
+                 patch.object(sys, 'executable', str(root / 'Meeting Desk Web.exe')), \
+                 patch.object(entry, 'find_executable', return_value=root / 'path/ffmpeg.exe'):
+                self.assertEqual(entry.main(['--self-test']), 1)
+
+    def test_frozen_self_test_checks_setup_and_first_run(self):
+        from src.web_ui import __main__ as entry
+        class Response:
+            status = 200
+            def __init__(self, payload):
+                self.payload = payload
+            def read(self):
+                return json.dumps(self.payload).encode()
+        class Connection:
+            def __init__(self, *args, **kwargs):
+                pass
+            def request(self, method, path, headers):
+                self.path, self.headers = path, headers
+            def getresponse(self):
+                if self.path == '/api/model/status':
+                    result = Response({})
+                    result.status = 401
+                    return result
+                if self.headers['Host'] == 'invalid.example':
+                    result = Response({})
+                    result.status = 403
+                    return result
+                if self.path == '/api/setup':
+                    self_test_headers.append(self.headers)
+                    return Response(setup)
+                return Response({})
+            def close(self):
+                pass
+        setup = {'frozen': True, 'wizard': True}
+        self_test_headers = []
+        server = types.SimpleNamespace(server_port=12345, token='fixture-token',
+                                       serve_forever=lambda: None, shutdown=lambda: None,
+                                       server_close=lambda: None)
+        with patch.object(entry, 'is_frozen', return_value=True), \
+             patch.object(entry, 'is_windows', return_value=False), \
+             patch.object(entry, 'WebServer', return_value=server), \
+             patch.object(entry.http.client, 'HTTPConnection', Connection):
+            self.assertEqual(entry.main(['--self-test', '--expect-first-run']), 0)
+            self.assertEqual(self_test_headers[-1]['X-Meeting-Desk-Token'], server.token)
+            setup['wizard'] = False
+            self.assertEqual(entry.main(['--self-test', '--expect-first-run']), 1)
+            self.assertEqual(entry.main(['--self-test']), 0)
+            setup['frozen'] = False
+            self.assertEqual(entry.main(['--self-test']), 1)
 
     def test_window_flags_are_windows_only(self):
         with patch.object(platform, 'is_windows', return_value=True):

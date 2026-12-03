@@ -12,6 +12,7 @@ from unittest.mock import patch
 from src.common.cancellation import CancellationController, OperationCancelled
 from src.desktop.service import ACTION_REGISTRY, HANDLERS, DesktopService, digest, dispatch, meeting_lock, read_json
 from src.output_manager import SourceKind
+from src.platform_support import find_executable as real_find_executable
 
 REPO = Path(__file__).resolve().parents[1]
 
@@ -28,8 +29,17 @@ class DesktopTests(unittest.TestCase):
         (self.whisper / "models").mkdir(parents=True)
         (self.whisper / "models/ggml-medium.bin").write_bytes(b"model")
         (self.whisper / "build/bin").mkdir(parents=True)
-        (self.whisper / "build/bin/whisper-cli").symlink_to(REPO / "tests/fake_bin/whisper-cli")
-        self.service = DesktopService(self.repo, {"output_root": str(self.root), "whisper_root": str(self.whisper)})
+        settings = {"output_root": str(self.root), "whisper_root": str(self.whisper)}
+        if os.name == "nt":
+            fake_dir = self.home / "fake_bin"
+            fake_dir.mkdir()
+            for name in ("ffmpeg", "ffprobe", "whisper-cli"):
+                wrapper = fake_dir / f"{name}.cmd"
+                wrapper.write_text(f'@"{sys.executable}" "{REPO / "tests/fake_bin/fake_tool.py"}" {name} %*\n', encoding="utf-8")
+                settings[name.replace("-", "_")] = str(wrapper)
+        else:
+            (self.whisper / "build/bin/whisper-cli").symlink_to(REPO / "tests/fake_bin/whisper-cli")
+        self.service = DesktopService(self.repo, settings)
         self.audio = self.home / "Voice Memo.m4a"
         self.audio.write_bytes(b"original audio")
         self.env = patch.dict(os.environ, {"PATH": str(REPO / "tests/fake_bin") + os.pathsep + os.environ["PATH"]})
@@ -60,7 +70,8 @@ class DesktopTests(unittest.TestCase):
 
     def test_prompt_actions_and_immediate_profile_reload(self):
         info = dispatch(self.service, {"action": "prompts_info"})
-        self.assertEqual(info, {"path": str(self.notes.resolve()), "count": 2})
+        self.assertEqual(info["count"], 2)
+        self.assertTrue(os.path.samefile(info["path"], self.notes))
         created = dispatch(self.service, {"action": "create_prompt_template"})
         profiles = dispatch(self.service, {"action": "environment"})["profiles"]
         self.assertIn(created["key"], [p["key"] for p in profiles])
@@ -190,6 +201,19 @@ class DesktopTests(unittest.TestCase):
         self.assertTrue(Path(read_json(folder / "source_meta.json")["audio_path_for_core"]).exists())
         self.assertTrue(self.service.process(str(folder))["meeting"]["prepared"])
 
+    def test_ffmpeg_request_uses_default_or_resolved_executable(self):
+        for resolved in (None, self.home / "ffmpeg.exe"):
+            with self.subTest(resolved=resolved):
+                folder = self.add()
+                with patch("src.desktop.service.find_executable",
+                           side_effect=lambda name, **kwargs: resolved if name == "ffmpeg" else real_find_executable(name, **kwargs)), \
+                     patch.object(self.service, "environment", return_value={"checks": []}), \
+                     patch("src.desktop.service.transcribe", side_effect=RuntimeError("擷取請求")) as transcribe:
+                    with self.assertRaisesRegex(RuntimeError, "擷取請求"):
+                        self.service.process(str(folder))
+                self.assertEqual(transcribe.call_args.args[0].ffmpeg, resolved or Path("ffmpeg"))
+                shutil.rmtree(folder)
+
     def test_cancellation_keeps_audio_and_can_resume(self):
         folder = self.add()
         controller = CancellationController()
@@ -210,7 +234,7 @@ class DesktopTests(unittest.TestCase):
         paths = self.service.paths(folder)
         packet = self.service.handoff(str(folder), "test")
         job = json.loads(Path(packet["path"]).read_text(encoding="utf-8"))
-        self.assertEqual(packet["text"], str(Path(packet["path"])))
+        self.assertTrue(os.path.samefile(packet["text"], packet["path"]))
         self.assertEqual(job["stage"], "clean")
         self.assertEqual([item["id"] for item in job["segments"]["items"]], ["seg-01"])
         self.assertNotIn("private vocabulary", Path(packet["path"]).read_text(encoding="utf-8"))
@@ -226,7 +250,7 @@ class DesktopTests(unittest.TestCase):
         self.assertTrue(result["meeting"]["reviewed"])
         summary = self.service.handoff(str(folder), "test", summary=True)
         notes = json.loads(Path(summary["path"]).read_text(encoding="utf-8"))
-        self.assertEqual(summary["text"], summary["path"])
+        self.assertTrue(os.path.samefile(summary["text"], summary["path"]))
         self.assertEqual(notes["stage"], "notes")
         self.assertIn("不要寫入 Notion", notes["instructions"])
         self.assertNotIn(paths["cleaned"].read_text(encoding="utf-8"), Path(summary["path"]).read_text(encoding="utf-8"))
@@ -249,7 +273,7 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual(len(notes_files), 1)
         job = json.loads(notes_files[0].read_text(encoding="utf-8"))
         self.assertEqual(job["stage"], "notes")
-        self.assertEqual(job["inputs"]["cleaned"]["path"], str(paths["cleaned"]))
+        self.assertTrue(os.path.samefile(job["inputs"]["cleaned"]["path"], paths["cleaned"]))
         self.assertEqual(result["notes_job"]["job_id"], job["job_id"])
 
     def test_review_reuses_notes_job_for_same_cleaned_hash(self):
@@ -385,7 +409,7 @@ class DesktopTests(unittest.TestCase):
         (bad / "source_meta.json").write_text("broken", encoding="utf-8")
         listing = self.service.meetings()
         self.assertEqual(len(listing["warnings"]), 1)
-        self.assertEqual(listing["meetings"][0]["id"], str(good))
+        self.assertTrue(os.path.samefile(listing["meetings"][0]["id"], good))
 
     def test_missing_model_preserves_import_for_later(self):
         folder = self.add()
@@ -444,7 +468,7 @@ class DesktopTests(unittest.TestCase):
         self.edit(folder, "corrected", "第二次訂正 API")
         state = read_json(folder / "desktop_state.json")
         self.assertEqual(len(state["edit_history"]), 2)
-        self.assertEqual(Path(first["path"]).read_text(), "第一次訂正 API")
+        self.assertEqual(Path(first["path"]).read_text(encoding="utf-8"), "第一次訂正 API")
         self.assertEqual(self.service.preview(str(folder), "corrected")["text"], "第二次訂正 API")
 
     def test_stale_editor_cannot_overwrite_newer_correction(self):
@@ -469,9 +493,9 @@ class DesktopTests(unittest.TestCase):
         packet = self.service.handoff(str(folder), "test")
         job = json.loads(Path(packet["path"]).read_text(encoding="utf-8"))
         self.assertEqual(job["inputs"]["srt"]["role"], "corrected")
-        self.assertEqual(job["inputs"]["srt"]["path"], saved["path"])
+        self.assertTrue(os.path.samefile(job["inputs"]["srt"]["path"], saved["path"]))
         self.assertIn("訂正 第一段 API 名稱", Path(saved["path"]).read_text(encoding="utf-8"))
-        self.assertIn(saved["path"], packet["files"])
+        self.assertTrue(any(os.path.samefile(saved["path"], path) for path in packet["files"]))
         self.assertNotIn("訂正 第一段 API 名稱", packet["text"])
 
     def test_srt_rejects_times_order_counts_and_timestamp_injection(self):
@@ -505,7 +529,7 @@ class DesktopTests(unittest.TestCase):
         folder = self.prepared()
         self.service.handoff(str(folder), "test")
         output = self.home / "clean.txt"
-        output.write_text(self.service.preview(str(folder), "prepared")["text"])
+        output.write_text(self.service.preview(str(folder), "prepared")["text"], encoding="utf-8")
         self.service.import_cleaned(str(folder), str(output))
         self.service.review(str(folder))
         self.edit(folder, "prepared", "訂正後內容，有新專有名詞 ProjectX。")
@@ -518,12 +542,12 @@ class DesktopTests(unittest.TestCase):
         folder = self.prepared()
         self.service.handoff(str(folder), "test")
         output = self.home / "clean.txt"
-        output.write_text(self.service.preview(str(folder), "prepared")["text"])
+        output.write_text(self.service.preview(str(folder), "prepared")["text"], encoding="utf-8")
         self.service.import_cleaned(str(folder), str(output))
         self.service.review(str(folder))
         original_path = self.service.paths(folder)["cleaned"]
         before = original_path.read_bytes()
-        edited = output.read_text() + " 加入人工訂正專有名詞 ProjectX。"
+        edited = output.read_text(encoding="utf-8") + " 加入人工訂正專有名詞 ProjectX。"
         self.edit(folder, "cleaned", edited)
         self.assertFalse(self.service.row(folder)["reviewed"])
         self.assertEqual(original_path.read_bytes(), before)
@@ -536,22 +560,22 @@ class DesktopTests(unittest.TestCase):
     def test_new_llm_result_after_input_edit_is_versioned(self):
         folder = self.prepared()
         first = self.home / "clean.txt"
-        first.write_text(self.service.preview(str(folder), "prepared")["text"])
+        first.write_text(self.service.preview(str(folder), "prepared")["text"], encoding="utf-8")
         self.service.handoff(str(folder), "test")
         self.service.import_cleaned(str(folder), str(first))
         original = self.service.paths(folder)["cleaned"].read_bytes()
         self.edit(folder, "prepared", "新的來源內容，新模型名稱與 API。")
         self.service.handoff(str(folder), "test")
-        first.write_text("新的來源內容，新模型名稱與 API，修正後。")
+        first.write_text("新的來源內容，新模型名稱與 API，修正後。", encoding="utf-8")
         self.service.import_cleaned(str(folder), str(first))
         self.assertEqual(self.service.paths(folder)["cleaned"].read_bytes(), original)
-        self.assertEqual(self.service.preview(str(folder), "cleaned")["text"], first.read_text())
+        self.assertEqual(self.service.preview(str(folder), "cleaned")["text"], first.read_text(encoding="utf-8"))
         self.service.review(str(folder))
 
     def test_short_manual_cleaned_is_saved_but_cannot_be_approved(self):
         folder = self.prepared()
         cleaned = self.service.paths(folder)["cleaned"]
-        cleaned.write_text(self.service.preview(str(folder), "prepared")["text"])
+        cleaned.write_text(self.service.preview(str(folder), "prepared")["text"], encoding="utf-8")
         result = self.edit(folder, "cleaned", "短")
         self.assertTrue(result["warning"])
         self.assertEqual(self.service.preview(str(folder), "cleaned")["text"], "短")
@@ -565,7 +589,7 @@ class DesktopTests(unittest.TestCase):
         edits = [{"id": c["id"], "text": "訂正 " + c["text"]} for c in opened["cues"]]
         self.service.save_edit(str(folder), "srt", opened["token"], cues=edits)
         cleaned = self.home / "clean.txt"
-        cleaned.write_text(self.service.preview(str(folder), "prepared")["text"])
+        cleaned.write_text(self.service.preview(str(folder), "prepared")["text"], encoding="utf-8")
         with self.assertRaises(ValueError): self.service.import_cleaned(str(folder), str(cleaned))
 
     def test_noop_edit_does_not_invalidate_handoff(self):
@@ -580,7 +604,7 @@ class DesktopTests(unittest.TestCase):
         folder = self.prepared()
         self.edit(folder, "prepared", "人工訂正內容")
         path = Path(self.service.preview(str(folder), "corrected")["path"])
-        path.write_text("外部變更")
+        path.write_text("外部變更", encoding="utf-8")
         with self.assertRaisesRegex(ValueError, "外部變更"):
             self.service.handoff(str(folder), "test")
 
@@ -617,7 +641,7 @@ class DesktopTests(unittest.TestCase):
         raw = self.service.paths(folder)["raw"].read_bytes()
         packet = self.service.handoff(str(folder), "test")
         job = self.write_outbox(packet, self.service.paths(folder)["prepared"].read_text(encoding="utf-8") + "。")
-        self.assertEqual(job["inputs"]["vocab"]["path"], str(folder / "meeting_vocab.md"))
+        self.assertTrue(os.path.samefile(job["inputs"]["vocab"]["path"], folder / "meeting_vocab.md"))
         self.assertNotIn("transcript for", Path(packet["path"]).read_text(encoding="utf-8"))
         imported = self.service.import_job(str(folder))
         self.assertFalse(imported["meeting"]["reviewed"])
@@ -628,7 +652,9 @@ class DesktopTests(unittest.TestCase):
         self.assertFalse(Path(packet["path"]).exists())
         archived = json.loads((self.root / ".llm_jobs" / "archive" / Path(packet["path"]).name).read_text(encoding="utf-8"))
         self.assertEqual(archived["status"], "imported")
-        self.assertEqual([item["id"] for item in self.service.meetings()["meetings"]], [str(folder)])
+        meetings = self.service.meetings()["meetings"]
+        self.assertEqual(len(meetings), 1)
+        self.assertTrue(os.path.samefile(meetings[0]["id"], folder))
 
     def test_profile_or_output_mismatch_does_not_publish_cleaned(self):
         folder = self.prepared()
@@ -894,7 +920,7 @@ class DesktopTests(unittest.TestCase):
         folder = self.prepared()
         raw = self.service.paths(folder)["raw"].read_bytes()
         srt = self.service.paths(folder)["srt"]
-        srt.write_text(_timeline(68 * 60 * 1000), encoding="utf-8")
+        srt.write_text(_timeline(68 * 60 * 1000), encoding="utf-8", newline="\n")
         packet = self.service.handoff(str(folder), "test")
         job = json.loads(Path(packet["path"]).read_text(encoding="utf-8"))
         items = job["segments"]["items"]
@@ -936,7 +962,7 @@ class DesktopTests(unittest.TestCase):
         self.assertIn("input", listed["jobs"][0])
         self.assertIn("updated_at", listed["jobs"][0])
         self.assertFalse(listed["jobs"][0]["stale"])
-        self.assertEqual(self.service.list_jobs(stage="notes")["jobs"][0]["meeting_dir"], str(notes_folder))
+        self.assertTrue(os.path.samefile(self.service.list_jobs(stage="notes")["jobs"][0]["meeting_dir"], notes_folder))
         self.assertEqual(self.service.list_jobs(status="queued")["jobs"][0]["status"], "queued")
         self.assertEqual(self.service.list_jobs(folder=str(folder))["jobs"][0]["stage"], "clean")
         self.assertEqual(self.service.list_jobs(stage="clean", status=["queued"], folder=str(folder))["jobs"][0]["job_id"], clean["job_id"])
@@ -947,7 +973,8 @@ class DesktopTests(unittest.TestCase):
         before = {path: digest(path) for path in self.root.rglob("*") if path.is_file()}
         self.assertEqual(len(self.service.list_jobs()["jobs"]), 2)
         self.assertEqual(len(self.service.list_jobs(include_archive=True)["jobs"]), 3)
-        self.assertTrue(all(job["location"] == "archive" for job in self.service.list_jobs(include_archive=True)["jobs"] if job["job_path"] == str(archive)))
+        self.assertTrue(all(job["location"] == "archive" for job in self.service.list_jobs(include_archive=True)["jobs"]
+                            if os.path.samefile(job["job_path"], archive)))
         self.assertEqual(before, {path: digest(path) for path in self.root.rglob("*") if path.is_file()})
 
     def test_list_jobs_sorts_created_at_and_job_id(self):
@@ -1001,11 +1028,12 @@ class DesktopTests(unittest.TestCase):
         packet = self.service.handoff(str(folder), "test")
         paths = self.service.paths(folder)
         input_path = self.service.effective(folder)["input"]
-        input_path.write_text(input_path.read_text(encoding="utf-8") + " transcript changed", encoding="utf-8")
+        original_input = input_path.read_bytes()
+        input_path.write_bytes(original_input + b" transcript changed")
         row = next(item for item in self.service.list_jobs()["jobs"] if item["job_id"] == Path(packet["path"]).stem)
         self.assertEqual(row["stale_reasons"], ["transcript"])
-        input_path.write_text(input_path.read_text(encoding="utf-8").removesuffix(" transcript changed"), encoding="utf-8")
-        paths["srt"].write_text(paths["srt"].read_text(encoding="utf-8") + "\n", encoding="utf-8")
+        input_path.write_bytes(original_input)
+        paths["srt"].write_text(paths["srt"].read_text(encoding="utf-8") + "\n", encoding="utf-8", newline="\n")
         row = next(item for item in self.service.list_jobs()["jobs"] if item["job_id"] == Path(packet["path"]).stem)
         self.assertEqual(row["stale_reasons"], ["srt"])
 
@@ -1015,12 +1043,12 @@ class DesktopTests(unittest.TestCase):
         job_path = Path(packet["path"])
         job = json.loads(job_path.read_text(encoding="utf-8"))
         state_path = folder / "desktop_state.json"
-        original_state = state_path.read_text(encoding="utf-8")
+        original_state = state_path.read_bytes()
         state_path.write_text("[]", encoding="utf-8")
         row = next(item for item in self.service.list_jobs()["jobs"] if item["job_id"] == job["job_id"])
         self.assertIn("meeting_files", row["stale_reasons"])
         self.assertTrue(row["stale_detail"])
-        state_path.write_text(original_state, encoding="utf-8")
+        state_path.write_bytes(original_state)
         job["meeting_dir"] = str(self.root / "deleted-meeting")
         job_path.write_text(json.dumps(job), encoding="utf-8")
         row = next(item for item in self.service.list_jobs()["jobs"] if item["job_id"] == job["job_id"])
@@ -1037,6 +1065,30 @@ class DesktopTests(unittest.TestCase):
         result_path.write_text("{}", encoding="utf-8")
         row = next(item for item in self.service.list_jobs()["jobs"] if item["job_id"] == Path(packet["path"]).stem)
         self.assertTrue(row["result_ready"])
+
+    def test_atomic_settings_write_requests_lf_newlines(self):
+        from src.desktop.service import atomic_json
+        real_fdopen = os.fdopen
+        seen = []
+        def recording_fdopen(*args, **kwargs):
+            seen.append(kwargs.get("newline"))
+            return real_fdopen(*args, **kwargs)
+        target = self.home / "desktop_settings.json"
+        with patch("src.desktop.service.os.fdopen", side_effect=recording_fdopen):
+            atomic_json(target, {"title": "繁體中文"})
+        self.assertEqual(seen, ["\n"])
+        self.assertNotIn(b"\r\n", target.read_bytes())
+
+    def test_manual_srt_revision_uses_lf_bytes(self):
+        from src.desktop.editing import store_revision
+        folder = self.home / "meeting"
+        folder.mkdir()
+        source = folder / "sample.srt"
+        source.write_bytes(b"1\r\n00:00:00,000 --> 00:00:01,000\r\ntext\r\n")
+        state = {}
+        revised = store_revision(folder, {"srt": source}, state, "srt",
+                                 "1\n00:00:00,000 --> 00:00:01,000\n中文\n", "srt")
+        self.assertEqual(revised.read_bytes(), "1\n00:00:00,000 --> 00:00:01,000\n中文\n".encode("utf-8"))
 
     def test_list_jobs_cli_is_read_only_and_uses_temporary_meeting_root(self):
         folder = self.prepared()
@@ -1064,7 +1116,7 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual(process.returncode, 0, process.stderr)
         self.assertTrue(result["ok"])
         self.assertEqual([job["job_id"] for job in result["jobs"]], [packet["job_id"]])
-        self.assertEqual(result["root"], str(self.root.resolve()))
+        self.assertTrue(os.path.samefile(result["root"], self.root))
         self.assertEqual(before_files, {path: digest(path) for path in self.root.rglob("*") if path.is_file()})
         self.assertEqual(before_tree, sorted(str(path.relative_to(self.root)) for path in self.root.rglob("*")))
         self.assertEqual(env_path.read_bytes(), env_before)

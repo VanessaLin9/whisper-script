@@ -11,6 +11,8 @@ chmod +x tests/fake_bin/ffmpeg tests/fake_bin/whisper-cli \
 
 echo "Running offline whisper-script regression tests..."
 PYTHONPATH="$ROOT" python3 tests/test_repo_hygiene.py -v
+PYTHONPATH="$ROOT" python3 tests/test_doc_links.py -v
+PYTHONPATH="$ROOT" python3 tests/test_windows_build.py -v
 PYTHONPATH="$ROOT" python3 tests/test_migrate_prompt_sources.py -v
 PYTHONPATH="$ROOT" python3 tests/test_prompt_profiles.py -v
 PYTHONPATH="$ROOT" python3 tests/test_prompt_transfer.py -v
@@ -28,6 +30,7 @@ PYTHONPATH="$ROOT" python3 tests/test_drive_downloader.py -v
 PYTHONPATH="$ROOT" python3 tests/test_drive_workflow.py -v
 PYTHONPATH="$ROOT" python3 tests/test_drive_workflow_cli.py -v
 PYTHONPATH="$ROOT" python3 tests/test_transcription_core.py -v
+PYTHONPATH="$ROOT" python3 tests/test_windows_whisper_paths.py -v
 PYTHONPATH="$ROOT" python3 tests/test_transcription_cli.py -v
 PYTHONPATH="$ROOT" python3 tests/test_workflow_cli.py -v
 PYTHONPATH="$ROOT" python3 tests/test_subprocess_runner.py -v

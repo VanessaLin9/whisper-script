@@ -23,6 +23,27 @@ class PromptTransferTests(unittest.TestCase):
         self.source.mkdir()
         self.target = self.base / 'target'
 
+    def test_replace_new_opens_reserved_file_in_binary_mode(self):
+        fake_binary = 1 << 28
+        real_binary = getattr(os, 'O_BINARY', 0)
+        real_open = os.open
+        opened = []
+
+        def tracked_open(path, flags, *args):
+            opened.append(flags)
+            return real_open(path, (flags & ~fake_binary) | real_binary, *args)
+
+        temporary = self.base / 'temporary'
+        destination = self.base / 'destination'
+        temporary.write_bytes(b'content')
+        with patch.object(os, 'O_BINARY', fake_binary, create=True), \
+             patch('src.prompt_transfer.os.open', side_effect=tracked_open):
+            transfer._replace_new(str(temporary), destination)
+
+        self.assertEqual(len(opened), 1)
+        self.assertTrue(opened[0] & fake_binary)
+        self.assertEqual(destination.read_bytes(), b'content')
+
     def note(self, key='example', title='範例', extra='', body='保留原意。\n'):
         return f'---\nkey: {key}\ntitle: {title}\n{extra}---\n\n{body}'.encode('utf-8')
 
@@ -404,6 +425,18 @@ class PromptTransferTests(unittest.TestCase):
             transfer._publish(Path(first['path']), b'changed')
         self.assertEqual(Path(first['path']).read_bytes(), original)
         self.assertEqual(list(self.target.glob('.prompt-*')), [self.target / '.prompt-transfer.lock'])
+
+    def test_template_content_loads_and_exports_without_warnings(self):
+        created = transfer.create_prompt_template(self.target)
+        content = Path(created['path']).read_text(encoding='utf-8')
+        self.assertIn('my-prompt', load_prompt_profiles(self.target))
+        for rule in ('[待確認：疑似 XXX]', '[內容不清，需回聽]', '20%', '不要猜測講者姓名'):
+            self.assertIn(rule, content)
+        for path_prefix in ('/Users/', '/home/', '~/', 'C:\\Users\\'):
+            self.assertNotIn(path_prefix, content)
+        preview = transfer.export_prompts(self.target, self.base / 'template.zip')
+        self.assertEqual(preview['count'], 1)
+        self.assertEqual(preview['warnings'], [])
 
     def test_prompt_directory_errors_are_friendly(self):
         blocked = self.base / 'blocked'

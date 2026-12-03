@@ -1,0 +1,150 @@
+name: Windows 建置
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v*'
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-latest
+    env:
+      PYTHONUTF8: '1'
+      PYTHONIOENCODING: 'utf-8'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: 安裝建置工具
+        run: python -m pip install -r requirements-build.txt
+      - name: Windows 可執行的離線測試
+        shell: pwsh
+        run: |
+          $env:PYTHONPATH = (Get-Location).Path
+          $failed = @()
+          @('test_repo_hygiene.py','test_platform_support.py','test_packaging.py','test_model_download.py','test_web_ui.py','test_desktop_service.py','test_subprocess_runner.py','test_windows_whisper_paths.py','test_windows_build.py','test_doc_links.py') | ForEach-Object {
+            python "tests/$_"
+            if ($LASTEXITCODE -ne 0) { $failed += $_ }
+          }
+          if ($failed.Count -gt 0) {
+            Write-Output "離線測試失敗：$($failed -join ', ')"
+            exit 1
+          }
+      - name: 固定版本與下載校驗
+        shell: pwsh
+        run: |
+          python packaging/fetch_windows_deps.py --output build-deps
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $signature = Get-AuthenticodeSignature build-deps/MicrosoftEdgeWebview2Setup.exe
+          if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch '(^|,\s*)CN=Microsoft Corporation(,|$)') { throw 'WebView2 簽章或簽署者無效' }
+      - name: 計算版本
+        shell: pwsh
+        env:
+          BUILD_REF: ${{ github.ref }}
+          BUILD_SHA: ${{ github.sha }}
+        run: |
+          $values = python packaging/windows_build.py version $env:BUILD_REF $env:BUILD_SHA
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "APP_VERSION=$($values[0])" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "NUMERIC_VERSION=$($values[1])" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+      - name: PyInstaller onedir
+        shell: pwsh
+        run: python -m PyInstaller --noconfirm --clean --distpath dist --workpath build packaging/meeting_desk.spec
+      - name: 安裝相依與清單檢查
+        shell: pwsh
+        run: |
+          $env:BUNDLE_DIR = (Resolve-Path 'dist/Meeting Desk Web').Path
+          "BUNDLE_DIR=$env:BUNDLE_DIR" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          python packaging/windows_build.py assemble "$env:BUNDLE_DIR" build-deps
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Force -Path release | Out-Null
+          python packaging/check_bundle.py "$env:BUNDLE_DIR" --list-out release/bundle-files.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: 安裝 Inno Setup 建置器
+        shell: pwsh
+        run: |
+          $builderDir = Join-Path $env:RUNNER_TEMP 'meeting-desk-builder-6.7.4'
+          $installer = (Resolve-Path build-deps/innosetup-6.7.4.exe).Path
+          $process = Start-Process -FilePath $installer -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/SP-',"/DIR=`"$builderDir`"") -Wait -PassThru
+          if ($process.ExitCode -ne 0) { throw 'Inno Setup 安裝失敗' }
+          $iscc = Join-Path $builderDir 'ISCC.exe'
+          if (-not (Test-Path $iscc)) { throw '找不到 ISCC.exe' }
+          "ISCC_PATH=$iscc" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+      - name: 編譯安裝檔並檢查來源清單
+        shell: pwsh
+        run: |
+          $env:OUTPUT_DIR = (Resolve-Path release).Path
+          $env:TRADITIONAL_CHINESE_ISL = (Resolve-Path build-deps/ChineseTraditional.isl).Path
+          & $env:ISCC_PATH packaging/windows/meeting_desk.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python packaging/windows_build.py list "$env:BUNDLE_DIR" release/installer-files.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (Compare-Object (Get-Content release/bundle-files.txt -Encoding utf8) (Get-Content release/installer-files.txt -Encoding utf8)) { throw '安裝檔來源與檢查過的 onedir 清單不同' }
+          python packaging/check_bundle.py release/installer-files.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: 無畫面冒煙測試
+        shell: pwsh
+        run: |
+          $env:CI_MODEL = (Resolve-Path build-deps/ggml-tiny.bin).Path
+          $env:CI_SPEECH_SAMPLE = (Resolve-Path build-deps/jfk.wav).Path
+          $env:PYTHONPATH = (Get-Location).Path
+          python packaging/windows_smoke.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: 實際安裝、首次啟動與解除安裝
+        shell: pwsh
+        run: ./packaging/windows_install_test.ps1
+      - name: 免安裝 zip 與 SHA-256
+        shell: pwsh
+        run: |
+          $zip = "release/MeetingDesk-$env:APP_VERSION-win64.zip"
+          python packaging/windows_build.py zip "$env:BUNDLE_DIR" $zip
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python packaging/check_bundle.py $zip
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $setup = "release/MeetingDesk-Setup-$env:APP_VERSION.exe"
+          Copy-Item $setup release/MeetingDesk-Setup-win64.exe
+          python packaging/windows_build.py sums $setup $zip release/MeetingDesk-Setup-win64.exe release/SHA256SUMS.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python packaging/windows_build.py notes packaging/release-notes-template.md release/SHA256SUMS.txt $env:APP_VERSION release/release-notes.md
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python packaging/public_hygiene.py release/release-notes.md
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: meeting-desk-win64
+          path: release/
+          retention-days: 14
+  release:
+    needs: build
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: windows-latest
+    env:
+      PYTHONUTF8: '1'
+      PYTHONIOENCODING: 'utf-8'
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: meeting-desk-win64
+          path: release
+      - name: 建立草稿
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          gh release view $env:RELEASE_TAG --repo $env:GITHUB_REPOSITORY *> $null
+          if ($LASTEXITCODE -eq 0) { throw '此 tag 已有 Release，拒絕覆寫' }
+          $files = @(Get-ChildItem release/MeetingDesk-Setup-*.exe | Where-Object { $_.Name -ne 'MeetingDesk-Setup-win64.exe' } | Select-Object -ExpandProperty FullName)
+          if ($files.Count -ne 1) { throw '版本安裝檔數量不符' }
+          $files += (Resolve-Path release/MeetingDesk-Setup-win64.exe).Path
+          $zips = @(Get-ChildItem release/MeetingDesk-*-win64.zip | Select-Object -ExpandProperty FullName)
+          if ($zips.Count -ne 1) { throw '免安裝 zip 數量不符' }
+          $files += $zips
+          $files += (Resolve-Path release/SHA256SUMS.txt).Path
+          $files += (Resolve-Path release/bundle-files.txt).Path
+          gh release create $env:RELEASE_TAG $files --repo $env:GITHUB_REPOSITORY --draft --title "Meeting Desk $env:RELEASE_TAG" --notes-file release/release-notes.md
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

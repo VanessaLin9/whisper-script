@@ -9,6 +9,8 @@ import re
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
+from src.platform_support import safe_console
+
 
 @dataclass(frozen=True)
 class PreparationStats:
@@ -106,7 +108,7 @@ def prepare_file(
         source.read_text(encoding="utf-8"), paragraph_chars=paragraph_chars
     )
     output.parent.mkdir(parents=True, exist_ok=True)
-    output.write_text(prepared, encoding="utf-8")
+    output.write_text(prepared, encoding="utf-8", newline="\n")
 
     payload = {
         "source": str(source),
@@ -124,7 +126,7 @@ def prepare_file(
         "stats": asdict(stats),
     }
     manifest.write_text(
-        json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+        json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n"
     )
     return output, manifest, stats
 
@@ -141,6 +143,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main() -> None:
+    safe_console()
     args = build_parser().parse_args()
     output = args.output or args.input.with_name(f"{args.input.stem}_prepared.txt")
     prepared, manifest, stats = prepare_file(

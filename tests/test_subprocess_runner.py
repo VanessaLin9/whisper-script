@@ -4,12 +4,14 @@
 from __future__ import annotations
 
 import io
+import os
+import signal
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from src.transcription.subprocess_runner import (
     StreamingSubprocessRunner,
@@ -32,6 +34,14 @@ class BoundedTailTests(unittest.TestCase):
         self.assertEqual(_escalate_terminate(proc, wait_seconds=0.01, use_process_group=False), -9)
         self.assertEqual(proc.wait.call_count, 2)
         proc.terminate.assert_called_once()
+        proc.kill.assert_called_once()
+
+    def test_kill_without_sigkill_constant(self) -> None:
+        proc = Mock(pid=123)
+        proc.poll.return_value = None
+        proc.wait.side_effect = [subprocess.TimeoutExpired('fake', 0.01), 0]
+        with patch.object(signal, 'SIGKILL', None, create=True):
+            self.assertEqual(_escalate_terminate(proc, wait_seconds=0.01, use_process_group=False), 0)
         proc.kill.assert_called_once()
 
 
@@ -72,15 +82,22 @@ class StreamingSubprocessRunnerTests(unittest.TestCase):
             audio.write_bytes(b"source")
             model = root / "m.bin"
             model.write_bytes(b"m")
-            whisper = root / "whisper-cli"
-            whisper.write_text(
-                "#!/usr/bin/env bash\n"
-                "echo 'whisper progress line' >&2\n"
-                "echo 'simulated whisper-cli failure' >&2\n"
-                "exit 1\n",
-                encoding="utf-8",
-            )
-            whisper.chmod(0o755)
+            if os.name == "nt":
+                whisper = root / "whisper-cli.cmd"
+                whisper.write_text(
+                    f'@"{sys.executable}" -c "import sys; print(\'whisper progress line\', file=sys.stderr); print(\'simulated whisper-cli failure\', file=sys.stderr); sys.exit(1)"\n',
+                    encoding="utf-8",
+                )
+            else:
+                whisper = root / "whisper-cli"
+                whisper.write_text(
+                    "#!/usr/bin/env bash\n"
+                    "echo 'whisper progress line' >&2\n"
+                    "echo 'simulated whisper-cli failure' >&2\n"
+                    "exit 1\n",
+                    encoding="utf-8",
+                )
+                whisper.chmod(0o755)
             request = TranscribeRequest(
                 audio_path=audio,
                 language="zh",

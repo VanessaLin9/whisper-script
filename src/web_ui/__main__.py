@@ -1,14 +1,16 @@
 """啟動本機 Meeting Desk 網頁與選用的獨立視窗。"""
 import argparse
+import json
 import logging
 import sys
 import threading
 import webbrowser
+import http.client
 from contextlib import ExitStack
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
-from src.platform_support import data_dir, file_lock, is_frozen, is_windows, show_instance_message
+from src.platform_support import data_dir, file_lock, find_executable, is_frozen, is_windows, safe_console, show_instance_message
 from .server import WebServer
 
 
@@ -83,6 +85,10 @@ def _serve_app(server, webview) -> None:
 
 
 def main(argv=None):
+    safe_console()
+    argv = sys.argv[1:] if argv is None else argv
+    if argv in (["--self-test"], ["--self-test", "--expect-first-run"]):
+        return _self_test(expect_first_run=argv == ["--self-test", "--expect-first-run"])
     parser = argparse.ArgumentParser(description="啟動 Meeting Desk 本機介面")
     parser.add_argument("--app", action="store_true", help="以獨立視窗開啟（需要 pywebview）")
     args = parser.parse_args(argv)
@@ -130,6 +136,53 @@ def main(argv=None):
             logging.getLogger("meeting_desk.launch").error("啟動失敗：%s", type(exc).__name__)
         raise
     return 0
+
+
+def _self_test(*, expect_first_run: bool = False) -> int:
+    """CI 專用：以真正的 HTTP handler 驗證本機邊界，不讀使用者資料。"""
+    if is_frozen() and is_windows():
+        install = Path(sys.executable).resolve().parent
+        for name, relative in (("whisper-cli", "whisper/build/bin/whisper-cli.exe"),
+                               ("ffmpeg", "bin/ffmpeg.exe")):
+            expected = (install / relative).resolve()
+            try:
+                if find_executable(name) != expected or not expected.is_file():
+                    return 1
+            except FileNotFoundError:
+                return 1
+    server = WebServer(0)
+    worker = threading.Thread(target=server.serve_forever, daemon=True)
+    worker.start()
+    try:
+        def request(path, host, token=None):
+            connection = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=5)
+            headers = {"Host": host}
+            if token:
+                headers["X-Meeting-Desk-Token"] = token
+            try:
+                connection.request("GET", path, headers=headers)
+                response = connection.getresponse()
+                return response.status, response.read()
+            finally:
+                connection.close()
+        host = f"127.0.0.1:{server.server_port}"
+        boundaries_ok = (request("/", host)[0] == 200 and
+                         request("/api/model/status", host)[0] == 401 and
+                         request("/", "invalid.example")[0] == 403)
+        if not boundaries_ok:
+            return 1
+        if is_frozen() or expect_first_run:
+            status, body = request("/api/setup", host, server.token)
+            if status != 200:
+                return 1
+            setup = json.loads(body)
+            if not setup.get("frozen") or (expect_first_run and not setup.get("wizard")):
+                return 1
+        return 0
+    finally:
+        server.shutdown()
+        server.server_close()
+        worker.join(timeout=5)
 
 
 if __name__ == "__main__":

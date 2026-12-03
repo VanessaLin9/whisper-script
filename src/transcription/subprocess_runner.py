@@ -94,14 +94,18 @@ def _escalate_terminate(
             proc.pid,
         )
 
-    _signal_group_or_proc(signal.SIGKILL)
+    kill_signal = getattr(signal, "SIGKILL", None)
+    if kill_signal is None:
+        proc.kill()  # Windows 沒有 SIGKILL 常數，直接使用程序 API。
+    else:
+        _signal_group_or_proc(kill_signal)
     try:
         returncode = proc.wait(timeout=wait_seconds)
         logger.info("subprocess killed pid=%s returncode=%s", proc.pid, returncode)
         return returncode
     except subprocess.TimeoutExpired:
         logger.warning("subprocess kill wait timed out pid=%s", proc.pid)
-        return proc.poll() if proc.poll() is not None else -int(signal.SIGKILL)
+        return proc.poll() if proc.poll() is not None else -9
 
 
 def _run_cancellable_popen(
@@ -125,6 +129,8 @@ def _run_cancellable_popen(
         "stdout": subprocess.PIPE,
         "stderr": subprocess.STDOUT if stream else subprocess.PIPE,
         "text": True,
+        "encoding": "utf-8",
+        "errors": "replace",
         "bufsize": 1 if stream else -1,
     }
     use_process_group = sys.platform != "win32"
@@ -255,6 +261,8 @@ class DefaultSubprocessRunner:
                 cwd=cwd,
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 check=False,
                 **subprocess_window_flags(),
             )

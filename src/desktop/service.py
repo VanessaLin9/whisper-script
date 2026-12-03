@@ -14,7 +14,6 @@ import tempfile
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
-from zoneinfo import ZoneInfo
 
 from env_loader import load_env
 from src import prompt_transfer
@@ -38,7 +37,7 @@ from src.desktop.jobs import (
 )
 from src.desktop.segments import SegmentationError, write_job_segments
 from src.output_manager import SourceDescriptor, SourceKind, create_workspace, plan_workspace
-from src.platform_support import default_meeting_root, file_lock, find_executable, config_dir, is_frozen, subprocess_window_flags, open_directory
+from src.platform_support import default_meeting_root, file_lock, find_executable, config_dir, is_frozen, subprocess_window_flags, open_directory, taipei_timezone
 from src.output_manager.workspace import exclusive_write_text
 from src.postprocessing.preparer import prepare_file
 from src.prompt_profiles import default_prompt_notes_dir, load_prompt_profiles
@@ -46,7 +45,7 @@ from src.transcription.core import transcribe
 from src.transcription.types import ArtifactKind, TranscribeRequest
 
 REPO = Path(__file__).resolve().parents[2]
-TZ = ZoneInfo("Asia/Taipei")
+TZ = taipei_timezone()
 AUDIO_EXTENSIONS = {".m4a", ".mp3", ".wav", ".aac", ".flac", ".aiff", ".aif", ".mp4", ".caf", ".ogg"}
 STATE_NAME = "desktop_state.json"
 
@@ -67,7 +66,7 @@ def atomic_json(path: Path, payload: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, temporary = tempfile.mkstemp(prefix=".desktop-", dir=path.parent)
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as stream:
             json.dump(payload, stream, ensure_ascii=False, indent=2)
             stream.write("\n")
             stream.flush()
@@ -474,7 +473,7 @@ class DesktopService:
         if date is None:
             try:
                 result = subprocess.run([str(find_executable("ffprobe", settings=self.settings)), "-v", "error", "-show_entries", "format_tags=creation_time",
-                                         "-of", "json", str(path)], capture_output=True, text=True, timeout=8, check=True,
+                                         "-of", "json", str(path)], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=8, check=True,
                                         **subprocess_window_flags())
                 value = json.loads(result.stdout).get("format", {}).get("tags", {}).get("creation_time")
                 if value:
@@ -537,6 +536,7 @@ class DesktopService:
                         audio_path=Path(meta["audio_path_for_core"]), language="zh", model=self.settings["model"],
                         model_path=root / f"models/ggml-{self.settings['model']}.bin", whisper_cli=whisper_cli,
                         threads=int(self.settings["threads"]), output_dir=folder, stem=meta["safe_stem"],
+                        ffmpeg=find_executable("ffmpeg", settings=self.settings) or Path("ffmpeg"),
                         outputs=frozenset({ArtifactKind.TXT, ArtifactKind.SRT, ArtifactKind.JSON}),
                     ), cancellation=cancellation,
                         on_progress=lambda event: progress({"stage": event.stage.value, "status": event.status.value}))

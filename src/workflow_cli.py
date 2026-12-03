@@ -7,6 +7,8 @@ import os
 import re
 import subprocess
 import sys
+
+from src.platform_support import safe_console
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -171,7 +173,7 @@ def multi_lang(argv: list[str] | None = None) -> int:
     out_dir = segments_dir / 'transcripts'
     out_dir.mkdir(parents=True, exist_ok=True)
     failure_log = segments_dir / 'failed_segments.log'
-    failure_log.write_text('', encoding='utf-8')
+    failure_log.write_text('', encoding='utf-8', newline='\n')
     print(f'[*] Transcripts will be saved to: {out_dir}\n')
     failures = []
     for index, segment in enumerate(segments, 1):
@@ -182,12 +184,12 @@ def multi_lang(argv: list[str] | None = None) -> int:
             (out_dir / f'{stem}{ext}').unlink(missing_ok=True)
         args = _transcription_args(config, segment, out_dir, stem, 'txt,srt')
         args += ['--artifact-basename', stem, '--no-normalize', '--quiet-progress', '--stream-subprocess', '--ffmpeg', 'ffmpeg']
-        with segment_log.open('w', encoding='utf-8') as log, contextlib.redirect_stdout(log), contextlib.redirect_stderr(log):
+        with segment_log.open('w', encoding='utf-8', newline='\n') as log, contextlib.redirect_stdout(log), contextlib.redirect_stderr(log):
             status = transcribe_main(args)
         if status:
             failures.append(stem)
             print(f'    ✗ Failed (exit {status})')
-            with failure_log.open('a', encoding='utf-8') as log:
+            with failure_log.open('a', encoding='utf-8', newline='\n') as log:
                 log.write(stem + '\n')
             for ext in ('.txt', '.srt', '.vtt', '.json'):
                 (out_dir / f'{stem}{ext}').unlink(missing_ok=True)
@@ -205,6 +207,7 @@ def multi_lang(argv: list[str] | None = None) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    safe_console()
     args = sys.argv[1:] if argv is None else argv
     if not args or args[0] not in {'transcribe-english', 'multi-lang'}:
         print('Usage: python -m src.workflow_cli {transcribe-english|multi-lang} [segments_folder]')

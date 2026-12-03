@@ -2,12 +2,14 @@
 import argparse
 import struct
 from pathlib import Path
+from _console import safe_console
 
 SIZES = ((16, b'icp4'), (32, b'icp5'), (64, b'icp6'),
          (128, b'ic07'), (256, b'ic08'), (512, b'ic09'), (1024, b'ic10'))
 
 
 def main():
+    safe_console()
     parser = argparse.ArgumentParser()
     parser.add_argument('iconset', type=Path)
     parser.add_argument('output', type=Path)

@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from src.common import CancellationToken, OperationCancelled
+from src.platform_support import is_windows
 
 from .artifacts import (
     assert_no_output_conflicts,
@@ -145,8 +146,9 @@ def transcribe(
         _throw_if_cancelled(cancellation, Stage.TRANSCRIBE)
         _emit(on_progress, Stage.TRANSCRIBE, ProgressStatus.STARTED)
         base = output_base(request)
-        for kind in request.outputs:
-            created_paths.append(Path(f"{base}.{kind.value}"))
+        if not is_windows():
+            for kind in request.outputs:
+                created_paths.append(Path(f"{base}.{kind.value}"))
         run_whisper(
             whisper_cli=request.whisper_cli,
             model_path=request.model_path,
@@ -159,6 +161,9 @@ def transcribe(
             runner=active_runner,
             cancellation=cancellation,
         )
+        if is_windows():
+            for kind in request.outputs:
+                created_paths.append(Path(f"{base}.{kind.value}"))
         _throw_if_cancelled(cancellation, Stage.TRANSCRIBE)
         _emit(on_progress, Stage.TRANSCRIBE, ProgressStatus.FINISHED)
 

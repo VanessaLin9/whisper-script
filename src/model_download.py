@@ -98,7 +98,7 @@ def verify_file(name: str, *, manifest: dict | None = None, folder: Path | None 
     record = {"filename": spec["filename"], "size": stat.st_size,
               "mtime_ns": stat.st_mtime_ns, "sha256": digest.hexdigest()}
     temporary = record_path.with_name(record_path.name + ".tmp")
-    temporary.write_text(json.dumps(record), encoding="utf-8")
+    temporary.write_text(json.dumps(record), encoding="utf-8", newline="\n")
     os.replace(temporary, record_path)
     return True
 
@@ -327,7 +327,7 @@ class ModelDownloader:
                           "mtime_ns": stat.st_mtime_ns, "sha256": digest.hexdigest()}
                 record_path = verification_path(self.folder, spec["filename"])
                 temporary = record_path.with_name(record_path.name + ".tmp")
-                temporary.write_text(json.dumps(record), encoding="utf-8")
+                temporary.write_text(json.dumps(record), encoding="utf-8", newline="\n")
                 os.replace(temporary, record_path)
             self._set(status="completed", downloaded=spec["size"], speed=0, remaining_seconds=0)
             return target

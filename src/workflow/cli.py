@@ -14,6 +14,7 @@ from datetime import datetime
 from pathlib import Path
 
 from src.output_manager import default_outputs_arg
+from src.platform_support import safe_console
 from src.transcription.types import ArtifactKind
 
 from .drive_transcribe import DriveTranscribeWorkflow
@@ -227,6 +228,7 @@ def main(
     *,
     workflow: DriveTranscribeWorkflow | None = None,
 ) -> int:
+    safe_console()
     argv_list = list(sys.argv[1:] if argv is None else argv)
     json_mode = "--json" in argv_list
     parser = build_parser(json_mode=json_mode)

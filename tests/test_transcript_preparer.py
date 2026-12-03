@@ -2,11 +2,28 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from src.postprocessing.preparer import prepare_file, prepare_transcript
 
 
 class TranscriptPreparerTests(unittest.TestCase):
+    def test_txt_and_manifest_writes_request_lf_newlines(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / "raw.txt"
+            source.write_bytes("第一段\n第二段\n".encode("utf-8"))
+            output = Path(tmp) / "prepared.txt"
+            original = Path.write_text
+            calls = []
+            def record(path, data, *args, **kwargs):
+                calls.append((path, kwargs.get("newline")))
+                return original(path, data, *args, **kwargs)
+            with patch.object(Path, "write_text", record):
+                prepared, manifest, _ = prepare_file(source, output)
+            self.assertEqual(calls, [(prepared, "\n"), (manifest, "\n")])
+            self.assertNotIn(b"\r\n", prepared.read_bytes())
+            self.assertNotIn(b"\r\n", manifest.read_bytes())
+
     def test_preserves_fragment_text_and_removes_only_adjacent_duplicates(self):
         source = "  第一段  \n第一段\n第二段\n第一段\n\n"
 

@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import List, Dict, Tuple
 from dataclasses import dataclass, asdict
 
-from src.platform_support import find_executable
+from src.platform_support import find_executable, safe_console
 
 try:
     from dotenv import load_dotenv
@@ -75,7 +75,7 @@ def detect_silences(
     
     print(f"[INFO] Detecting silences (threshold: {noise_threshold_db}dB, min: {min_silence_duration}s)...")
     
-    result = subprocess.run(cmd, capture_output=True, text=True)
+    result = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
     
     # Parse ffmpeg stderr output
     silences = []
@@ -120,7 +120,7 @@ def get_audio_duration(audio_file: Path) -> float:
         str(audio_file)
     ]
     
-    result = subprocess.run(cmd, capture_output=True, text=True, check=True)
+    result = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", check=True)
     return float(result.stdout.strip())
 
 
@@ -198,7 +198,7 @@ def calculate_segment_silence_ratio(
         "-"
     ]
     
-    result = subprocess.run(cmd, capture_output=True, text=True)
+    result = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
     
     total_silence = 0.0
     for line in result.stderr.split('\n'):
@@ -349,13 +349,14 @@ def save_metadata(segments: List[AudioSegment], output_file: Path, source_file: 
         "segments": [asdict(seg) for seg in segments]
     }
     
-    with output_file.open('w', encoding='utf-8') as f:
+    with output_file.open('w', encoding='utf-8', newline='\n') as f:
         json.dump(metadata, f, indent=2, ensure_ascii=False)
     
     print(f"[INFO] Metadata saved to: {output_file}")
 
 
 def main():
+    safe_console()
     parser = argparse.ArgumentParser(
         description="Preprocess audio files: split at silences for mixed-language transcription"
     )

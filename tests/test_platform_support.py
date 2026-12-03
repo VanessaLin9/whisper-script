@@ -2,18 +2,67 @@
 
 from __future__ import annotations
 
+import io
 import os
+import importlib
 import sys
 import tempfile
 import types
 import unittest
+from datetime import datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import src.platform_support as platform_support
 
 
 class PlatformSupportTests(unittest.TestCase):
+    def test_safe_console_replaces_unrepresentable_chinese_on_windows(self) -> None:
+        for encoding in ("cp1252", "cp950"):
+            with self.subTest(encoding=encoding):
+                output = io.TextIOWrapper(io.BytesIO(), encoding=encoding)
+                error = io.TextIOWrapper(io.BytesIO(), encoding=encoding)
+                with patch.object(platform_support, "is_windows", return_value=True), \
+                     patch.object(sys, "stdout", output), patch.object(sys, "stderr", error):
+                    platform_support.safe_console()
+                    print("繁體中文")
+                    print("繁體中文", file=sys.stderr)
+                self.assertEqual(output.errors, "replace")
+                self.assertEqual(error.errors, "replace")
+                self.assertEqual(output.encoding, "utf-8")
+                self.assertEqual(error.encoding, "utf-8")
+        with patch.object(platform_support, "is_windows", return_value=True), \
+             patch.object(sys, "stdout", None), patch.object(sys, "stderr", None):
+            platform_support.safe_console()
+
+    def test_windows_development_reads_existing_local_settings(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, patch.object(platform_support, "is_windows", return_value=True), \
+             patch.dict(os.environ, {"APPDATA": str(Path(tmp) / "roaming")}, clear=False):
+            repo = Path(tmp) / "repo"
+            self.assertEqual(platform_support.config_dir(repo), Path(tmp) / "roaming" / "WhisperScript")
+            local = repo / ".local"
+            local.mkdir(parents=True)
+            (local / "desktop_settings.json").write_text("{}", encoding="utf-8")
+            self.assertEqual(platform_support.config_dir(repo), local)
+
+    def test_taipei_timezone_falls_back_when_iana_data_is_missing(self) -> None:
+        import src.desktop.service as service
+        with patch.object(platform_support, "ZoneInfo", side_effect=ZoneInfoNotFoundError("Asia/Taipei")):
+            self.assertEqual(datetime(2026, 12, 2, tzinfo=platform_support.taipei_timezone()).utcoffset(), timedelta(hours=8))
+            try:
+                importlib.reload(service)
+                self.assertEqual(datetime(2026, 12, 2, tzinfo=service.TZ).utcoffset(), timedelta(hours=8))
+            finally:
+                importlib.reload(service)
+
+    def test_taipei_timezone_keeps_iana_when_available(self) -> None:
+        try:
+            ZoneInfo("Asia/Taipei")
+        except ZoneInfoNotFoundError:
+            self.skipTest("系統沒有 IANA 時區資料")
+        self.assertIsInstance(platform_support.taipei_timezone(), ZoneInfo)
+
     def test_macos_defaults_keep_home_meeting_records_and_repo_local(self) -> None:
         with tempfile.TemporaryDirectory() as tmp, patch.object(platform_support, "is_windows", return_value=False):
             repo = Path(tmp) / "repo"

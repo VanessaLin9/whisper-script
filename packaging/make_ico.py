@@ -3,6 +3,7 @@ import struct
 import subprocess
 import tempfile
 from pathlib import Path
+from _console import safe_console
 
 ROOT = Path(__file__).resolve().parents[1]
 source = ROOT / 'desktop' / 'assets' / 'MeetingDesk.png'
@@ -10,6 +11,7 @@ target = ROOT / 'desktop' / 'assets' / 'MeetingDesk.ico'
 
 
 def main():
+    safe_console()
     sizes = (16, 24, 32, 48, 64, 128, 256)
     with tempfile.TemporaryDirectory() as tmp:
         images = []

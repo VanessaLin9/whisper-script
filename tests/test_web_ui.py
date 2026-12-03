@@ -369,7 +369,7 @@ class WebUITests(unittest.TestCase):
 
     def test_webview_is_optional_only(self):
         root = Path(__file__).resolve().parents[1]
-        self.assertIn('pywebview', (root / 'requirements-webview.txt').read_text())
+        self.assertIn('pywebview', (root / 'requirements-webview.txt').read_text(encoding="utf-8"))
         for path in [root / 'setup.py', *root.glob('requirements*.txt')]:
             if path.name == 'requirements-webview.txt':
                 continue
@@ -391,11 +391,19 @@ class WebUITests(unittest.TestCase):
         fake_webview = types.SimpleNamespace(
             create_window=lambda *args, **kwargs: calls.append(('window',args,kwargs)),
             start=lambda: calls.append(('start',)))
+        console = io.TextIOWrapper(io.BytesIO(), encoding='cp1252')
+        def windows_console():
+            with patch('src.platform_support.is_windows', return_value=True):
+                from src.platform_support import safe_console
+                safe_console()
         with tempfile.TemporaryDirectory() as tmp, patch.dict('os.environ', {'WHISPER_SCRIPT_DATA_DIR':tmp}), \
              patch.dict('sys.modules', {'webview':fake_webview}), \
              patch.object(entry, 'WebServer', FakeServer), \
+             patch.object(entry, 'safe_console', windows_console), \
+             patch('sys.stdout', console), \
              patch.object(entry.webbrowser, 'open') as browser:
             self.assertEqual(entry.main(['--app']), 0)
+        self.assertEqual(console.errors, 'replace')
         browser.assert_not_called()
         window = next(item for item in calls if item[0] == 'window')
         self.assertEqual(window[1][:2], ('Meeting Desk', FakeServer.url))

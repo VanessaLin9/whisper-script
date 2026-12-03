@@ -11,11 +11,30 @@ import os
 import shutil
 import subprocess
 import sys
+from datetime import timedelta, timezone
 from pathlib import Path
 from typing import Iterator
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 
 _EXECUTABLE_ENV = {"whisper-cli": "WHISPER_CLI", "ffmpeg": "FFMPEG", "ffprobe": "FFPROBE"}
+
+
+def safe_console() -> None:
+    """Keep Windows console encoding errors from aborting CLI entrypoints."""
+    if not is_windows():
+        return
+    for stream in (sys.stdout, sys.stderr):
+        if stream is not None and hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
+
+
+def taipei_timezone():
+    """使用 IANA 時區；Windows 無時區資料時採用臺灣現行的 UTC+8。"""
+    try:
+        return ZoneInfo("Asia/Taipei")
+    except ZoneInfoNotFoundError:
+        return timezone(timedelta(hours=8), "Asia/Taipei")
 
 
 def _expand_path(value: str | Path) -> Path:
@@ -85,6 +104,9 @@ def config_dir(repo: Path) -> Path:
     if is_frozen() and is_windows():
         return Path(os.getenv("APPDATA") or (Path.home() / "AppData" / "Roaming")) / "WhisperScript"
     if is_windows():
+        local_settings = repo / ".local" / "desktop_settings.json"
+        if local_settings.is_file():
+            return local_settings.parent
         return Path(os.getenv("APPDATA") or (Path.home() / "AppData" / "Roaming")) / "WhisperScript"
     return repo / ".local"
 
@@ -170,11 +192,15 @@ def find_executable(
         candidate = _expand_path(configured)
         if _candidate_is_file(candidate):
             return candidate.resolve()
+    candidates: list[Path] = []
+    if is_frozen() and is_windows():
+        install = Path(sys.executable).resolve().parent
+        candidates.append(install / ("whisper/build/bin/whisper-cli.exe" if name == "whisper-cli" else f"bin/{name}.exe"))
+        if _candidate_is_file(candidates[-1]):
+            return candidates[-1].resolve()
     found = shutil.which(name)
     if found:
         return Path(found).resolve()
-
-    candidates: list[Path] = []
     if name == "whisper-cli" and whisper_root:
         candidates.extend(whisper_cli_candidates(whisper_root))
     if name == "whisper-cli" and is_frozen() and is_macos():
