@@ -23,7 +23,7 @@ Desk 依下列順序決定根目錄，前者存在設定時優先：
 2. repo `.env` 的 `MEETING_RECORDS_DIR`
 3. `~/MeetingRecords`
 
-測試或 agent 開發時，請將 `output_root` 指向暫存目錄。不要讀寫正式的 `/Users/user/MeetingRecords`，也不要修改 `.env` 或 `.local/`。
+測試或 agent 開發時，請將 `output_root` 指向暫存目錄。不要讀寫正式的會議資料夾（MeetingRecords），也不要修改 `.env` 或 `.local/`。
 
 ## 典型流程
 
