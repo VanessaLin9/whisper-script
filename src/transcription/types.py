@@ -25,6 +25,7 @@ class ProgressStatus(str, Enum):
     FINISHED = "finished"
     FAILED = "failed"
     CANCELLED = "cancelled"
+    PROGRESS = "progress"
 
 
 class ArtifactKind(str, Enum):

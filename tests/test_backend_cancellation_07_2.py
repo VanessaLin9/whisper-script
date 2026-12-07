@@ -339,21 +339,18 @@ class SubprocessCancellationTests(unittest.TestCase):
     def test_streaming_cancel_reaps_process(self) -> None:
         created: list[FakePopen] = []
 
-        class BlockingStdout(io.StringIO):
+        class BlockingStderr(io.StringIO):
             def __init__(self) -> None:
                 super().__init__("chunk-one\n")
-                self._reads = 0
                 self.gate = threading.Event()
 
-            def read(self, size: int = -1) -> str:  # noqa: A003
-                self._reads += 1
-                if self._reads == 1:
-                    return "chunk-one\n"
+            def __iter__(self):
+                yield "chunk-one\n"
                 self.gate.wait(timeout=2)
-                return ""
 
         def factory(*args, **kwargs):  # noqa: ANN001
-            proc = FakePopen(args=args, kwargs=kwargs, stdout=BlockingStdout())
+            proc = FakePopen(args=args, kwargs=kwargs, stdout=io.StringIO("private segment\n"),
+                             stderr=BlockingStderr())
             created.append(proc)
             return proc
 
@@ -385,8 +382,8 @@ class SubprocessCancellationTests(unittest.TestCase):
             thread.join(timeout=0.01)
         self.assertIn("chunk-one", sink.getvalue())
         self.assertTrue(controller.cancel())
-        assert isinstance(created[0].stdout, BlockingStdout)
-        created[0].stdout.gate.set()
+        assert isinstance(created[0].stderr, BlockingStderr)
+        created[0].stderr.gate.set()
         thread.join(timeout=2)
         self.assertFalse(thread.is_alive())
         self.assertEqual(len(errors), 1)

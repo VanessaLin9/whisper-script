@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import shutil
 import tempfile
 from pathlib import Path
@@ -12,10 +13,19 @@ from src.common import CancellationToken, OperationCancelled
 from src.common.error_log import exception_log_summary
 from src.platform_support import data_dir, is_frozen, is_windows
 
-from .subprocess_runner import SubprocessRunner, bounded_tail
+from .subprocess_runner import DefaultSubprocessRunner, StreamingSubprocessRunner, SubprocessRunner, bounded_tail
 from .types import ArtifactKind, Stage, TranscriptionError
 
 logger = logging.getLogger(__name__)
+_PROGRESS = re.compile(r"whisper_print_progress_callback:\s*progress\s*=\s*(\d{1,3})%")
+
+
+def parse_whisper_progress(line: str) -> int | None:
+    match = _PROGRESS.search(line)
+    if not match:
+        return None
+    value = int(match.group(1))
+    return value if 0 <= value <= 100 else None
 REPO = Path(__file__).resolve().parents[2]
 
 # With no prompt, disable text history conditioning to keep a decoded segment
@@ -75,6 +85,7 @@ def _run_windows_whisper(
     language: str, threads: int, output_base: Path,
     outputs: frozenset[ArtifactKind], runner: SubprocessRunner,
     cancellation: CancellationToken | None, prompt: str | None,
+    on_stderr=None,
 ) -> None:
     if prompt and not _ascii(prompt):
         raise TranscriptionError(Stage.TRANSCRIBE, "Windows 版 whisper-cli 無法接收中文提示詞；請改用純英文提示詞。")
@@ -96,7 +107,7 @@ def _run_windows_whisper(
         )
         if any(not _ascii(arg) for arg in command[1:]):
             raise TranscriptionError(Stage.TRANSCRIBE, "Windows 版 whisper-cli 的參數必須使用純英文路徑與文字。")
-        _execute_whisper(command, runner, cancellation, cwd=work)
+        _execute_whisper(command, runner, cancellation, cwd=work, on_stderr=on_stderr)
         if cancellation is not None:
             cancellation.throw_if_cancelled(Stage.TRANSCRIBE.value)
         for kind in sorted(outputs, key=lambda item: item.value):
@@ -155,6 +166,7 @@ def build_whisper_command(
         str(threads),
         "--entropy-thold",
         str(ENTROPY_THRESHOLD),
+        "-pp",
     ]
     # 空字串視為未設定；有提示詞時保留 whisper.cpp 預設的文字脈絡上限。
     if prompt:
@@ -185,6 +197,7 @@ def run_whisper(
     runner: SubprocessRunner,
     cancellation: CancellationToken | None = None,
     prompt: str | None = None,
+    on_stderr=None,
 ) -> None:
     if is_windows():
         try:
@@ -192,6 +205,7 @@ def run_whisper(
                 whisper_cli=whisper_cli, model_path=model_path, audio_path=audio_path,
                 language=language, threads=threads, output_base=output_base,
                 outputs=outputs, runner=runner, cancellation=cancellation, prompt=prompt,
+                on_stderr=on_stderr,
             )
         except (OperationCancelled, TranscriptionError):
             raise
@@ -209,17 +223,19 @@ def run_whisper(
         prompt=prompt,
     )
     logger.info("transcribe stage starting: %s", output_base)
-    _execute_whisper(command, runner, cancellation)
+    _execute_whisper(command, runner, cancellation, on_stderr=on_stderr)
 
 
 def _execute_whisper(
     command: list[str], runner: SubprocessRunner,
-    cancellation: CancellationToken | None, *, cwd: Path | None = None,
+    cancellation: CancellationToken | None, *, cwd: Path | None = None, on_stderr=None,
 ) -> None:
     try:
         kwargs = {"cancellation": cancellation, "cancel_stage": Stage.TRANSCRIBE.value}
         if cwd is not None:
             kwargs["cwd"] = cwd
+        if on_stderr is not None and isinstance(runner, (DefaultSubprocessRunner, StreamingSubprocessRunner)):
+            kwargs["on_stderr"] = on_stderr
         result = runner.run(command, **kwargs)
     except OperationCancelled:
         raise
@@ -233,7 +249,7 @@ def _execute_whisper(
             cause=exc,
         ) from exc
     if result.returncode != 0:
-        diagnostic = bounded_tail((result.stderr or result.stdout).strip()) or None
+        diagnostic = bounded_tail(result.stderr.strip()) or None
         logger.error("whisper-cli failed exit=%s", result.returncode)
         raise TranscriptionError(
             Stage.TRANSCRIBE,

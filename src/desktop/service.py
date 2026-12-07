@@ -41,7 +41,7 @@ from src.desktop.jobs import (
 from src.desktop.segments import SegmentationError, write_job_segments
 from src.common.error_log import exception_log_summary
 from src.output_manager import SourceDescriptor, SourceKind, create_workspace, plan_workspace
-from src.platform_support import default_meeting_root, file_lock, find_executable, config_dir, data_dir, is_frozen, subprocess_window_flags, open_directory, taipei_timezone
+from src.platform_support import default_meeting_root, default_whisper_threads, file_lock, find_executable, config_dir, data_dir, is_frozen, subprocess_window_flags, open_directory, taipei_timezone
 from src.output_manager.workspace import exclusive_write_text
 from src.postprocessing.preparer import prepare_file
 from src.prompt_profiles import default_prompt_notes_dir, load_prompt_profiles
@@ -144,11 +144,13 @@ class DesktopService:
         self.settings = {
             "output_root": env.get("MEETING_RECORDS_DIR", str(default_meeting_root())),
             "whisper_root": str(whisper_root), "model": "medium", "language": "zh",
-            "threads": int(env.get("THREADS", os.cpu_count() or 4)),
+            "threads": int(env.get("THREADS", 0)),
         }
         self.settings.update(read_json(self.settings_path))
         if settings:
             self.settings.update(settings)
+        if self.settings.get("threads") == os.cpu_count():
+            self.settings["threads"] = 0
         try:
             cleanup_stale_work(self.root)
         except OSError as exc:
@@ -168,7 +170,8 @@ class DesktopService:
         ]
         profiles = [{"key": key, "label": value["label"], "available": bool(value.get("local_path"))}
                     for key, value in load_prompt_profiles().items() if key != "new"]
-        return {"settings": self.settings, "checks": checks, "profiles": profiles}
+        return {"settings": self.settings, "checks": checks, "profiles": profiles,
+                "auto_threads": default_whisper_threads()}
 
     def prompts_info(self) -> dict:
         return prompt_transfer.prompts_info(default_prompt_notes_dir())
@@ -204,13 +207,14 @@ class DesktopService:
     def save_settings(self, values: dict) -> dict:
         if values.get("model") not in {"tiny", "base", "small", "medium", "large-v3"}:
             raise ValueError("請選擇多語言模型。")
-        if not 1 <= int(values.get("threads", 0)) <= 256:
-            raise ValueError("執行緒必須介於 1 到 256。")
+        threads = int(values.get("threads") or 0)
+        if not 0 <= threads <= 256:
+            raise ValueError("執行緒請留空使用自動，或輸入 1 到 256。")
         for key in ("output_root", "whisper_root"):
             if not values.get(key, "").strip():
                 raise ValueError("資料夾路徑不可空白。")
             self.settings[key] = str(Path(values[key]).expanduser().resolve())
-        self.settings.update(model=values["model"], threads=int(values["threads"]), language="zh")
+        self.settings.update(model=values["model"], threads=threads, language="zh")
         atomic_json(self.settings_path, self.settings)
         return self.environment()
 
@@ -595,11 +599,12 @@ class DesktopService:
                     result = transcribe(TranscribeRequest(
                         audio_path=Path(meta["audio_path_for_core"]), language="zh", model=self.settings["model"],
                         model_path=root / f"models/ggml-{self.settings['model']}.bin", whisper_cli=whisper_cli,
-                        threads=int(self.settings["threads"]), output_dir=folder, stem=meta["safe_stem"],
+                        threads=int(self.settings["threads"] or default_whisper_threads()), output_dir=folder, stem=meta["safe_stem"],
                         ffmpeg=find_executable("ffmpeg", settings=self.settings) or Path("ffmpeg"),
                         outputs=frozenset({ArtifactKind.TXT, ArtifactKind.SRT, ArtifactKind.JSON}),
                     ), cancellation=cancellation,
-                        on_progress=lambda event: progress({"stage": event.stage.value, "status": event.status.value}))
+                        on_progress=lambda event: progress({"stage": event.stage.value, "status": event.status.value,
+                                                           "message": event.detail}))
                     state["warnings"] = list(result.warnings)
                 if cancellation:
                     cancellation.throw_if_cancelled("preclean")

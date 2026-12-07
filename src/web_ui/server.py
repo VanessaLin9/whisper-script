@@ -295,7 +295,7 @@ class RequestHandler(BaseHTTPRequestHandler):
                     service = self.server.service_factory()
                     result = service.save_settings({"output_root": str(output_root),
                                                     "whisper_root": str(model_folder().parent),
-                                                    "model": name, "threads": request.get("threads", os.cpu_count() or 4)})
+                                                    "model": name, "threads": 0})
                 self._json(200, {"ok": True, **result})
             elif path.startswith("/api/process/") and path.endswith("/cancel"):
                 job_id = path.split("/")[3]

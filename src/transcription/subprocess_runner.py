@@ -7,11 +7,12 @@ import os
 import signal
 import subprocess
 import sys
+import threading
 from collections import deque
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import IO, Protocol, TextIO
+from typing import Protocol, TextIO
 
 from src.common import CancellationToken, OperationCancelled
 from src.platform_support import subprocess_window_flags
@@ -41,6 +42,7 @@ class SubprocessRunner(Protocol):
         cwd: Path | None = None,
         cancellation: CancellationToken | None = None,
         cancel_stage: str = "transcribe",
+        on_stderr: Callable[[str], None] | None = None,
     ) -> CommandResult:
         """Run a command and return captured output without raising on non-zero."""
 
@@ -119,6 +121,7 @@ def _run_cancellable_popen(
     max_tail_chars: int,
     terminate_wait_seconds: float,
     process_factory: ProcessFactory,
+    on_stderr: Callable[[str], None] | None = None,
 ) -> CommandResult:
     if cancellation is not None:
         cancellation.throw_if_cancelled(cancel_stage)
@@ -127,11 +130,11 @@ def _run_cancellable_popen(
         "args": list(command),
         "cwd": cwd,
         "stdout": subprocess.PIPE,
-        "stderr": subprocess.STDOUT if stream else subprocess.PIPE,
+        "stderr": subprocess.PIPE,
         "text": True,
         "encoding": "utf-8",
         "errors": "replace",
-        "bufsize": 1 if stream else -1,
+        "bufsize": 1,
     }
     use_process_group = sys.platform != "win32"
     if use_process_group:
@@ -142,7 +145,8 @@ def _run_cancellable_popen(
     assert proc.stdout is not None
     stderr_pipe = proc.stderr
     tail = _BoundedCharTail(max_tail_chars)
-    captured_stdout = ""
+    stdout_tail = _BoundedCharTail(max_tail_chars)
+    stdout_error: list[BaseException] = []
     unregister = None
     cancelled = False
 
@@ -158,47 +162,39 @@ def _run_cancellable_popen(
     if cancellation is not None:
         unregister = cancellation.register_interrupt(_interrupt)
 
+    def drain_stdout() -> None:
+        try:
+            for chunk in iter(lambda: proc.stdout.read(4096), ""):
+                if not stream:
+                    stdout_tail.append(chunk)
+        except (OSError, ValueError) as exc:
+            if cancellation is None or not cancellation.is_cancelled():
+                stdout_error.append(exc)
+
+    stdout_thread = threading.Thread(target=drain_stdout, daemon=True)
+    stdout_thread.start()
+
     try:
-        if stream:
-            try:
-                _drain_stream_to_sink(
-                    proc.stdout,
-                    sink=sink,
-                    tail=tail,
-                    cancellation=cancellation,
-                    cancel_stage=cancel_stage,
-                )
-            except OperationCancelled:
-                cancelled = True
-                if proc.poll() is None:
-                    _escalate_terminate(
-                        proc,
-                        wait_seconds=terminate_wait_seconds,
-                        use_process_group=use_process_group,
-                    )
+        assert stderr_pipe is not None
+        try:
+            for line in stderr_pipe:
+                tail.append(line)
+                if stream:
+                    sink.write(line)
+                    sink.flush()
+                if on_stderr is not None:
+                    try:
+                        on_stderr(line)
+                    except Exception:
+                        logger.warning("無法解析轉錄進度，已略過。")
+        except (OSError, ValueError) as exc:
+            if cancellation is None or not cancellation.is_cancelled():
                 raise
-            returncode = proc.wait()
-            stderr_text = tail.text()
-            stdout_text = ""
-        else:
-            # Non-streaming: communicate can block; interrupt closes pipes via kill.
-            try:
-                if cancellation is not None:
-                    cancellation.throw_if_cancelled(cancel_stage)
-                out, err = proc.communicate()
-            except Exception:
-                if cancellation is not None and cancellation.is_cancelled():
-                    if proc.poll() is None:
-                        _escalate_terminate(
-                            proc,
-                            wait_seconds=terminate_wait_seconds,
-                            use_process_group=use_process_group,
-                        )
-                    raise OperationCancelled(stage=cancel_stage)
-                raise
-            returncode = proc.returncode if proc.returncode is not None else 0
-            captured_stdout = out or ""
-            stderr_text = bounded_tail(err or "", max_chars=max_tail_chars)
+        returncode = proc.wait()
+        stdout_thread.join(timeout=terminate_wait_seconds)
+        if stdout_error:
+            raise stdout_error[0]
+        stderr_text = tail.text()
 
         if cancellation is not None:
             cancellation.throw_if_cancelled(cancel_stage)
@@ -209,7 +205,7 @@ def _run_cancellable_popen(
             )
         return CommandResult(
             returncode=returncode,
-            stdout="" if stream else captured_stdout,
+            stdout="" if stream else stdout_tail.text(),
             stderr=stderr_text,
         )
     finally:
@@ -231,6 +227,7 @@ def _run_cancellable_popen(
                 stderr_pipe.close()
             except OSError:
                 pass
+        stdout_thread.join(timeout=terminate_wait_seconds)
 
 
 class DefaultSubprocessRunner:
@@ -254,23 +251,8 @@ class DefaultSubprocessRunner:
         cwd: Path | None = None,
         cancellation: CancellationToken | None = None,
         cancel_stage: str = "transcribe",
+        on_stderr: Callable[[str], None] | None = None,
     ) -> CommandResult:
-        if cancellation is None:
-            completed = subprocess.run(
-                list(command),
-                cwd=cwd,
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                check=False,
-                **subprocess_window_flags(),
-            )
-            return CommandResult(
-                returncode=completed.returncode,
-                stdout=completed.stdout or "",
-                stderr=completed.stderr or "",
-            )
         return _run_cancellable_popen(
             command,
             cwd=cwd,
@@ -281,6 +263,7 @@ class DefaultSubprocessRunner:
             max_tail_chars=self.max_tail_chars,
             terminate_wait_seconds=self.terminate_wait_seconds,
             process_factory=self._process_factory,
+            on_stderr=on_stderr,
         )
 
 
@@ -309,6 +292,7 @@ class StreamingSubprocessRunner:
         cwd: Path | None = None,
         cancellation: CancellationToken | None = None,
         cancel_stage: str = "transcribe",
+        on_stderr: Callable[[str], None] | None = None,
     ) -> CommandResult:
         return _run_cancellable_popen(
             command,
@@ -320,6 +304,7 @@ class StreamingSubprocessRunner:
             max_tail_chars=self.max_tail_chars,
             terminate_wait_seconds=self.terminate_wait_seconds,
             process_factory=self._process_factory,
+            on_stderr=on_stderr,
         )
 
 
@@ -349,27 +334,3 @@ class _BoundedCharTail:
 
     def text(self) -> str:
         return "".join(self._chunks)
-
-
-def _drain_stream_to_sink(
-    stream: IO[str],
-    *,
-    sink: TextIO,
-    tail: _BoundedCharTail,
-    cancellation: CancellationToken | None = None,
-    cancel_stage: str = "transcribe",
-) -> None:
-    while True:
-        if cancellation is not None:
-            cancellation.throw_if_cancelled(cancel_stage)
-        try:
-            chunk = stream.read(1024)
-        except Exception as exc:
-            if cancellation is not None and cancellation.is_cancelled():
-                raise OperationCancelled(stage=cancel_stage, cause=exc) from exc
-            raise
-        if chunk == "":
-            break
-        sink.write(chunk)
-        sink.flush()
-        tail.append(chunk)

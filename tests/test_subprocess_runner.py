@@ -53,7 +53,7 @@ class StreamingSubprocessRunnerTests(unittest.TestCase):
         script = (
             "import sys\n"
             "for i in range(200):\n"
-            "    sys.stdout.write(f'PROGRESS-{i:04d}\\n')\n"
+            "    sys.stdout.write(f'PRIVATE-{i:04d}\\n')\n"
             "    sys.stdout.flush()\n"
             "sys.stderr.write('ERR-TAIL\\n')\n"
             "sys.stderr.flush()\n"
@@ -63,14 +63,13 @@ class StreamingSubprocessRunnerTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0)
         self.assertEqual(result.stdout, "")
         live = sink.getvalue()
-        self.assertIn("PROGRESS-0000", live)
-        self.assertIn("PROGRESS-0199", live)
+        self.assertNotIn("PRIVATE-0000", live)
         self.assertIn("ERR-TAIL", live)
         self.assertLessEqual(len(result.stderr), 64)
         self.assertTrue(result.stderr.endswith("ERR-TAIL\n") or "ERR-TAIL" in result.stderr)
         # Retained buffer must not hold the full live stream.
-        self.assertNotIn("PROGRESS-0000", result.stderr)
-        self.assertLess(len(result.stderr), len(live))
+        self.assertNotIn("PRIVATE-0000", result.stderr)
+        self.assertEqual(result.stderr, live)
 
     def test_failure_diagnostic_observable_via_core(self) -> None:
         sink = io.StringIO()

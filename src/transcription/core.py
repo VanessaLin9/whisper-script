@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import logging
+import math
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -30,9 +32,17 @@ from .types import (
     TranscribeResult,
     TranscriptionError,
 )
-from .whisper import run_whisper
+from .whisper import parse_whisper_progress, run_whisper
 
 logger = logging.getLogger(__name__)
+
+
+def transcription_progress_detail(percent: int, elapsed_seconds: float) -> str:
+    detail = f"轉錄中 {percent}%"
+    if 0 < percent < 100 and elapsed_seconds >= 1:
+        minutes = math.ceil(elapsed_seconds * (100 - percent) / percent / 60)
+        detail += f"，估計還要約 {minutes} 分鐘"
+    return detail
 
 
 def _emit(
@@ -147,6 +157,18 @@ def transcribe(
         active_stage = Stage.TRANSCRIBE
         _throw_if_cancelled(cancellation, Stage.TRANSCRIBE)
         _emit(on_progress, Stage.TRANSCRIBE, ProgressStatus.STARTED)
+        transcribe_started = time.monotonic()
+        last_percent = -1
+
+        def whisper_stderr(line: str) -> None:
+            nonlocal last_percent
+            percent = parse_whisper_progress(line)
+            if percent is None or percent <= last_percent:
+                return
+            last_percent = percent
+            elapsed = time.monotonic() - transcribe_started
+            _emit(on_progress, Stage.TRANSCRIBE, ProgressStatus.PROGRESS,
+                  transcription_progress_detail(percent, elapsed))
         base = output_base(request)
         if not is_windows():
             for kind in request.outputs:
@@ -162,6 +184,7 @@ def transcribe(
             prompt=request.prompt,
             runner=active_runner,
             cancellation=cancellation,
+            on_stderr=whisper_stderr,
         )
         if is_windows():
             for kind in request.outputs:
