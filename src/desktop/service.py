@@ -47,7 +47,7 @@ from src.postprocessing.preparer import prepare_file
 from src.prompt_profiles import default_prompt_notes_dir, load_prompt_profiles
 from src.transcription.core import transcribe
 from src.transcription.types import ArtifactKind, TranscribeRequest, TranscriptionError
-from src.cuda_accelerator import detect_nvidia, package_folder, package_status, selected_backend, transcriptions_active
+from src.cuda_accelerator import detect_nvidia, package_folder, package_status, recommended_model, selected_backend, transcriptions_active
 
 REPO = Path(__file__).resolve().parents[2]
 TZ = taipei_timezone()
@@ -172,11 +172,25 @@ class DesktopService:
         profiles = [{"key": key, "label": value["label"], "available": bool(value.get("local_path"))}
                     for key, value in load_prompt_profiles().items() if key != "new"]
         detected = detect_nvidia()
+        status = package_status()
+        model = recommended_model(windows=is_windows(), detected=detected)
+        if not is_windows():
+            advice = "Mac 會自動使用 Metal。建議使用 medium 模型，不需要 CUDA 套件。"
+        elif not detected:
+            advice = "沒有偵測到 NVIDIA 顯卡。建議使用 small 模型；medium 在 CPU 上會明顯變慢。"
+        elif status == "損毀":
+            advice = "偵測到 NVIDIA，但 GPU 加速套件損毀。請在「環境與設定」移除後重新下載，並使用 medium 模型。"
+        elif status != "已安裝":
+            advice = "偵測到 NVIDIA，但尚未下載 GPU 加速套件。建議在「環境與設定」下載套件並使用 medium 模型。"
+        elif self.settings.get("accelerator") == "cpu":
+            advice = "偵測到 NVIDIA 且套件已安裝，但目前強制使用 CPU。若 GPU 運作正常，建議改成「自動使用 GPU」並使用 medium 模型。"
+        else:
+            advice = "偵測到 NVIDIA 且套件已安裝。建議自動使用 GPU 並使用 medium 模型。"
         return {"settings": self.settings, "checks": checks, "profiles": profiles,
-                "gpu": {"detected": detected, "package_status": package_status(),
+                "gpu": {"detected": detected, "package_status": status,
                         "backend": selected_backend(self.settings.get("accelerator", "auto"), detected=detected),
                         "offer": detected and not self.settings.get("gpu_offer_answered", False)},
-                "auto_threads": default_whisper_threads()}
+                "auto_threads": default_whisper_threads(), "recommended_model": model, "advice": advice}
 
     def prompts_info(self) -> dict:
         return prompt_transfer.prompts_info(default_prompt_notes_dir())
@@ -1174,8 +1188,8 @@ ACTION_REGISTRY = [
      "returns": ["actions", "name", "summary", "required", "optional", "returns", "read_only", "long_running", "cancellable"],
      "read_only": True, "long_running": False, "cancellable": False,
      "handler": "help"},
-    {"name": "environment", "summary": "檢查 Meeting Desk 的設定、模型、執行檔與提示詞。",
-     "required": {}, "optional": {}, "returns": ["settings", "checks", "profiles"],
+    {"name": "environment", "summary": "選模型與 GPU 前先呼叫。讀 gpu.detected（有無 NVIDIA）、gpu.package_status（未下載／已安裝／損毀）、gpu.backend、gpu.offer、settings.model／accelerator／threads、auto_threads、recommended_model 與 advice。Windows 有 NVIDIA：建議下載 GPU 加速套件並選 medium；沒有 NVIDIA：選 small；Mac：選 medium，會自動用 Metal。助理應直接給建議；更改設定或下載套件請使用者到「環境與設定」操作。",
+     "required": {}, "optional": {}, "returns": ["settings", "checks", "profiles", "gpu", "auto_threads", "recommended_model", "advice"],
      "read_only": True, "long_running": False, "cancellable": False, "handler": "environment"},
     {"name": "prompts_info", "summary": "取得本機提示詞目錄與可用提示詞數量（不透過 MCP）。",
      "required": {}, "optional": {}, "returns": ["path", "count"],
@@ -1199,7 +1213,7 @@ ACTION_REGISTRY = [
      "required": {}, "optional": {}, "returns": ["path", "count"],
      "read_only": False, "long_running": False, "cancellable": False, "handler": "open_prompts_dir"},
     {"name": "settings", "summary": "儲存並回傳 Meeting Desk 設定。",
-     "required": {"settings": "object"}, "optional": {}, "returns": ["settings", "checks", "profiles"],
+     "required": {"settings": "object"}, "optional": {}, "returns": ["settings", "checks", "profiles", "gpu", "auto_threads", "recommended_model", "advice"],
      "read_only": False, "long_running": False, "cancellable": False, "handler": "settings"},
     {"name": "list", "summary": "列出會議資料夾與目前處理狀態。",
      "required": {}, "optional": {}, "returns": ["meetings", "warnings"],

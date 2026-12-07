@@ -33,6 +33,26 @@ Windows 請把執行檔路徑改成 `<專案路徑>\\.venv\\Scripts\\python.exe`
 
 不接 MCP 也可以：助理依照[工作檔契約](llm-job-contract.md)讀取 `.llm_jobs` 的 inbox，將結果寫到 outbox，再由 Meeting Desk 驗證匯入。請勿直接覆寫原稿或清洗稿。
 
+## 給 AI 助理：怎麼幫使用者選
+
+轉錄前先呼叫 MCP `environment`，直接依下表給一個建議，不要請使用者研究模型與硬體。MCP 不開放 `settings` 或 GPU 套件下載工具；需要更動時，用一句話請使用者到「環境與設定」按「下載套件」或調整設定，不要自行開始下載。
+
+| 偵測結果 | 建議 |
+| --- | --- |
+| Windows 有 NVIDIA | 下載 GPU 加速套件並使用 medium；使用者拒絕下載時才改建議 small。 |
+| Windows 沒有 NVIDIA，只能用 CPU | 使用 small。medium 沒有顯卡加速會明顯變慢；只有使用者明確很在意準確度且能等待時才改選 medium。 |
+| Mac | 使用 medium；whisper-cli 自動用 Metal（Apple GPU），不用 CUDA 套件。 |
+
+讀 `gpu.detected` 判斷有無 NVIDIA；`gpu.package_status` 是「未下載／已安裝／損毀」；`gpu.backend` 是目前設定下預計使用的後端；`gpu.offer` 表示介面是否還會詢問下載。`recommended_model` 是依電腦選出的模型，`advice` 是可直接轉述的下一步。也要核對 `settings.model`、`settings.accelerator`（`auto`／`cpu`）、`settings.threads`（0 或空代表自動）與 `auto_threads`（自動值）。若目前設定與建議不同，清楚指出要在「環境與設定」改哪一項。
+
+「自動使用 GPU」是建議預設：有 NVIDIA 且套件已安裝時用 GPU，否則用 CPU。「改用 CPU」會強制用 CPU，只有 GPU 不穩或對照速度時才改。執行緒建議留空，自動取邏輯核心數一半、最多 8；除非使用者明確要求，無須更動。small 約 488 MB、較快；medium 約 1.5 GB、中文較準，但約需兩倍時間。一般會議不要主動建議 tiny、base 或 large-v3。
+
+GPU 套件從官方 whisper.cpp release 下載，約 736 MB，解壓後約 1.3 GB，下載前約需 2.1 GB 可用空間；存於 `%LOCALAPPDATA%\WhisperScript\accelerators\cuda\b5907\`。可在「環境與設定」下載或「移除套件」；轉錄中或下載中不能移除。下載可續傳並核對 SHA-256，不需另裝 CUDA Toolkit。多數情況照建議設定即可。
+
+轉錄中用 `transcribe_status` 讀進度百分比、估計剩餘時間和這次的 `backend`；畫面進度文字也會顯示後端。`backend` 會是「GPU（NVIDIA CUDA）」、「CPU」、「Mac（Metal）」或「GPU 失敗，已改用 CPU 完成」。最後一種表示結果仍可用，不必重跑；之後可建議更新 NVIDIA 驅動（CUDA 12.4 需 551.61 以上），或暫時在設定改用 CPU，不必重裝程式。若要核對執行紀錄，在「環境與設定」按「開啟 log 資料夾」，Windows 路徑是 `%LOCALAPPDATA%\WhisperScript\logs\`。stderr 需出現 `whisper_backend_init_gpu: using CUDA<數字> backend` 才算真的用 GPU；只有 `ggml_cuda_init: found … CUDA devices` 或 `use gpu = 1` 不夠。不要把逐字稿貼進聊天。
+
+遇到空間不足，請使用者清出空間後重試；模型或套件都會先檢查空間。下載中斷就重新開啟續傳；SHA-256 驗證失敗或檔案不完整，移除後重新下載。會議根目錄若在 OneDrive 同步的「文件」裡，清理暫存可能被鎖住而顯示失敗，即使逐字稿已產生；建議改到非 OneDrive 路徑。「轉錄警告」表示同一句重複太多次，後段可能沒轉出來；請檢查並換模型或再轉一次，會議不會被標成失敗。SmartScreen 可先核對 SHA-256，再按「其他資訊」→「仍要執行」。其他錯誤請照畫面的白話下一步處理。
+
 ## 建立與搬移自己的提示詞
 
 在網頁工作台按「提示詞」，可以查看提示詞數量與實際目錄。沒有提示詞時，工作台會提供「用範例開始」「從舊電腦匯入」「自己在資料夾新增」三個選項。範例是通用的清洗指示；建立後請開啟提示詞資料夾，用文字編輯器改寫內容，再按「重新整理提示詞」。新建 Markdown 建議以完整的 `---` front matter 開頭，包含 `key` 與 `title`；舊版沒有 front matter 或開頭區塊未結束的筆記也可搬移，會比照 App 以檔名作 key 與標題並補上欄位。搬移使用的 key 限 1–64 個字元，可用 Unicode 字母與數字（含中日韓文字）、空白、底線或連字號，保留原本大小寫及寫法。不可含路徑分隔符號、控制字元或 Windows 禁用字元；開頭或結尾不可有空白或句點，也不可為 `..`。`new`、`con`、`prn`、`aux`、`nul`、`com1`–`com9`、`lpt1`–`lpt9` 不分大小寫皆不接受。撞名以 NFC 正規化後的大小寫折疊結果比對；另存新名稱也遵守 64 字元上限。

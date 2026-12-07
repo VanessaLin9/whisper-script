@@ -19,6 +19,18 @@ Windows 10／11 64 位元。建議至少 8 GB 記憶體與 4 GB 可用硬碟空�
 
 Windows 有 NVIDIA 顯卡時，可在「環境與設定」下載 GPU 加速套件。套件從 [whisper.cpp 官方 GitHub release](https://github.com/ggml-org/whisper.cpp)直接下載，Meeting Desk 不重新包裝或散布。套件含 NVIDIA CUDA runtime、cuBLAS、NVRTC 的 `cudart64_12.dll`、`cublas64_12.dll`、`cublasLt64_12.dll`、`nvrtc64_120_0.dll`、`nvrtc-builtins64_124.dll`，均屬 [NVIDIA CUDA Toolkit EULA](https://docs.nvidia.com/cuda/eula/index.html) Attachment A 可再散布元件。需要 NVIDIA 驅動 551.61 以上，不需安裝 CUDA Toolkit。未下載或 GPU 執行失敗時會用安裝檔內建的 CPU 版轉錄。
 
+## 轉錄設定怎麼選
+
+| 電腦現況 | 直接照做 |
+| --- | --- |
+| Windows 偵測到 NVIDIA | 在「環境與設定」下載 GPU 加速套件，模型選 medium；若不想下載套件，選 small。 |
+| Windows 沒偵測到 NVIDIA | 模型選 small。medium 仍可選，但沒有顯卡加速，轉錄會明顯變慢；只有很在意準確度且願意等待時才選。 |
+| Mac | 模型選 medium；whisper-cli 會自動使用 Metal（Apple GPU），不需要 CUDA 套件。 |
+
+轉錄方式建議保留「自動使用 GPU」：Windows 有 NVIDIA 且套件已安裝就用 GPU，其餘情況用 CPU。「改用 CPU」即使套件已安裝也會強制用 CPU，僅在 GPU 不穩或要對照速度時使用。執行緒建議留空，自動使用邏輯核心數的一半、最多 8 個。small 約 488 MB、較快；medium 約 1.5 GB、中文較準，約需兩倍時間。一般會議依上表選即可。
+
+GPU 套件來自 whisper.cpp 官方 release，下載約 736 MB、解壓後約 1.3 GB，下載前約需 2.1 GB 可用空間。套件位於 `%LOCALAPPDATA%\WhisperScript\accelerators\cuda\b5907\`，可在「環境與設定」下載或移除；轉錄中或下載中不能移除。下載可續傳，完成會核對 SHA-256，不需另外安裝 CUDA Toolkit。
+
 ## 安裝與啟動
 
 1. 從上方連結下載安裝檔並執行。第一版沒有程式碼簽章；若 SmartScreen 顯示「Windows 已保護您的電腦」，請先核對雜湊，再按「其他資訊」→「仍要執行」。
@@ -41,7 +53,17 @@ Get-FileHash .\MeetingDesk-Setup-win64.exe -Algorithm SHA256
 
 ## 常見問題
 
-**首次下載中斷怎麼辦？** 重新開啟後可續傳；校驗失敗時請重試並確認硬碟空間。
+**空間不足或下載中斷怎麼辦？** 模型和 GPU 套件下載前都會先檢查空間；先清出空間再重試。下載中斷後重新開啟可續傳。
+
+**SHA-256 驗證失敗或檔案不完整怎麼辦？** 在「環境與設定」移除損毀套件後重新下載；模型則在工作台刪除後重新下載。
+
+**GPU 失敗後怎麼辦？** 若顯示「GPU 失敗，已改用 CPU 完成」，這次結果仍可用，不必重跑。之後可更新 NVIDIA 驅動至 551.61 以上，或暫時在「環境與設定」改用 CPU，不必重裝程式。
+
+**出現「轉錄警告」怎麼辦？** 同一句重複太多次時，後段可能沒有轉出來；請檢查結果，必要時換模型或再轉一次。會議不會被標成失敗。
+
+**會議資料夾在 OneDrive 同步的「文件」裡怎麼辦？** OneDrive 可能在清理暫存時鎖住檔案，使畫面顯示失敗，即使逐字稿已產生。請把會議資料根目錄改到非 OneDrive 路徑。
+
+**SmartScreen 阻擋安裝怎麼辦？** 先核對 Release 的 SHA-256，再按「其他資訊」→「仍要執行」。其他錯誤訊息會用白話說明，照畫面上的下一步做。
 
 **可以在 Windows 直接錄音嗎？** 第一版請先用其他工具錄音，再將音檔匯入 Meeting Desk。
 

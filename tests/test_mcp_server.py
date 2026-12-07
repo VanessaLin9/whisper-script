@@ -39,6 +39,15 @@ class MCPRegistryTests(unittest.TestCase):
                      "prompts_info", "export_prompts", "import_prompts", "create_prompt_template", "open_prompts_dir"}:
             self.assertNotIn(name, [spec["name"] for spec in specs])
 
+    def test_environment_description_and_returns(self):
+        spec = {item['name']: item for item in action_tool_specs()}['environment']
+        for phrase in ('先呼叫', 'NVIDIA', 'medium', 'small', 'Metal', 'gpu.package_status', 'auto_threads'):
+            self.assertIn(phrase, spec['description'])
+        self.assertIn('recommended_model', spec['action']['returns'])
+        self.assertIn('advice', spec['action']['returns'])
+        settings = next(item for item in ACTION_REGISTRY if item['name'] == 'settings')
+        self.assertIn('gpu', settings['returns'])
+
     def test_schema_types_defaults_and_annotations(self):
         specs = {spec["name"]: spec for spec in action_tool_specs()}
         jobs = specs["list_jobs"]["inputSchema"]

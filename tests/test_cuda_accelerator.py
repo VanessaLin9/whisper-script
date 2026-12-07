@@ -241,6 +241,22 @@ class CudaTests(unittest.TestCase):
         self.assertIn("'/api/gpu/remove'", source)
         self.assertIn("find(event=>event.status==='backend')", source)
 
+    def test_environment_model_advice_by_detection(self):
+        with patch.dict(os.environ, {'WHISPER_SCRIPT_CONFIG_DIR': str(self.root / 'config'),
+                                     'WHISPER_SCRIPT_DATA_DIR': str(self.root / 'data'),
+                                     'MEETING_RECORDS_DIR': str(self.root / 'meetings')}), \
+             patch('src.desktop.service.is_windows', return_value=True), \
+             patch('src.desktop.service.package_status', return_value='未下載'):
+            service = DesktopService(repo=self.root, settings={'output_root': str(self.root / 'meetings')})
+            with patch('src.desktop.service.detect_nvidia', return_value=True):
+                environment = service.environment()
+                self.assertEqual(environment['recommended_model'], 'medium')
+                self.assertIn('下載套件', environment['advice'])
+            with patch('src.desktop.service.detect_nvidia', return_value=False):
+                environment = service.environment()
+                self.assertEqual(environment['recommended_model'], 'small')
+                self.assertIn('沒有偵測到 NVIDIA', environment['advice'])
+
     def test_selection_and_log(self):
         cuda._gpu_unavailable = False
         self.assertEqual(cuda.recommended_model(windows=True, detected=True), 'medium')
