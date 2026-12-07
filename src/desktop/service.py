@@ -7,10 +7,13 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
+import re
 import shutil
 import subprocess
 import tempfile
+import time
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
@@ -36,18 +39,43 @@ from src.desktop.jobs import (
     validated_outbox_file,
 )
 from src.desktop.segments import SegmentationError, write_job_segments
+from src.common.error_log import exception_log_summary
 from src.output_manager import SourceDescriptor, SourceKind, create_workspace, plan_workspace
-from src.platform_support import default_meeting_root, file_lock, find_executable, config_dir, is_frozen, subprocess_window_flags, open_directory, taipei_timezone
+from src.platform_support import default_meeting_root, file_lock, find_executable, config_dir, data_dir, is_frozen, subprocess_window_flags, open_directory, taipei_timezone
 from src.output_manager.workspace import exclusive_write_text
 from src.postprocessing.preparer import prepare_file
 from src.prompt_profiles import default_prompt_notes_dir, load_prompt_profiles
 from src.transcription.core import transcribe
-from src.transcription.types import ArtifactKind, TranscribeRequest
+from src.transcription.types import ArtifactKind, TranscribeRequest, TranscriptionError
 
 REPO = Path(__file__).resolve().parents[2]
 TZ = taipei_timezone()
 AUDIO_EXTENSIONS = {".m4a", ".mp3", ".wav", ".aac", ".flac", ".aiff", ".aif", ".mp4", ".caf", ".ogg"}
 STATE_NAME = "desktop_state.json"
+logger = logging.getLogger(__name__)
+_WORK_NAME = re.compile(r"\.whisper-work-[0-9a-f]{32}")
+_STALE_SECONDS = 24 * 60 * 60
+_GENERIC_TRANSCRIPTION_ERROR = "處理未完成。請檢查音檔、模型與磁碟空間後重試。"
+
+
+def transcription_error_message(exc: Exception) -> str:
+    if isinstance(exc, OperationCancelled):
+        return "轉錄已取消。"
+    message = exc.message if isinstance(exc, TranscriptionError) else str(exc)
+    if (isinstance(exc, (TranscriptionError, ValueError))
+            and re.search(r"[\u3400-\u9fff]", message)
+            and not re.search(r"WinError|Access is denied", message, re.IGNORECASE)
+            and not (isinstance(exc, TranscriptionError) and exc.cause
+                     and str(exc.cause) and str(exc.cause) in message)):
+        return message
+    return _GENERIC_TRANSCRIPTION_ERROR
+
+
+def _cleanup_warning(message: str, exc: OSError) -> None:
+    summary = exception_log_summary(exc)
+    logger.warning("%s（%s）", message, summary)
+    if is_frozen():
+        logging.getLogger("meeting_desk.launch").warning("%s（%s）", message, summary)
 
 
 def digest(path: Path) -> str:
@@ -78,8 +106,33 @@ def atomic_json(path: Path, payload: dict) -> None:
 
 @contextmanager
 def meeting_lock(folder: Path):
-    with file_lock(folder / ".desktop.lock"):
+    key = hashlib.sha256(os.fsencode(folder.resolve())).hexdigest()
+    with file_lock(data_dir(REPO) / "locks" / f"{key}.lock"):
         yield
+
+
+def cleanup_stale_work(root: Path) -> None:
+    cutoff = time.time() - _STALE_SECONDS
+    local = data_dir(REPO) / "transcription"
+    locations = [local]
+    if root.is_dir():
+        locations.extend(path for path in root.iterdir() if path.is_dir() and not path.is_symlink())
+    for location in locations:
+        if not location.is_dir():
+            continue
+        for path in location.iterdir():
+            if not (_WORK_NAME.fullmatch(path.name) and path.is_dir() and not path.is_symlink()
+                    or path.name == ".desktop.lock" and path.is_file() and not path.is_symlink()):
+                continue
+            try:
+                if location == local and path.stat().st_mtime > cutoff:
+                    continue
+                if path.is_dir():
+                    shutil.rmtree(path)
+                else:
+                    path.unlink()
+            except OSError as exc:
+                _cleanup_warning("舊暫存清理失敗", exc)
 
 
 class DesktopService:
@@ -96,6 +149,10 @@ class DesktopService:
         self.settings.update(read_json(self.settings_path))
         if settings:
             self.settings.update(settings)
+        try:
+            cleanup_stale_work(self.root)
+        except OSError as exc:
+            _cleanup_warning("舊暫存檢查失敗", exc)
 
     @property
     def root(self) -> Path:
@@ -547,7 +604,8 @@ class DesktopService:
                 state.update(status="prepared", raw_hash=digest(paths["raw"]), prepared_hash=digest(paths["prepared"]))
                 attempt["outcome"] = "completed"
             except Exception as exc:
-                state.update(status="cancelled" if isinstance(exc, OperationCancelled) else "failed", error=str(exc))
+                state.update(status="cancelled" if isinstance(exc, OperationCancelled) else "failed",
+                             error=transcription_error_message(exc))
                 attempt["outcome"] = state["status"]
                 raise
             finally:

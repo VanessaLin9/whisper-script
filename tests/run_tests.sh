@@ -30,6 +30,7 @@ PYTHONPATH="$ROOT" python3 tests/test_drive_downloader.py -v
 PYTHONPATH="$ROOT" python3 tests/test_drive_workflow.py -v
 PYTHONPATH="$ROOT" python3 tests/test_drive_workflow_cli.py -v
 PYTHONPATH="$ROOT" python3 tests/test_transcription_core.py -v
+PYTHONPATH="$ROOT" python3 tests/test_error_log.py -v
 PYTHONPATH="$ROOT" python3 tests/test_windows_whisper_paths.py -v
 PYTHONPATH="$ROOT" python3 tests/test_transcription_cli.py -v
 PYTHONPATH="$ROOT" python3 tests/test_workflow_cli.py -v

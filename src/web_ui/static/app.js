@@ -254,6 +254,7 @@ async function saveEdit() {
 }
 async function startProcess() {
   if(!selected||!await ask('開始轉錄','確認開始轉錄與預清洗？')) return;
+  notify('');
   const data=await api('/api/process',{action:'process',folder:selected.id}); processId=data.id;
   $('progressBar').hidden=false; $('progress').textContent='準備轉錄…'; syncBusy(); pollProcess();
 }
@@ -264,7 +265,7 @@ async function pollProcess() {
     const latest=data.events?.at(-1); $('progress').textContent=latest?(progressLabels[latest.stage]||latest.message||'處理中…'):'處理中…';
     if(!data.done) { setTimeout(pollProcess,800); return; }
     processId=null; $('progressBar').hidden=true; syncBusy();
-    if(!data.result.ok) throw new Error(data.result.error||'轉錄失敗。');
+    if(!data.result.ok) throw new Error(data.result.error||'處理未完成。請檢查音檔、模型與磁碟空間後重試。');
     await loadMeetings(); if(selected?.prepared) await loadPreview('prepared');
     notify('轉錄與預清洗完成。選擇提示詞，即可準備 LLM 交接。','success');
     if(selected?.prepared&&!(environment?.profiles||[]).some(profile=>profile.available)) {

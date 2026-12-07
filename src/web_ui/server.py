@@ -14,7 +14,8 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from src.common.cancellation import CancellationController, OperationCancelled
-from src.desktop.service import DesktopService, dispatch
+from src.common.error_log import exception_log_summary
+from src.desktop.service import DesktopService, dispatch, transcription_error_message
 from src.platform_support import data_dir, documents_dir, show_in_folder, is_frozen
 from src.model_download import ModelDownloader, dependencies, model_path, model_folder, verified_model, verification_path
 
@@ -76,9 +77,10 @@ class WebServer(ThreadingHTTPServer):
                 outcome = {"type": "result", "ok": True, **result}
             except Exception as exc:
                 if is_frozen():
-                    logging.getLogger("meeting_desk.launch").error("轉錄失敗：%s", type(exc).__name__)
+                    logging.getLogger("meeting_desk.launch").error("轉錄失敗：%s", exception_log_summary(exc))
                 outcome = {"type": "result", "ok": False,
-                           "cancelled": isinstance(exc, OperationCancelled), "error": str(exc)}
+                           "cancelled": isinstance(exc, OperationCancelled),
+                           "error": transcription_error_message(exc)}
             with self.process_lock:
                 state["result"] = outcome
                 state["done"] = True
@@ -311,6 +313,6 @@ class RequestHandler(BaseHTTPRequestHandler):
             self._json(400, {"type": "result", "ok": False, "error": str(exc)})
         except Exception as exc:
             if is_frozen():
-                logging.getLogger("meeting_desk.launch").error("請求失敗：%s", type(exc).__name__)
+                logging.getLogger("meeting_desk.launch").error("請求失敗：%s", exception_log_summary(exc))
             self._json(500, {"type": "result", "ok": False,
                              "cancelled": isinstance(exc, OperationCancelled), "error": str(exc)})
