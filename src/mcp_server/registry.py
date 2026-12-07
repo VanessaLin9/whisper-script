@@ -97,6 +97,8 @@ def validate_json_schema(schema: dict[str, Any], value: Any, path: str = "$") ->
         return [f"{path} 必須是 {type_name}。"]
 
     errors: list[str] = []
+    if "enum" in schema and value not in schema["enum"]:
+        errors.append(f"{path} 請選 {'、'.join(map(str, schema['enum']))}。")
     if type_name == "integer" and not schema.get("minimum", value) <= value <= schema.get("maximum", value):
         errors.append(f"{path} 超出允許範圍。")
     if type_name == "object":
@@ -176,3 +178,10 @@ def transcription_tool_specs() -> list[dict[str, Any]]:
              "annotations": {"readOnlyHint": read_only, "destructiveHint": False,
                              "idempotentHint": name != "transcribe_start"}}
             for name, description, properties, required, read_only in definitions]
+
+
+def open_settings_tool_spec() -> dict[str, Any]:
+    return {"name": "open_settings",
+            "description": "只開啟並提示 Meeting Desk 的環境與設定，不下載套件，也不修改設定。建議下載 GPU 套件或請使用者查看模型、執行緒時，先呼叫此工具，再轉述 message，請使用者按亮起來的按鈕；不要請使用者自己找選單，也不要替使用者下載。",
+            "inputSchema": {"type": "object", "properties": {"section": {"type": "string", "enum": ["gpu", "model", "threads"], "default": "gpu"}}, "required": [], "additionalProperties": False},
+            "annotations": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True}}

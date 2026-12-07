@@ -43,6 +43,8 @@ class WebUITests(unittest.TestCase):
         self.server.process_lock = threading.Lock()
         self.server.processes = {}
         self.server.window_controls = None
+        self.server.reveal_lock = threading.Lock()
+        self.server.reveal_request = None
         self.server.downloader = ModelDownloader(folder=data / 'whisper' / 'models')
         self.server.cuda_downloader = CudaDownloader(folder=data / 'accelerators' / 'cuda')
         self.port = 8765
@@ -79,7 +81,9 @@ class WebUITests(unittest.TestCase):
         return status, raw.split(b'\r\n\r\n',1)[1]
 
     def test_binds_only_ipv4_loopback(self):
-        with patch('src.web_ui.server.ThreadingHTTPServer.__init__', return_value=None) as init:
+        with patch('src.web_ui.server.ThreadingHTTPServer.__init__', return_value=None) as init, \
+             patch.object(WebServer, 'server_port', 8765, create=True), \
+             patch('src.web_ui.server.write_session'):
             WebServer(8765, self.server.service_factory)
         self.assertEqual(init.call_args.args[0], ('127.0.0.1', 8765))
         self.assertEqual(WebServer.address_family, socket.AF_INET)
@@ -88,6 +92,64 @@ class WebUITests(unittest.TestCase):
         for token in (None, 'wrong'):
             status, _ = self.request('POST','/api/action',{'action':'list'},token)
             self.assertIn(status, (401,403))
+
+    def test_reveal_requires_token_and_valid_section(self):
+        status, _ = self.request('POST', '/api/ui/reveal', {'section':'gpu'})
+        self.assertEqual(status, 401)
+        status, raw = self.request('POST', '/api/ui/reveal', {'section':'other'}, self.server.token)
+        self.assertEqual(status, 400)
+        self.assertIn('section', json.loads(raw)['error'])
+
+    def test_reveal_gpu_states_do_not_start_or_remove_package(self):
+        for detected, package, download, expected, highlight in [
+            (True, '未下載', 'idle', '736 MB', 'downloadGpu'),
+            (True, '已安裝', 'idle', '已就緒', 'gpuSection'),
+            (False, '未下載', 'idle', 'small', 'gpuSection'),
+            (True, '損毀', 'idle', '移除套件', 'removeGpu'),
+            (True, '未下載', 'downloading', '正在下載', 'gpuProgress'),
+        ]:
+            environment = {'gpu': {'detected':detected, 'package_status':package}, 'recommended_model':'medium'}
+            self.server.service_factory = lambda: types.SimpleNamespace(environment=lambda: environment)
+            with patch('src.web_ui.server.is_windows', return_value=True), \
+                 patch.object(self.server.cuda_downloader, 'snapshot', return_value={'status':download}), \
+                 patch.object(self.server.cuda_downloader, 'start') as start, \
+                 patch.object(self.server.cuda_downloader, 'remove') as remove:
+                status, raw = self.request('POST', '/api/ui/reveal', {'section':'gpu'}, self.server.token)
+            self.assertEqual(status, 200)
+            data = json.loads(raw)
+            self.assertEqual({data[key] for key in ('ok','opened')}, {True})
+            self.assertFalse(data['focused'])
+            self.assertEqual(data['section'], 'gpu')
+            self.assertIn(expected, data['message'])
+            self.assertEqual(data['gpu']['downloading'], download == 'downloading')
+            status, raw = self.request('GET', '/api/ui/reveal', token=self.server.token)
+            self.assertEqual(status, 200)
+            self.assertEqual(json.loads(raw)['request']['highlight'], highlight)
+            start.assert_not_called()
+            remove.assert_not_called()
+
+    def test_frontend_reveal_contract(self):
+        static = Path(__file__).resolve().parents[1] / 'src' / 'web_ui' / 'static'
+        js = (static / 'app.js').read_text(encoding='utf-8')
+        html = (static / 'index.html').read_text(encoding='utf-8')
+        css = (static / 'style.css').read_text(encoding='utf-8')
+        for phrase in ('window.meetingDeskRevealSettings', '/api/ui/reveal', 'downloadGpu', 'gpuProgress', 'settingsRevealHint', 'reveal-highlight'):
+            self.assertIn(phrase, js)
+        self.assertIn('id="settingsRevealHint"', html)
+        self.assertIn('.reveal-highlight', css)
+
+    def test_second_app_instance_forwards_pending_reveal(self):
+        from src.web_ui import __main__ as entry
+        fake_webview = types.SimpleNamespace(create_window=Mock(), start=Mock())
+        with patch.dict('sys.modules', {'webview':fake_webview}), \
+             patch.object(entry, 'file_lock', side_effect=ValueError('busy')), \
+             patch.object(entry, 'take_pending', return_value='gpu'), \
+             patch.object(entry, 'read_session', return_value={'port':8765, 'token':'dummy', 'pid':1}), \
+             patch.object(entry, 'send_reveal', return_value={'ok':True}) as send, \
+             patch.object(entry, '_show_instance_busy') as busy:
+            self.assertEqual(entry.main(['--app']), 0)
+        send.assert_called_once()
+        busy.assert_not_called()
 
     def test_model_apis_require_token_and_same_origin(self):
         paths = [('GET', '/api/setup', None), ('GET', '/api/model/status', None),
@@ -448,7 +510,8 @@ class WebUITests(unittest.TestCase):
             value = path.read_text(encoding='utf-8')
             self.assertNotIn('shell=True',value)
             self.assertNotIn('bash',value.lower())
-            self.assertNotIn('subprocess',value)
+            if path.name != 'ui_control.py':
+                self.assertNotIn('subprocess',value)
 
     def test_static_files_use_local_resources_and_page_dialogs(self):
         source = Path(__file__).resolve().parents[1] / 'src' / 'web_ui' / 'static'

@@ -10,6 +10,34 @@ let setup = null, wizardPage = 0, wizardMode = 'first', wizardModel = 'medium', 
 const progressLabels = {validate_input:'檢查音訊',check_outputs:'檢查輸出',normalize:'準備音訊',transcribe:'Whisper 正在轉錄',validate_artifacts:'檢查逐字稿',cleanup:'整理產物',preclean:'整理逐字稿段落'};
 const kindLabels = {raw:'原始稿',prepared:'預清洗稿',corrected:'人工訂正',cleaned:'清洗稿',srt:'時間軸'};
 const actionButtons = ['promptsButton','guideTemplate','guideImport','guideFolder','openPromptsDir','createTemplate','refreshPrompts','exportPrompts','applyExportPrompts','previewPrompts','applyPrompts','refresh','openImport','welcomeImport','rename','showFolder','process','handoffClean','importJob','importCleaned','review','handoffNotes','importNotes','edit','jobsToggle','refreshJobs','settingsButton','inspect','importAudio','saveRename','saveSettings','downloadGpu','cancelGpu','removeGpu','saveEdit','submitCleaned','copyFolder'];
+let revealTimer = null;
+window.meetingDeskRevealSettings = async function(section='gpu') {
+  try {
+    const pending = await api('/api/ui/reveal');
+    const request = pending.request;
+    if (!request) return;
+    await refreshSetup();
+    await loadEnvironment();
+    if (!$('settingsDialog').open) openDialog('settingsDialog');
+    const target = $(request.highlight);
+    if (!target) return;
+    if (request.highlight === 'gpuProgress') {
+      const state = await api('/api/gpu/status');
+      $('gpuProgress').hidden = false;
+      $('gpuProgress').value = Math.round(100 * (state.downloaded || 0) / (state.total || 1));
+    }
+    document.querySelectorAll('.reveal-highlight').forEach(node=>node.classList.remove('reveal-highlight'));
+    target.scrollIntoView({behavior:'smooth',block:'center'});
+    target.classList.add('reveal-highlight');
+    target.insertAdjacentElement('afterend',$('settingsRevealHint'));
+    $('settingsRevealHint').textContent = request.message;
+    $('settingsRevealHint').hidden = false;
+    clearTimeout(revealTimer);
+    revealTimer = setTimeout(()=>{target.classList.remove('reveal-highlight');$('settingsRevealHint').hidden=true;},5000);
+    if (request.section === 'gpu') pollGpu().catch(()=>{});
+  } catch(e) { notify(e.message,'error'); }
+};
+if (token) setInterval(()=>window.meetingDeskRevealSettings('gpu'),1200);
 window.meetingDeskConfirmClose = async () => {
   try {
     if(processId && !await ask('關閉 Meeting Desk','轉錄仍在進行。要取消轉錄並關閉視窗嗎？',{danger:true,yes:'取消並關閉'})) {
@@ -363,7 +391,8 @@ async function pollGpu(){
   if(gpuPollTimer){clearTimeout(gpuPollTimer);gpuPollTimer=null;}
   const state=await api('/api/gpu/status');
   $('gpuPackageStatus').textContent='套件狀態：'+(state.status==='downloading'||state.status==='extracting'?state.status==='extracting'?'正在解壓':'下載中 '+Math.round(100*(state.downloaded||0)/(state.total||1))+'%':state.package_status);
-  $('gpuProgress').hidden=state.status!=='downloading'; $('gpuProgress').value=Math.round(100*(state.downloaded||0)/(state.total||1));
+  $('gpuProgress').hidden=!['downloading','extracting'].includes(state.status); $('gpuProgress').value=Math.round(100*(state.downloaded||0)/(state.total||1));
+  $('downloadGpu').disabled=['downloading','extracting'].includes(state.status)||!environment?.gpu?.detected||state.package_status==='已安裝';
   $('cancelGpu').hidden=!['downloading','extracting'].includes(state.status);
   if(['downloading','extracting'].includes(state.status))gpuPollTimer=setTimeout(()=>pollGpu().catch(e=>notify(e.message,'error')),700);
   else if(state.status==='failed')notify('GPU 加速套件下載失敗，可以稍後在「環境與設定」重試；這次會先用 CPU 轉錄。'+(state.error||''),'error');

@@ -35,7 +35,9 @@ Windows 請把執行檔路徑改成 `<專案路徑>\\.venv\\Scripts\\python.exe`
 
 ## 給 AI 助理：怎麼幫使用者選
 
-轉錄前先呼叫 MCP `environment`，直接依下表給一個建議，不要請使用者研究模型與硬體。MCP 不開放 `settings` 或 GPU 套件下載工具；需要更動時，用一句話請使用者到「環境與設定」按「下載套件」或調整設定，不要自行開始下載。
+轉錄前先呼叫 MCP `environment`，直接依下表給一個建議，不要請使用者研究模型與硬體。MCP 不開放 `settings` 或 GPU 套件下載工具；需要更動時，先呼叫唯讀的 `open_settings`（`section=gpu`、`model` 或 `threads`），再轉述 `message`，請使用者按畫面亮起來的按鈕或欄位。助理不會自行下載或儲存設定。
+
+`open_settings` 透過只限本機的控制通道找到正在執行的工作台；尚未開啟時會嘗試啟動，並保留提示等畫面出現。回傳的 `opened` 表示介面是否已連上，`focused` 表示是否成功送出聚焦要求，另有 `gpu.detected`、`gpu.package_status`、`gpu.downloading`、`recommended_model` 與可直接轉述的 `message`。工作台將暫時標亮相關控制項。控制通道的 session 檔存於本機資料目錄，Unix 權限設為 0600；Windows 權限仍受使用者資料目錄的 ACL 限制。關閉服務時會清除 session 檔，失效的行程資訊不會使用。
 
 | 偵測結果 | 建議 |
 | --- | --- |
@@ -43,7 +45,7 @@ Windows 請把執行檔路徑改成 `<專案路徑>\\.venv\\Scripts\\python.exe`
 | Windows 沒有 NVIDIA，只能用 CPU | 使用 small。medium 沒有顯卡加速會明顯變慢；只有使用者明確很在意準確度且能等待時才改選 medium。 |
 | Mac | 使用 medium；whisper-cli 自動用 Metal（Apple GPU），不用 CUDA 套件。 |
 
-讀 `gpu.detected` 判斷有無 NVIDIA；`gpu.package_status` 是「未下載／已安裝／損毀」；`gpu.backend` 是目前設定下預計使用的後端；`gpu.offer` 表示介面是否還會詢問下載。`recommended_model` 是依電腦選出的模型，`advice` 是可直接轉述的下一步。也要核對 `settings.model`、`settings.accelerator`（`auto`／`cpu`）、`settings.threads`（0 或空代表自動）與 `auto_threads`（自動值）。若目前設定與建議不同，清楚指出要在「環境與設定」改哪一項。
+讀 `gpu.detected` 判斷有無 NVIDIA；`gpu.package_status` 是「未下載／已安裝／損毀」；`gpu.backend` 是目前設定下預計使用的後端；`gpu.offer` 表示介面是否還會詢問下載。`recommended_model` 是依電腦選出的模型，`advice` 是可直接轉述的下一步。也要核對 `settings.model`、`settings.accelerator`（`auto`／`cpu`）、`settings.threads`（0 或空代表自動）與 `auto_threads`（自動值）。若目前設定與建議不同，呼叫 `open_settings` 標亮該欄位，清楚說明建議。
 
 「自動使用 GPU」是建議預設：有 NVIDIA 且套件已安裝時用 GPU，否則用 CPU。「改用 CPU」會強制用 CPU，只有 GPU 不穩或對照速度時才改。執行緒建議留空，自動取邏輯核心數一半、最多 8；除非使用者明確要求，無須更動。small 約 488 MB、較快；medium 約 1.5 GB、中文較準，但約需兩倍時間。一般會議不要主動建議 tiny、base 或 large-v3。
 

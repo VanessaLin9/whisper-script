@@ -6,9 +6,10 @@ import json
 import sys
 
 from .transcription import AudioPathError, TranscriptionManager, safe_error_summary
+from src.web_ui.ui_control import open_settings
 
 from src.desktop.service import DesktopService, dispatch
-from .registry import ALLOWED_ACTIONS, action_tool_specs, transcription_tool_specs, validate_arguments
+from .registry import ALLOWED_ACTIONS, action_tool_specs, transcription_tool_specs, open_settings_tool_spec, validate_arguments
 
 WORKFLOW_GUIDE = ("每完成一步，請用白話說明剛完成什麼、下一步是什麼、為什麼需要，並主動給使用者選項。"
                   "使用者拖入或附上音檔且可見本機絕對路徑時，還原外層引號或 shell 跳脫後，直接交給 transcribe_start，勿請使用者重打。"
@@ -29,6 +30,8 @@ TRANSCRIPTION_HELP = [{"name": spec["name"], "summary": spec["description"],
                        "optional": [key for key in spec["inputSchema"]["properties"]
                                     if key not in spec["inputSchema"]["required"]]}
                       for spec in transcription_tool_specs()]
+UI_HELP = [{"name": open_settings_tool_spec()["name"], "summary": open_settings_tool_spec()["description"],
+            "required": [], "optional": ["section"]}]
 
 
 def _completion_step(profiles):
@@ -116,6 +119,12 @@ def _guide_result(name: str, result: dict) -> dict:
 def _filter_help_result(result: dict, requested_name: str | None) -> dict:
     """Restrict the CLI help payload to actions exposed through MCP."""
     if requested_name is not None:
+        if requested_name == "open_settings":
+            spec = open_settings_tool_spec()
+            return {"action": {"name": spec["name"], "summary": spec["description"],
+                               "required": {}, "optional": {"section": "gpu／model／threads，預設 gpu"},
+                               "returns": ["ok", "opened", "focused", "section", "gpu", "recommended_model", "message", "next_step"],
+                               "read_only": True}}
         if requested_name not in ALLOWED_ACTIONS:
             raise ValueError(f"不允許透過 MCP 查詢的 action：{requested_name}。")
         return result
@@ -139,7 +148,7 @@ def create_server():
         ) from exc
 
     manager = TranscriptionManager()
-    specs = action_tool_specs() + transcription_tool_specs()
+    specs = action_tool_specs() + transcription_tool_specs() + [open_settings_tool_spec()]
     tools = [types.Tool(
         name=spec["name"], description=spec["description"],
         inputSchema=spec["inputSchema"],
@@ -166,7 +175,9 @@ def create_server():
                 raise
             if params.name == "help" and arguments.get("name") is not None:
                 _filter_help_result({}, arguments["name"])
-            if params.name == "transcribe_start":
+            if params.name == "open_settings":
+                result = await asyncio.to_thread(open_settings, **arguments)
+            elif params.name == "transcribe_start":
                 result = await asyncio.to_thread(manager.start, **arguments)
             elif params.name == "transcribe_status":
                 result = await asyncio.to_thread(manager.status, **arguments)
@@ -191,10 +202,13 @@ def create_server():
                 result = await asyncio.to_thread(manager.cancel, **arguments)
             else:
                 # Construct per call so Desk setting changes are observed immediately.
-                result = dispatch(DesktopService(), {"action": params.name, **arguments})
+                if params.name == "help" and arguments.get("name") == "open_settings":
+                    result = _filter_help_result({}, "open_settings")
+                else:
+                    result = dispatch(DesktopService(), {"action": params.name, **arguments})
                 if params.name == "help":
                     result = _filter_help_result(result, arguments.get("name"))
-                    result = {**result, "mcp_transcription_tools": TRANSCRIPTION_HELP}
+                    result = {**result, "mcp_transcription_tools": TRANSCRIPTION_HELP, "mcp_ui_tools": UI_HELP}
                 result = _guide_result(params.name, result)
         except Exception as exc:
             if isinstance(exc, AudioPathError):

@@ -11,12 +11,74 @@ from unittest.mock import patch
 
 from src.desktop.service import ACTION_REGISTRY, action_help, dispatch
 from src.mcp_server.registry import (
-    ALLOWED_ACTIONS, action_tool_specs, transcription_tool_specs, schema_for_action, validate_arguments,
+    ALLOWED_ACTIONS, action_tool_specs, transcription_tool_specs, open_settings_tool_spec, schema_for_action, validate_arguments,
 )
 from src.mcp_server.server import _guide_result
+from src.web_ui import ui_control
 
 
 class MCPRegistryTests(unittest.TestCase):
+    def test_open_settings_is_read_only_and_section_is_restricted(self):
+        spec = open_settings_tool_spec()
+        self.assertEqual(spec['name'], 'open_settings')
+        self.assertTrue(spec['annotations']['readOnlyHint'])
+        self.assertFalse(spec['annotations']['destructiveHint'])
+        validate_arguments(spec['inputSchema'], {})
+        validate_arguments(spec['inputSchema'], {'section':'gpu'})
+        with self.assertRaisesRegex(ValueError, 'gpu'):
+            validate_arguments(spec['inputSchema'], {'section':'download'})
+        self.assertNotIn('open_settings', ALLOWED_ACTIONS)
+
+    def test_stale_ui_session_is_ignored(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {'WHISPER_SCRIPT_DATA_DIR':tmp}):
+            ui_control.write_session(8765, 'dummy')
+            path = Path(tmp) / 'ui-session.json'
+            self.assertTrue(path.is_file())
+            if os.name != 'nt':
+                self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+            with patch.object(ui_control.os, 'kill', side_effect=ProcessLookupError):
+                self.assertIsNone(ui_control.read_session())
+            ui_control.clear_session(8765, 'dummy')
+            self.assertFalse(path.exists())
+
+    def test_windows_pid_check_does_not_use_os_kill(self):
+        with patch.object(ui_control, 'is_windows', return_value=True), \
+             patch.object(ui_control.ctypes, 'windll', create=True) as windll:
+            windll.kernel32.OpenProcess.return_value = 0
+            self.assertFalse(ui_control._pid_exists(4242))
+            windll.kernel32.OpenProcess.return_value = 77
+            self.assertTrue(ui_control._pid_exists(4242))
+            windll.kernel32.CloseHandle.assert_called_once_with(77)
+
+    def test_open_settings_forwards_to_session_without_launching(self):
+        with patch.object(ui_control, 'read_session', return_value={'port':8765, 'token':'dummy', 'pid':1}), \
+             patch.object(ui_control, 'send_reveal', return_value={'ok':True, 'opened':True}) as send, \
+             patch.object(ui_control, 'launch_app') as launch:
+            self.assertTrue(ui_control.open_settings()['opened'])
+        send.assert_called_once()
+        launch.assert_not_called()
+
+    def test_open_settings_keeps_pending_request_when_launch_fails(self):
+        with patch.object(ui_control, 'read_session', return_value=None), \
+             patch.object(ui_control, 'write_pending') as pending, \
+             patch.object(ui_control, 'launch_app', side_effect=OSError('unavailable')):
+            result = ui_control.open_settings('model')
+        pending.assert_called_once_with('model')
+        self.assertTrue(result['ok'])
+        self.assertFalse(result['opened'])
+        self.assertEqual(result['section'], 'model')
+
+    def test_mac_packaged_session_can_be_found_from_development_mcp(self):
+        with tempfile.TemporaryDirectory() as tmp, \
+             patch.dict(os.environ, {}, clear=True), \
+             patch.object(ui_control.sys, 'platform', 'darwin'), \
+             patch.object(ui_control, 'is_frozen', return_value=False), \
+             patch.object(ui_control, '_file', return_value=Path(tmp) / 'missing-session.json'), \
+             patch.object(ui_control, '_packaged_mac_data', return_value=Path(tmp)):
+            (Path(tmp) / 'ui-session.json').write_text(
+                json.dumps({'port':8765, 'token':'dummy', 'pid':os.getpid()}), encoding='utf-8')
+            self.assertEqual(ui_control.read_session()['token'], 'dummy')
+
     def test_guidance_adds_only_new_mcp_fields(self):
         original = {"settings": {"model": "medium"}, "checks": []}
         guided = _guide_result("help", original)
@@ -151,11 +213,12 @@ class MCPSDKTests(unittest.IsolatedAsyncioTestCase):
         try:
             listed = await session.list_tools()
             names = [tool.name for tool in listed.tools]
-            self.assertEqual(names, list(ALLOWED_ACTIONS) + [spec["name"] for spec in transcription_tool_specs()])
+            self.assertEqual(names, list(ALLOWED_ACTIONS) + [spec["name"] for spec in transcription_tool_specs()] + ['open_settings'])
             help_result = await session.call_tool("help", {})
             self.assertFalse(help_result.is_error)
             self.assertEqual([tool["name"] for tool in help_result.structured_content["mcp_transcription_tools"]],
                              ["transcribe_start", "transcribe_status", "transcribe_cancel"])
+            self.assertEqual([tool["name"] for tool in help_result.structured_content["mcp_ui_tools"]], ['open_settings'])
             self.assertEqual(
                 [action["name"] for action in help_result.structured_content["actions"]],
                 [action["name"] for action in ACTION_REGISTRY if action["name"] in ALLOWED_ACTIONS],

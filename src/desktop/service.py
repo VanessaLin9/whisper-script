@@ -179,9 +179,9 @@ class DesktopService:
         elif not detected:
             advice = "沒有偵測到 NVIDIA 顯卡。建議使用 small 模型；medium 在 CPU 上會明顯變慢。"
         elif status == "損毀":
-            advice = "偵測到 NVIDIA，但 GPU 加速套件損毀。請在「環境與設定」移除後重新下載，並使用 medium 模型。"
+            advice = "偵測到 NVIDIA，但 GPU 加速套件損毀。請先呼叫 open_settings（section=gpu），再請使用者按亮起來的「移除套件」；之後可自行重新下載，並使用 medium 模型。"
         elif status != "已安裝":
-            advice = "偵測到 NVIDIA，但尚未下載 GPU 加速套件。建議在「環境與設定」下載套件並使用 medium 模型。"
+            advice = "偵測到 NVIDIA，但尚未下載 GPU 加速套件。請先呼叫 open_settings（section=gpu），再請使用者按亮起來的「下載套件」，並使用 medium 模型。"
         elif self.settings.get("accelerator") == "cpu":
             advice = "偵測到 NVIDIA 且套件已安裝，但目前強制使用 CPU。若 GPU 運作正常，建議改成「自動使用 GPU」並使用 medium 模型。"
         else:
@@ -1188,7 +1188,7 @@ ACTION_REGISTRY = [
      "returns": ["actions", "name", "summary", "required", "optional", "returns", "read_only", "long_running", "cancellable"],
      "read_only": True, "long_running": False, "cancellable": False,
      "handler": "help"},
-    {"name": "environment", "summary": "選模型與 GPU 前先呼叫。讀 gpu.detected（有無 NVIDIA）、gpu.package_status（未下載／已安裝／損毀）、gpu.backend、gpu.offer、settings.model／accelerator／threads、auto_threads、recommended_model 與 advice。Windows 有 NVIDIA：建議下載 GPU 加速套件並選 medium；沒有 NVIDIA：選 small；Mac：選 medium，會自動用 Metal。助理應直接給建議；更改設定或下載套件請使用者到「環境與設定」操作。",
+    {"name": "environment", "summary": "選模型與 GPU 前先呼叫。讀 gpu.detected（有無 NVIDIA）、gpu.package_status（未下載／已安裝／損毀）、gpu.backend、gpu.offer、settings.model／accelerator／threads、auto_threads、recommended_model 與 advice。Windows 有 NVIDIA：建議下載 GPU 加速套件並選 medium；沒有 NVIDIA：選 small；Mac：選 medium，會自動用 Metal。助理應直接給建議；更改設定或下載套件前先呼叫 open_settings，請使用者按亮起來的地方操作。",
      "required": {}, "optional": {}, "returns": ["settings", "checks", "profiles", "gpu", "auto_threads", "recommended_model", "advice"],
      "read_only": True, "long_running": False, "cancellable": False, "handler": "environment"},
     {"name": "prompts_info", "summary": "取得本機提示詞目錄與可用提示詞數量（不透過 MCP）。",
