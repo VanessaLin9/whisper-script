@@ -77,6 +77,7 @@ class TranscribeRequest:
     # Legacy shell workflows may pass the stem itself (e.g. meeting_<ts>,
     # segment_NNN) so outputs stay ``<basename>.txt/.srt`` without renaming.
     artifact_basename: str | None = None
+    gpu_whisper_cli: Path | None = None
 
 
 @dataclass(frozen=True)
@@ -93,6 +94,7 @@ class TranscribeResult:
     output_dir: Path
     stem: str
     warnings: tuple[dict, ...] = ()
+    backend: str = "CPU"
 
 
 @dataclass

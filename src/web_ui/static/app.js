@@ -6,10 +6,10 @@ if (params.has('token')) { sessionStorage.setItem('meetingDeskToken', token); hi
 let meetings = [], selected = null, draft = null, preview = null, previewKind = null;
 let promptPreview = null, exportPreview = null;
 let processId = null, busy = false, environment = null, editDirty = false;
-let setup = null, wizardPage = 0, wizardMode = 'first', wizardModel = 'medium', downloadTimer = null, wizardVerifyFailed = false;
+let setup = null, wizardPage = 0, wizardMode = 'first', wizardModel = 'medium', wizardModelChosen = false, downloadTimer = null, wizardVerifyFailed = false, gpuPollTimer = null;
 const progressLabels = {validate_input:'檢查音訊',check_outputs:'檢查輸出',normalize:'準備音訊',transcribe:'Whisper 正在轉錄',validate_artifacts:'檢查逐字稿',cleanup:'整理產物',preclean:'整理逐字稿段落'};
 const kindLabels = {raw:'原始稿',prepared:'預清洗稿',corrected:'人工訂正',cleaned:'清洗稿',srt:'時間軸'};
-const actionButtons = ['promptsButton','guideTemplate','guideImport','guideFolder','openPromptsDir','createTemplate','refreshPrompts','exportPrompts','applyExportPrompts','previewPrompts','applyPrompts','refresh','openImport','welcomeImport','rename','showFolder','process','handoffClean','importJob','importCleaned','review','handoffNotes','importNotes','edit','jobsToggle','refreshJobs','settingsButton','inspect','importAudio','saveRename','saveSettings','saveEdit','submitCleaned','copyFolder'];
+const actionButtons = ['promptsButton','guideTemplate','guideImport','guideFolder','openPromptsDir','createTemplate','refreshPrompts','exportPrompts','applyExportPrompts','previewPrompts','applyPrompts','refresh','openImport','welcomeImport','rename','showFolder','process','handoffClean','importJob','importCleaned','review','handoffNotes','importNotes','edit','jobsToggle','refreshJobs','settingsButton','inspect','importAudio','saveRename','saveSettings','downloadGpu','cancelGpu','removeGpu','saveEdit','submitCleaned','copyFolder'];
 window.meetingDeskConfirmClose = async () => {
   try {
     if(processId && !await ask('關閉 Meeting Desk','轉錄仍在進行。要取消轉錄並關閉視窗嗎？',{danger:true,yes:'取消並關閉'})) {
@@ -131,13 +131,14 @@ async function loadPreview(kind) {
 }
 async function loadEnvironment() {
   environment=await action('environment'); const s=environment.settings;
-  $('outputRoot').value=s.output_root||''; $('whisperRoot').value=s.whisper_root||''; $('model').value=s.model||'base'; $('threads').value=s.threads||''; $('autoThreads').textContent='自動使用 '+environment.auto_threads+' 個執行緒';
+  $('outputRoot').value=s.output_root||''; $('whisperRoot').value=s.whisper_root||''; $('model').value=s.model||'base'; $('threads').value=s.threads||''; $('autoThreads').textContent='自動使用 '+environment.auto_threads+' 個執行緒'; $('accelerator').value=s.accelerator||'auto';
   if(setup?.frozen) {
     $('model').replaceChildren();
-    for(const name of ['small','medium']) { const spec=setup.models[name]; const option=el('option',name+'：'+(spec.downloaded?'已下載':'需要下載（約 '+Math.round(spec.size/1000000)+' MB）')); option.value=name; $('model').append(option); }
+    for(const name of ['small','medium']) { const spec=setup.models[name]; const preferred=setup.recommended_model||'medium'; const option=el('option',name+(name===preferred?'（建議）':'')+'：'+(spec.downloaded?'已下載':'需要下載（約 '+Math.round(spec.size/1000000)+' MB）')+(name==='medium'&&setup.windows&&!environment.gpu?.detected?'；沒有顯卡加速，轉錄會明顯變慢':'')); option.value=name; $('model').append(option); }
     $('model').value=s.model;
     $('deleteModel').hidden=false;
   }
+  renderGpu();
   $('checks').replaceChildren(...(environment.checks||[]).map(c=>el('p',(c.ok?'✓ ':'✕ ')+c.name,c.ok?'check-ok':'check-error')));
   const previous=$('profile').value; $('profile').replaceChildren(); const empty=el('option',(environment.profiles||[]).some(profile=>profile.available)?'選擇提示詞':'尚未設定提示詞'); empty.value=''; $('profile').append(empty);
   for(const profile of environment.profiles||[]) { const option=el('option',profile.label); option.value=profile.key; option.disabled=!profile.available; $('profile').append(option); }
@@ -263,12 +264,14 @@ async function pollProcess() {
   if(!processId) return;
   try {
     const data=await api('/api/process/'+processId);
-    const latest=data.events?.at(-1); $('progress').textContent=latest?(latest.message||progressLabels[latest.stage]||'處理中…'):'處理中…';
+    const latest=data.events?.at(-1), backend=[...(data.events||[])].reverse().find(event=>event.status==='backend')?.message;
+    $('progress').textContent=(latest?(latest.message||progressLabels[latest.stage]||'處理中…'):'處理中…')+(backend?' · '+backend:'');
     if(!data.done) { setTimeout(pollProcess,800); return; }
     processId=null; $('progressBar').hidden=true; syncBusy();
     if(!data.result.ok) throw new Error(data.result.error||'處理未完成。請檢查音檔、模型與磁碟空間後重試。');
     await loadMeetings(); if(selected?.prepared) await loadPreview('prepared');
-    notify(selected?.warnings?.length?selected.warnings.map(w=>w.message).join(' '):'轉錄與預清洗完成。選擇提示詞，即可準備 LLM 交接。',selected?.warnings?.length?'info':'success');
+    const done='轉錄與預清洗完成（'+(data.result.backend||'CPU')+'）。選擇提示詞，即可準備 LLM 交接。';
+    notify(selected?.warnings?.length?selected.warnings.map(w=>w.message).join(' ')+' '+done:done,selected?.warnings?.length?'info':'success');
     if(selected?.prepared&&!(environment?.profiles||[]).some(profile=>profile.available)) {
       if(await ask('轉錄完成','要接著清洗嗎？目前沒有提示詞，可以先用範例開始、從舊電腦匯入，或自己新增。',{yes:'建立提示詞'})) await managePrompts();
     } else if(selected?.prepared&&await ask('轉錄完成','要接著清洗嗎？請先選一個提示詞，再按「清洗」把工作交給你的 AI 助理。',{yes:'選擇提示詞'})) $('profile').focus();
@@ -299,7 +302,7 @@ bind('applyExportPrompts',applyExportPrompts);
 $('promptsDestination').addEventListener('input',clearExportPreview);
 $('promptsSource').addEventListener('input',clearPromptPreview);
 $('renamePromptConflicts').addEventListener('change',clearPromptPreview);
-bind('settingsButton',async()=>{await refreshSetup();await loadEnvironment();openDialog('settingsDialog');});
+bind('settingsButton',async()=>{await refreshSetup();await loadEnvironment();openDialog('settingsDialog');pollGpu();});
 bind('rename',()=>{if(!selected)return;$('renameTitle').value=selected.title;openDialog('renameDialog');});
 bind('saveRename',async()=>{if(!selected)return; const title=$('renameTitle').value.trim(); if(title===selected.title){closeDialog('renameDialog');return;} const data=await mutate('rename',{folder:selected.id,title,expected_title:selected.title},'會議名稱已更新。',{title:'修改會議名稱',message:'確認儲存新的會議名稱？'});if(data)closeDialog('renameDialog');});
 bind('showFolder',()=>{if(!selected)return;$('folderPath').textContent=selected.id;openDialog('pathDialog');});
@@ -318,22 +321,55 @@ bind('handoffNotes',()=>selected&&mutate('handoff',{folder:selected.id,profile:$
 bind('importNotes',()=>selected&&mutate('import_notes',{folder:selected.id},'會議記錄草稿已匯入，尚未發布到 Notion。',{title:'匯入會議記錄',message:'確認匯入會議記錄草稿？此操作不會發布到 Notion。'}));
 bind('edit',editPreview);bind('saveEdit',saveEdit);
 bind('saveSettings',async()=>{const name=$('model').value;if(setup?.frozen&&!setup.models[name]?.downloaded){if(!await ask('下載模型','這個模型尚未下載。要先下載並驗證，再切換設定嗎？',{yes:'下載'}))return;wizardMode='settings';wizardModel=name;showWizard(3);if(setup.models[name]?.present){$('wizardDownloadText').textContent='正在驗證模型，請稍候…';await api('/api/model/verify',{model:name});pollModelDownload();}else await startModelDownload();return;}await saveCurrentSettings();});
-async function saveCurrentSettings(){const data=await mutate('settings',{settings:{output_root:$('outputRoot').value,whisper_root:$('whisperRoot').value,model:$('model').value,threads:Number($('threads').value)}},'設定已儲存，會議清單已更新。',{title:'儲存設定',message:'確認儲存設定並切換會議資料根目錄？'});if(data){closeDialog('settingsDialog');await loadEnvironment();}}
+async function saveCurrentSettings(){const data=await mutate('settings',{settings:{output_root:$('outputRoot').value,whisper_root:$('whisperRoot').value,model:$('model').value,threads:Number($('threads').value),accelerator:$('accelerator').value}},'設定已儲存，會議清單已更新。',{title:'儲存設定',message:'確認儲存設定並切換會議資料根目錄？'});if(data){closeDialog('settingsDialog');await loadEnvironment();}}
 bind('deleteModel',async()=>{const name=$('model').value;if(name===environment.settings.model)throw new Error('目前使用中的模型不能刪除。');if(!setup.models[name]?.downloaded)return;if(!await ask('刪除模型','要刪除已下載的 '+name+' 模型嗎？',{danger:true,yes:'刪除'}))return;await api('/api/model/delete',{model:name});setup=await api('/api/setup');await loadEnvironment();notify('模型已刪除。','success');});
 $('openLogs').addEventListener('click',async()=>{try{await api('/api/open-logs',{});}catch(e){notify(e.message,'error');}});
 $('editDialog').addEventListener('cancel',event=>{if(editDirty){event.preventDefault();ask('放棄修改','尚未儲存的訂正會遺失。確認放棄？',{danger:true,yes:'放棄修改'}).then(ok=>{if(ok){editDirty=false;closeDialog('editDialog');}});}});
 $('editDialog').querySelectorAll('button[value="cancel"]').forEach(button=>button.addEventListener('click',event=>{if(!editDirty)return;event.preventDefault();ask('放棄修改','尚未儲存的訂正會遺失。確認放棄？',{danger:true,yes:'放棄修改'}).then(ok=>{if(ok){editDirty=false;closeDialog('editDialog');}});}));
 $('editDialog').addEventListener('close',()=>{editDirty=false;});
-document.addEventListener('keydown',event=>{const mod=event.metaKey||event.ctrlKey;if(mod&&event.key.toLowerCase()==='o'){event.preventDefault();if(!busy&&!processId)openDialog('importDialog');}else if(mod&&event.key===','){event.preventDefault();if(!busy&&!processId)run(async()=>{await refreshSetup();await loadEnvironment();openDialog('settingsDialog');});}else if(mod&&event.key.toLowerCase()==='s'&&$('editDialog').open){event.preventDefault();run(saveEdit);}});
+document.addEventListener('keydown',event=>{const mod=event.metaKey||event.ctrlKey;if(mod&&event.key.toLowerCase()==='o'){event.preventDefault();if(!busy&&!processId)openDialog('importDialog');}else if(mod&&event.key===','){event.preventDefault();if(!busy&&!processId)run(async()=>{await refreshSetup();await loadEnvironment();openDialog('settingsDialog');pollGpu();});}else if(mod&&event.key.toLowerCase()==='s'&&$('editDialog').open){event.preventDefault();run(saveEdit);}});
 function showWizard(page){wizardPage=page;$('wizard').hidden=false;for(const [i,id] of ['wizardWelcome','wizardModels','wizardFolder','wizardDownload','wizardDone'].entries())$(id).hidden=i!==page;$('wizardStep').textContent=wizardMode==='first'?'第 '+(page+1)+' 步，共 5 步':'下載模型';$('wizardTitle').textContent=['歡迎使用 Meeting Desk','選擇辨識模型','選擇會議資料夾','下載辨識模型','設定完成'][page];$('wizardBack').hidden=page===0||page>=3;$('wizardNext').hidden=page===3;$('wizardNext').textContent=page===4?'開始匯入音檔':page===2?'開始下載':'下一步';}
 function formatSize(bytes){return bytes>=1000000000?(bytes/1000000000).toFixed(2)+' GB':(bytes/1000000).toFixed(0)+' MB';}
 function selectedWizardModel(){return document.querySelector('input[name="wizardModel"]:checked')?.value||'medium';}
-async function refreshSetup(){setup=await api('/api/setup');$('wizardFree').textContent=formatSize(setup.free);for(const name of ['small','medium']){const spec=setup.models[name];const radio=document.querySelector('input[name="wizardModel"][value="'+name+'"]');radio.disabled=!spec.downloaded&&!spec.enough_space;$(name+'Space').textContent=spec.downloaded?'已下載':spec.enough_space?'需要約 '+formatSize(spec.size*1.1)+' 可用空間':'空間不足，請先清出約 '+formatSize(spec.size*1.1-setup.free);}}
+document.querySelectorAll('input[name="wizardModel"]').forEach(radio=>radio.addEventListener('change',()=>{wizardModelChosen=true;wizardModel=selectedWizardModel();}));
+async function refreshSetup(){setup=await api('/api/setup');$('wizardGpuOffer').hidden=!setup.gpu?.offer; const preferred=setup.recommended_model||'medium'; if(!wizardModelChosen){document.querySelector('input[name="wizardModel"][value="'+preferred+'"]').checked=true;wizardModel=preferred;} $('wizardFree').textContent=formatSize(setup.free);for(const name of ['small','medium']){const spec=setup.models[name];const radio=document.querySelector('input[name="wizardModel"][value="'+name+'"]');radio.disabled=!spec.downloaded&&!spec.enough_space;$(name+'Space').textContent=spec.downloaded?'已下載':spec.enough_space?'需要約 '+formatSize(spec.size*1.1)+' 可用空間':'空間不足，請先清出約 '+formatSize(spec.size*1.1-setup.free); if(name==='medium'&&setup.windows&&!setup.gpu?.detected)$(name+'Space').textContent+='。沒有顯卡加速，轉錄會明顯變慢'; const label=radio.closest('label').querySelector('strong'); label.textContent=name+(name===preferred?'：建議':'');}}
 async function startModelDownload(){wizardVerifyFailed=false;showWizard(3);$('wizardManual').hidden=true;$('wizardRetry').hidden=true;$('wizardDownloadText').textContent='正在準備下載…';try{await api('/api/model/start',{model:wizardModel});pollModelDownload();}catch(e){$('wizardDownloadText').textContent=e.message;$('wizardRetry').hidden=false;}}
 async function pollModelDownload(){try{const state=await api('/api/model/status');const total=state.total||1;$('wizardProgress').value=Math.round((state.downloaded||0)/total*100);$('wizardDownloadText').textContent=state.status==='verifying'?'正在驗證模型，請稍候…':'已下載 '+formatSize(state.downloaded||0)+'／'+formatSize(total)+'，速度 '+formatSize(state.speed||0)+'/秒'+(state.remaining_seconds==null?'':'，估計還要 '+Math.ceil(state.remaining_seconds/60)+' 分鐘');if(state.status==='downloading'||state.status==='verifying'){downloadTimer=setTimeout(pollModelDownload,500);return;}if(state.status==='completed'){setup=await api('/api/setup');if(wizardMode==='settings'){$('wizard').hidden=true;await saveCurrentSettings();}else showWizard(4);return;}wizardVerifyFailed=state.status==='failed'&&state.error?.includes('驗證失敗');$('wizardDownloadText').textContent=state.error||'下載中斷，請重試。';if(state.manual){$('wizardManual').textContent='也可以手動下載：'+state.manual.url+'，存到 '+state.manual.folder+'，檔名 '+state.manual.filename+'。下載後按「重新檢查或重試」。';$('wizardManual').hidden=false;}$('wizardRetry').hidden=false;}catch(e){$('wizardDownloadText').textContent=e.message;$('wizardRetry').hidden=false;}}
-$('wizardNext').addEventListener('click',async()=>{try{if(wizardPage===1){wizardModel=selectedWizardModel();if(document.querySelector('input[name="wizardModel"][value="'+wizardModel+'"]')?.disabled)throw new Error('這個模型需要更多磁碟空間。');}if(wizardPage===2){if(!$('wizardOutputRoot').value.trim())throw new Error('請選擇會議資料夾。');if(setup.models[wizardModel].downloaded){showWizard(4);return;}if(setup.models[wizardModel].present){showWizard(3);$('wizardDownloadText').textContent='正在驗證模型，請稍候…';await api('/api/model/verify',{model:wizardModel});pollModelDownload();}else await startModelDownload();return;}if(wizardPage===4){await api('/api/setup/complete',{model:wizardModel,output_root:$('wizardOutputRoot').value,threads:0});$('wizard').hidden=true;await loadEnvironment();await loadMeetings();await loadJobs().catch(()=>{});return;}showWizard(wizardPage+1);}catch(e){notify(e.message,'error');}});
+$('wizardNext').addEventListener('click',async()=>{try{if(wizardPage===1){wizardModel=selectedWizardModel();if(document.querySelector('input[name="wizardModel"][value="'+wizardModel+'"]')?.disabled)throw new Error('這個模型需要更多磁碟空間。');}if(wizardPage===2){if(!$('wizardOutputRoot').value.trim())throw new Error('請選擇會議資料夾。');if(setup.models[wizardModel].downloaded){showWizard(4);return;}if(setup.models[wizardModel].present){showWizard(3);$('wizardDownloadText').textContent='正在驗證模型，請稍候…';await api('/api/model/verify',{model:wizardModel});pollModelDownload();}else await startModelDownload();return;}if(wizardPage===4){await api('/api/setup/complete',{model:wizardModel,output_root:$('wizardOutputRoot').value,threads:0,gpu_offer_answered:!!setup.gpu?.offer});$('wizard').hidden=true; if(setup.gpu?.offer&&$('wizardGpuYes').checked) { await api('/api/gpu/start',{}); notify('GPU 加速套件正在背景下載，可到「環境與設定」查看進度。'); pollGpu(); }await loadEnvironment();await loadMeetings();await loadJobs().catch(()=>{});return;}showWizard(wizardPage+1);}catch(e){notify(e.message,'error');}});
 $('wizardBack').addEventListener('click',()=>showWizard(wizardPage-1));
 $('wizardCancel').addEventListener('click',async()=>{await api('/api/model/cancel',{});$('wizardDownloadText').textContent='正在取消下載…';});
 $('wizardRetry').addEventListener('click',async()=>{setup=await api('/api/setup');if(setup.models[wizardModel].downloaded){if(wizardMode==='settings'){$('wizard').hidden=true;await saveCurrentSettings();}else showWizard(4);}else{try{$('wizardRetry').hidden=true;if(setup.models[wizardModel]?.present&&!wizardVerifyFailed){$('wizardDownloadText').textContent='正在驗證模型，請稍候…';await api('/api/model/verify',{model:wizardModel});pollModelDownload();}else await startModelDownload();}catch(e){$('wizardDownloadText').textContent=e.message;$('wizardRetry').hidden=false;}}});
 if(!token)notify('缺少連線驗證資訊。請使用終端機顯示的完整網址。','error');
-else run(async()=>{await refreshSetup();if(setup.wizard){wizardMode='first';$('wizardOutputRoot').value=setup.documents;showWizard(0);}else{await loadEnvironment();await loadMeetings();await loadJobs().catch(()=>{});}});
+else run(async()=>{await refreshSetup();if(setup.wizard){wizardMode='first';$('wizardOutputRoot').value=setup.documents;showWizard(0);}else{await loadEnvironment();await maybeOfferGpu();await loadMeetings();await loadJobs().catch(()=>{});}});
+async function maybeOfferGpu(){
+  if(!environment?.gpu?.offer)return;
+  const yes=await ask('GPU 加速套件','偵測到 NVIDIA 顯卡。要下載 GPU 加速套件嗎？約 736 MB，解壓後約 1.3 GB，可以之後再下載。',{yes:'下載'});
+  const settings={...environment.settings,gpu_offer_answered:true};
+  await action('settings',{settings});
+  environment=await action('environment'); renderGpu();
+  if(yes){await api('/api/gpu/start',{});notify('GPU 加速套件正在背景下載，可到「環境與設定」查看進度。');pollGpu();}
+}
+
+function renderGpu(){
+  $('gpuSection').hidden=!setup?.windows;
+  const gpu=environment?.gpu||{};
+  $('gpuDetection').textContent=gpu.detected?'已偵測到 NVIDIA 顯卡':'未偵測到 NVIDIA 顯卡';
+  $('gpuPackageStatus').textContent='套件狀態：'+(gpu.package_status||'未下載');
+  $('downloadGpu').disabled=!gpu.detected||gpu.package_status==='已安裝';
+  $('removeGpu').disabled=gpu.package_status!=='已安裝'&&gpu.package_status!=='損毀';
+  $('modelAdvice').textContent=setup?.windows&&!gpu.detected&&$('model').value==='medium'?'沒有顯卡加速，轉錄會明顯變慢':'';
+}
+async function pollGpu(){
+  if(gpuPollTimer){clearTimeout(gpuPollTimer);gpuPollTimer=null;}
+  const state=await api('/api/gpu/status');
+  $('gpuPackageStatus').textContent='套件狀態：'+(state.status==='downloading'||state.status==='extracting'?state.status==='extracting'?'正在解壓':'下載中 '+Math.round(100*(state.downloaded||0)/(state.total||1))+'%':state.package_status);
+  $('gpuProgress').hidden=state.status!=='downloading'; $('gpuProgress').value=Math.round(100*(state.downloaded||0)/(state.total||1));
+  $('cancelGpu').hidden=!['downloading','extracting'].includes(state.status);
+  if(['downloading','extracting'].includes(state.status))gpuPollTimer=setTimeout(()=>pollGpu().catch(e=>notify(e.message,'error')),700);
+  else if(state.status==='failed')notify('GPU 加速套件下載失敗，可以稍後在「環境與設定」重試；這次會先用 CPU 轉錄。'+(state.error||''),'error');
+  else if(state.status==='completed'){environment=await action('environment');renderGpu();}
+}
+bind('downloadGpu',async()=>{if(!await ask('下載 GPU 加速套件','約 736 MB，解壓後約 1.3 GB。要開始下載嗎？',{yes:'下載'}))return;await api('/api/gpu/start',{});pollGpu();});
+bind('cancelGpu',async()=>{await api('/api/gpu/cancel',{});pollGpu();});
+bind('removeGpu',async()=>{if(!await ask('移除 GPU 加速套件','要移除已下載的套件嗎？',{danger:true,yes:'移除'}))return;await api('/api/gpu/remove',{});environment=await action('environment');renderGpu();});
+$('model').addEventListener('change',renderGpu);

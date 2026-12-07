@@ -12,6 +12,7 @@ from unittest.mock import Mock, patch
 from src.desktop.service import DesktopService
 from src.web_ui.server import WebServer
 from src.model_download import ModelDownloader
+from src.cuda_accelerator import CudaDownloader
 from src.transcription import Stage, TranscriptionError
 
 
@@ -43,6 +44,7 @@ class WebUITests(unittest.TestCase):
         self.server.processes = {}
         self.server.window_controls = None
         self.server.downloader = ModelDownloader(folder=data / 'whisper' / 'models')
+        self.server.cuda_downloader = CudaDownloader(folder=data / 'accelerators' / 'cuda')
         self.port = 8765
         self.host = '127.0.0.1:8765'
 
@@ -99,6 +101,23 @@ class WebUITests(unittest.TestCase):
             status, _ = self.request(method, path, body, token=self.server.token,
                                      origin='https://evil.example')
             self.assertEqual(status, 403, path)
+
+    def test_gpu_status_and_settings(self):
+        with patch('src.web_ui.server.detect_nvidia', return_value=True), \
+             patch('src.web_ui.server.recommended_model', return_value='medium'), \
+             patch('src.desktop.service.detect_nvidia', return_value=True):
+            status, raw = self.request('GET', '/api/setup', token=self.server.token)
+            self.assertEqual(status, 200)
+            self.assertTrue(json.loads(raw)['gpu']['offer'])
+            self.assertEqual(json.loads(raw)['recommended_model'], 'medium')
+            status, raw = self.request('GET', '/api/gpu/status', token=self.server.token)
+            self.assertEqual(status, 200)
+            self.assertEqual(json.loads(raw)['package_status'], '未下載')
+            status, raw = self.request('POST', '/api/action', {'action':'settings', 'settings':{
+                'output_root':str(self.root), 'whisper_root':str(Path(self.temp.name) / 'whisper'),
+                'model':'small', 'threads':0, 'accelerator':'cpu', 'gpu_offer_answered':True}}, self.server.token)
+            self.assertEqual(status, 200, raw)
+            self.assertEqual(json.loads(raw)['settings']['accelerator'], 'cpu')
 
     def test_setup_status_in_development_does_not_create_model_folder(self):
         folder = Path(self.temp.name) / 'data' / 'whisper' / 'models'
@@ -290,6 +309,13 @@ class WebUITests(unittest.TestCase):
         for simplified in ('下载', '设置', '文件夹', '网络', '确认', '已经'):
             self.assertNotIn(simplified, source)
         self.assertIn('選擇辨識模型', source)
+
+    def test_refresh_setup_preserves_chosen_wizard_model(self):
+        source = (Path(__file__).resolve().parents[1] / 'src' / 'web_ui' / 'static' / 'app.js').read_text(encoding='utf-8')
+        self.assertIn("radio.addEventListener('change',()=>{wizardModelChosen=true;wizardModel=selectedWizardModel();})", source)
+        refresh = source.split('async function refreshSetup(){', 1)[1].split('async function startModelDownload()', 1)[0]
+        self.assertIn('if(!wizardModelChosen){', refresh)
+        self.assertIn('wizardModel=preferred;', refresh.split('if(!wizardModelChosen){', 1)[1].split('}', 1)[0])
 
     def test_prompt_hint_distinguishes_unselected_from_unavailable(self):
         source = (Path(__file__).resolve().parents[1] / 'src' / 'web_ui' / 'static' / 'app.js').read_text(encoding='utf-8')

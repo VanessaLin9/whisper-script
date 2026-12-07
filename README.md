@@ -15,13 +15,15 @@ Meeting Desk 可匯入本機音檔，以 whisper.cpp 在本機轉錄，產生逐
 
 ## 系統需求
 
-Windows 10／11 64 位元。建議至少 8 GB 記憶體與 4 GB 可用硬碟空間；預設 medium 模型約 1.5 GB。首次開啟需要網路下載模型。Mac 目前請依[開發者說明](docs/development.md)安裝。
+Windows 10／11 64 位元。建議至少 8 GB 記憶體與 4 GB 可用硬碟空間；偵測到 NVIDIA 顯卡時建議 medium 模型，否則建議 small。首次開啟需要網路下載模型。Mac 目前請依[開發者說明](docs/development.md)安裝。
+
+Windows 有 NVIDIA 顯卡時，可在「環境與設定」下載 GPU 加速套件。套件從 [whisper.cpp 官方 GitHub release](https://github.com/ggml-org/whisper.cpp)直接下載，Meeting Desk 不重新包裝或散布。套件含 NVIDIA CUDA runtime、cuBLAS、NVRTC 的 `cudart64_12.dll`、`cublas64_12.dll`、`cublasLt64_12.dll`、`nvrtc64_120_0.dll`、`nvrtc-builtins64_124.dll`，均屬 [NVIDIA CUDA Toolkit EULA](https://docs.nvidia.com/cuda/eula/index.html) Attachment A 可再散布元件。需要 NVIDIA 驅動 551.61 以上，不需安裝 CUDA Toolkit。未下載或 GPU 執行失敗時會用安裝檔內建的 CPU 版轉錄。
 
 ## 安裝與啟動
 
 1. 從上方連結下載安裝檔並執行。第一版沒有程式碼簽章；若 SmartScreen 顯示「Windows 已保護您的電腦」，請先核對雜湊，再按「其他資訊」→「仍要執行」。
 2. 安裝完成後，從開始功能表開啟 Meeting Desk。安裝位置是 `%LOCALAPPDATA%\Programs\Meeting Desk\`，不需要管理員權限。
-3. 首次啟動精靈會下載多語言模型。預設 medium 約 1.5 GB，也可選較小的 small。下載可續傳，完成後會核對大小與 SHA-256；下載完成前不能轉錄。模型位於 `%LOCALAPPDATA%\WhisperScript\whisper\models\`。
+3. 首次啟動精靈會下載多語言模型。medium 約 1.5 GB，small 約 488 MB。下載可續傳，完成後會核對大小與 SHA-256；下載完成前不能轉錄。模型位於 `%LOCALAPPDATA%\WhisperScript\whisper\models\`。
 
 若不想安裝，可下載 `MeetingDesk-<版本>-win64.zip`，解壓完整資料夾後直接執行 `Meeting Desk Web.exe`；不要只取出 exe。若獨立視窗無法開啟，請安裝 Microsoft Edge WebView2 Runtime。
 

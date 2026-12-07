@@ -16,8 +16,9 @@ from urllib.parse import urlsplit
 from src.common.cancellation import CancellationController, OperationCancelled
 from src.common.error_log import exception_log_summary
 from src.desktop.service import DesktopService, dispatch, transcription_error_message
-from src.platform_support import data_dir, documents_dir, show_in_folder, is_frozen
+from src.platform_support import data_dir, documents_dir, show_in_folder, is_frozen, is_windows
 from src.model_download import ModelDownloader, dependencies, model_path, model_folder, verified_model, verification_path
+from src.cuda_accelerator import CudaDownloader, detect_nvidia, package_status, recommended_model
 
 STATIC = Path(__file__).with_name("static")
 FILES = {"/": ("index.html", "text/html; charset=utf-8"),
@@ -51,6 +52,7 @@ class WebServer(ThreadingHTTPServer):
         self.processes: dict[str, dict] = {}
         self.window_controls: dict[str, Callable] | None = None
         self.downloader = ModelDownloader()
+        self.cuda_downloader = CudaDownloader()
 
     @property
     def url(self) -> str:
@@ -160,15 +162,21 @@ class RequestHandler(BaseHTTPRequestHandler):
                 while not existing_folder.exists():
                     existing_folder = existing_folder.parent
                 free = shutil.disk_usage(existing_folder).free
-                self._json(200, {"ok": True, "wizard": wizard_needed(service), "frozen": is_frozen(),
+                self._json(200, {"ok": True, "wizard": wizard_needed(service), "frozen": is_frozen(), "windows": is_windows(),
+                                 "recommended_model": recommended_model(),
                                  "documents": str(documents_dir() / "MeetingRecords"),
                                  "model_folder": str(folder), "free": free,
+                                 "gpu": {"detected": detect_nvidia(), "package_status": package_status(),
+                                         "offer": detect_nvidia() and not service.settings.get("gpu_offer_answered", False)},
                                  "models": {name: {"size": spec["size"], "downloaded": verified_model(name),
                                             "present": model_path(name).is_file(),
                                             "enough_space": free >= (spec["size"] * 11 + 9) // 10}
                                             for name, spec in models.items()}})
             elif path == "/api/model/status":
                 self._json(200, {"ok": True, **self.server.downloader.snapshot()})
+            elif path == "/api/gpu/status":
+                self._json(200, {"ok": True, "package_status": package_status(),
+                                 "detected": detect_nvidia(), **self.server.cuda_downloader.snapshot()})
             elif len(parts) == 4 and parts[2] == "process":
                 with self.server.process_lock:
                     state = self.server.processes.get(parts[3])
@@ -245,6 +253,20 @@ class RequestHandler(BaseHTTPRequestHandler):
                     raise ValueError("模型下載只供安裝版使用。")
                 self.server.downloader.start(request.get("model", ""))
                 self._json(202, {"ok": True})
+            elif path == "/api/gpu/start":
+                self._read_json()
+                if not detect_nvidia():
+                    raise ValueError("這台電腦沒有偵測到 NVIDIA 顯卡，請先確認驅動程式。")
+                self.server.cuda_downloader.start()
+                self._json(202, {"ok": True})
+            elif path == "/api/gpu/cancel":
+                self._read_json()
+                self.server.cuda_downloader.cancel()
+                self._json(200, {"ok": True})
+            elif path == "/api/gpu/remove":
+                self._read_json()
+                self.server.cuda_downloader.remove(transcription_active=self.server.has_active_process())
+                self._json(200, {"ok": True})
             elif path == "/api/model/cancel":
                 self._read_json()
                 self.server.downloader.cancel()
@@ -295,7 +317,8 @@ class RequestHandler(BaseHTTPRequestHandler):
                     service = self.server.service_factory()
                     result = service.save_settings({"output_root": str(output_root),
                                                     "whisper_root": str(model_folder().parent),
-                                                    "model": name, "threads": 0})
+                                                    "model": name, "threads": 0,
+                                                    "gpu_offer_answered": bool(request.get("gpu_offer_answered"))})
                 self._json(200, {"ok": True, **result})
             elif path.startswith("/api/process/") and path.endswith("/cancel"):
                 job_id = path.split("/")[3]

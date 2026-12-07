@@ -41,12 +41,13 @@ from src.desktop.jobs import (
 from src.desktop.segments import SegmentationError, write_job_segments
 from src.common.error_log import exception_log_summary
 from src.output_manager import SourceDescriptor, SourceKind, create_workspace, plan_workspace
-from src.platform_support import default_meeting_root, default_whisper_threads, file_lock, find_executable, config_dir, data_dir, is_frozen, subprocess_window_flags, open_directory, taipei_timezone
+from src.platform_support import default_meeting_root, default_whisper_threads, file_lock, find_executable, config_dir, data_dir, is_frozen, is_windows, subprocess_window_flags, open_directory, taipei_timezone
 from src.output_manager.workspace import exclusive_write_text
 from src.postprocessing.preparer import prepare_file
 from src.prompt_profiles import default_prompt_notes_dir, load_prompt_profiles
 from src.transcription.core import transcribe
 from src.transcription.types import ArtifactKind, TranscribeRequest, TranscriptionError
+from src.cuda_accelerator import detect_nvidia, package_folder, package_status, selected_backend, transcriptions_active
 
 REPO = Path(__file__).resolve().parents[2]
 TZ = taipei_timezone()
@@ -144,7 +145,7 @@ class DesktopService:
         self.settings = {
             "output_root": env.get("MEETING_RECORDS_DIR", str(default_meeting_root())),
             "whisper_root": str(whisper_root), "model": "medium", "language": "zh",
-            "threads": int(env.get("THREADS", 0)),
+            "threads": int(env.get("THREADS", 0)), "accelerator": "auto", "gpu_offer_answered": False,
         }
         self.settings.update(read_json(self.settings_path))
         if settings:
@@ -170,7 +171,11 @@ class DesktopService:
         ]
         profiles = [{"key": key, "label": value["label"], "available": bool(value.get("local_path"))}
                     for key, value in load_prompt_profiles().items() if key != "new"]
+        detected = detect_nvidia()
         return {"settings": self.settings, "checks": checks, "profiles": profiles,
+                "gpu": {"detected": detected, "package_status": package_status(),
+                        "backend": selected_backend(self.settings.get("accelerator", "auto"), detected=detected),
+                        "offer": detected and not self.settings.get("gpu_offer_answered", False)},
                 "auto_threads": default_whisper_threads()}
 
     def prompts_info(self) -> dict:
@@ -210,11 +215,16 @@ class DesktopService:
         threads = int(values.get("threads") or 0)
         if not 0 <= threads <= 256:
             raise ValueError("執行緒請留空使用自動，或輸入 1 到 256。")
+        accelerator = values.get("accelerator", self.settings.get("accelerator", "auto"))
+        if accelerator not in {"auto", "cpu"}:
+            raise ValueError("加速方式請選擇自動或 CPU。")
         for key in ("output_root", "whisper_root"):
             if not values.get(key, "").strip():
                 raise ValueError("資料夾路徑不可空白。")
             self.settings[key] = str(Path(values[key]).expanduser().resolve())
-        self.settings.update(model=values["model"], threads=threads, language="zh")
+        self.settings.update(model=values["model"], threads=threads, language="zh", accelerator=accelerator)
+        if "gpu_offer_answered" in values:
+            self.settings["gpu_offer_answered"] = bool(values["gpu_offer_answered"])
         atomic_json(self.settings_path, self.settings)
         return self.environment()
 
@@ -596,15 +606,26 @@ class DesktopService:
                     meta = read_json(folder / "source_meta.json")
                     root = Path(self.settings["whisper_root"]).expanduser()
                     whisper_cli = find_executable("whisper-cli", settings=self.settings, whisper_root=root)
-                    result = transcribe(TranscribeRequest(
+                    gpu_cli = package_folder() / "whisper-cli.exe" if selected_backend(
+                        self.settings.get("accelerator", "auto")) == "gpu" else None
+                    attempt["backend"] = "GPU（NVIDIA CUDA）" if gpu_cli else ("CPU" if is_windows() else "Mac（Metal）")
+                    progress({"stage": "transcribe", "status": "backend", "message": attempt["backend"]})
+                    transcriptions_active(1)
+                    try:
+                        result = transcribe(TranscribeRequest(
                         audio_path=Path(meta["audio_path_for_core"]), language="zh", model=self.settings["model"],
                         model_path=root / f"models/ggml-{self.settings['model']}.bin", whisper_cli=whisper_cli,
                         threads=int(self.settings["threads"] or default_whisper_threads()), output_dir=folder, stem=meta["safe_stem"],
                         ffmpeg=find_executable("ffmpeg", settings=self.settings) or Path("ffmpeg"),
                         outputs=frozenset({ArtifactKind.TXT, ArtifactKind.SRT, ArtifactKind.JSON}),
-                    ), cancellation=cancellation,
-                        on_progress=lambda event: progress({"stage": event.stage.value, "status": event.status.value,
-                                                           "message": event.detail}))
+                        gpu_whisper_cli=gpu_cli,
+                        ), cancellation=cancellation,
+                            on_progress=lambda event: progress({"stage": event.stage.value, "status": event.status.value,
+                                                               "message": event.detail}))
+                    finally:
+                        transcriptions_active(-1)
+                    attempt["backend"] = result.backend
+                    progress({"stage": "transcribe", "status": "backend", "message": result.backend})
                     state["warnings"] = list(result.warnings)
                 if cancellation:
                     cancellation.throw_if_cancelled("preclean")
@@ -620,7 +641,7 @@ class DesktopService:
             finally:
                 attempt["finished_at"] = datetime.now(TZ).isoformat()
                 atomic_json(folder / STATE_NAME, state)
-        return {"meeting": self.row(folder)}
+        return {"meeting": self.row(folder), "backend": attempt.get("backend", "CPU")}
 
     def handoff(self, value: str, profile: str, summary: bool = False) -> dict:
         folder = self.folder(value)
