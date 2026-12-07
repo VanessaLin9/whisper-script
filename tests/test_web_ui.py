@@ -12,6 +12,7 @@ from unittest.mock import Mock, patch
 from src.desktop.service import DesktopService
 from src.web_ui.server import WebServer
 from src.model_download import ModelDownloader
+from src.transcription import Stage, TranscriptionError
 
 
 class WebUITests(unittest.TestCase):
@@ -345,6 +346,73 @@ class WebUITests(unittest.TestCase):
                 threading.Event().wait(.01)
             self.assertTrue(result['done'])
             self.assertTrue(result['result']['cancelled'])
+
+    def test_process_failure_returns_same_safe_message_as_state(self):
+        folder = self.root / 'sample'
+        folder.mkdir(parents=True)
+        message = 'Windows 版 whisper-cli 無法接收中文提示詞；請改用純英文提示詞。'
+        for error, expected in (
+            (TranscriptionError(Stage.TRANSCRIBE, message, exit_code=2), message),
+            (PermissionError('Access is denied: private transcript'),
+             '處理未完成。請檢查音檔、模型與磁碟空間後重試。'),
+        ):
+            with self.subTest(error=type(error).__name__), \
+                 patch('src.web_ui.server.dispatch', side_effect=error):
+                status, raw = self.request('POST', '/api/process',
+                                           {'action':'process','folder':str(folder)}, self.server.token)
+                self.assertEqual(status, 202)
+                job_id = json.loads(raw)['id']
+                for _ in range(100):
+                    _, raw = self.request('GET', '/api/process/'+job_id, token=self.server.token)
+                    result = json.loads(raw)
+                    if result['done']:
+                        break
+                    threading.Event().wait(.01)
+                self.assertTrue(result['done'])
+                self.assertEqual(result['result']['error'], expected)
+
+    def test_packaged_log_records_process_and_request_reasons(self):
+        folder = self.root / 'sample'
+        folder.mkdir(parents=True)
+        failure = TranscriptionError(Stage.TRANSCRIBE, '模型讀取失敗', exit_code=3,
+                                     diagnostic='逐字稿秘密內容')
+        with patch('src.web_ui.server.is_frozen', return_value=True), \
+             patch('src.web_ui.server.dispatch', side_effect=failure), \
+             self.assertLogs('meeting_desk.launch', level='ERROR') as logs:
+            status, raw = self.request('POST', '/api/process',
+                                       {'action':'process','folder':str(folder)}, self.server.token)
+            self.assertEqual(status, 202)
+            job_id = json.loads(raw)['id']
+            for _ in range(100):
+                _, raw = self.request('GET', '/api/process/'+job_id, token=self.server.token)
+                if json.loads(raw)['done']:
+                    break
+                threading.Event().wait(.01)
+            self.assertTrue(json.loads(raw)['done'])
+            with patch('src.web_ui.server.show_in_folder',
+                       side_effect=PermissionError('資料夾被鎖住')):
+                status, _ = self.request('POST', '/api/open-logs', {}, self.server.token)
+            self.assertEqual(status, 500)
+        content = '\n'.join(logs.output)
+        self.assertIn('轉錄失敗：TranscriptionError: [transcribe] 模型讀取失敗; exit=3', content)
+        self.assertIn('請求失敗：PermissionError: 資料夾被鎖住', content)
+        self.assertNotIn('逐字稿秘密內容', content)
+
+    def test_packaged_log_records_startup_reason(self):
+        from src.web_ui import __main__ as entry
+        with tempfile.TemporaryDirectory() as tmp, \
+             patch.dict('os.environ', {'WHISPER_SCRIPT_DATA_DIR':tmp}), \
+             patch.object(entry, 'is_frozen', return_value=True), \
+             patch.object(entry, '_configure_packaged_log'), \
+             patch.object(entry, 'WebServer', side_effect=RuntimeError('啟動資源被鎖住')), \
+             self.assertLogs('meeting_desk.launch', level='ERROR') as logs:
+            with self.assertRaises(RuntimeError):
+                entry.main([])
+        self.assertIn('啟動失敗：RuntimeError: 啟動資源被鎖住', '\n'.join(logs.output))
+
+    def test_frontend_uses_server_failure_message(self):
+        source = (Path(__file__).resolve().parents[1] / 'src' / 'web_ui' / 'static' / 'app.js').read_text(encoding='utf-8')
+        self.assertIn("data.result.error||'處理未完成。請檢查音檔、模型與磁碟空間後重試。'", source)
 
     def test_no_shell_launch_or_shell_true_in_new_program(self):
         source = Path(__file__).resolve().parents[1] / 'src' / 'web_ui'

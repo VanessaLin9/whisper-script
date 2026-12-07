@@ -10,6 +10,7 @@ from contextlib import ExitStack
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
+from src.common.error_log import exception_log_summary
 from src.platform_support import data_dir, file_lock, find_executable, is_frozen, is_windows, safe_console, show_instance_message
 from .server import WebServer
 
@@ -133,7 +134,7 @@ def main(argv=None):
                     server.server_close()
     except Exception as exc:
         if is_frozen():
-            logging.getLogger("meeting_desk.launch").error("啟動失敗：%s", type(exc).__name__)
+            logging.getLogger("meeting_desk.launch").error("啟動失敗：%s", exception_log_summary(exc))
         raise
     return 0
 

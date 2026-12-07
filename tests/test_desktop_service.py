@@ -1,10 +1,12 @@
 """Desktop lifecycle tests: real files + fake local transcription binaries."""
 import json
+import logging
 import os
 import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -13,6 +15,8 @@ from src.common.cancellation import CancellationController, OperationCancelled
 from src.desktop.service import ACTION_REGISTRY, HANDLERS, DesktopService, digest, dispatch, meeting_lock, read_json
 from src.output_manager import SourceKind
 from src.platform_support import find_executable as real_find_executable
+from src.transcription import Stage, TranscriptionError
+from src.web_ui.__main__ import _configure_packaged_log
 
 REPO = Path(__file__).resolve().parents[1]
 
@@ -24,6 +28,9 @@ class DesktopTests(unittest.TestCase):
         self.home = Path(self.temp.name)
         self.repo = self.home / "repo"
         self.repo.mkdir()
+        self.data_env = patch.dict(os.environ, {"WHISPER_SCRIPT_DATA_DIR": str(self.home / "data")})
+        self.data_env.start()
+        self.addCleanup(self.data_env.stop)
         self.root = self.home / "meetings"
         self.whisper = self.home / "other"
         (self.whisper / "models").mkdir(parents=True)
@@ -200,6 +207,70 @@ class DesktopTests(unittest.TestCase):
         self.assertIn("失敗", self.service.row(folder)["status"])
         self.assertTrue(Path(read_json(folder / "source_meta.json")["audio_path_for_core"]).exists())
         self.assertTrue(self.service.process(str(folder))["meeting"]["prepared"])
+        self.assertEqual(self.service.row(folder)["error"], "")
+        self.assertNotIn("失敗", self.service.row(folder)["status"])
+        self.assertFalse((folder / ".desktop.lock").exists())
+
+    def test_startup_removes_only_old_known_work_and_lock(self):
+        folder = self.add()
+        old = folder / (".whisper-work-" + "a" * 32)
+        old.mkdir()
+        (old / "model.bin").write_bytes(b"model")
+        keep = folder / ".whisper-work-other"
+        keep.mkdir()
+        legacy_lock = folder / ".desktop.lock"
+        legacy_lock.write_bytes(b"\0")
+        local = self.home / "data" / "transcription" / (".whisper-work-" + "b" * 32)
+        local.mkdir(parents=True)
+        recent = self.home / "data" / "transcription" / (".whisper-work-" + "c" * 32)
+        recent.mkdir()
+        stale = time.time() - 2 * 24 * 60 * 60
+        os.utime(local, (stale, stale))
+        DesktopService(self.repo, self.service.settings)
+        self.assertFalse(old.exists())
+        self.assertFalse(legacy_lock.exists())
+        self.assertFalse(local.exists())
+        self.assertTrue(recent.exists())
+        self.assertTrue(keep.exists())
+
+    def test_transcription_error_state_preserves_user_message(self):
+        cases = [
+            (TranscriptionError(Stage.TRANSCRIBE, "Windows 版 whisper-cli 無法接收中文提示詞；請改用純英文提示詞。"), "Windows 版 whisper-cli 無法接收中文提示詞；請改用純英文提示詞。"),
+            (ValueError("缺少：模型。請到設定確認路徑與模型。"), "缺少：模型。請到設定確認路徑與模型。"),
+            (TranscriptionError(Stage.TRANSCRIBE, "模型所在磁碟空間不足，請清出空間後重試。"), "模型所在磁碟空間不足，請清出空間後重試。"),
+            (PermissionError("[WinError 5] Access is denied: private text"), "處理未完成。請檢查音檔、模型與磁碟空間後重試。"),
+            (TranscriptionError(Stage.TRANSCRIBE, "whisper-cli failed", exit_code=2), "處理未完成。請檢查音檔、模型與磁碟空間後重試。"),
+        ]
+        folder = self.add()
+        for error, expected in cases:
+            with self.subTest(error=type(error).__name__):
+                with patch.object(self.service, "environment", return_value={"checks": []}), \
+                     patch("src.desktop.service.transcribe", side_effect=error):
+                    with self.assertRaises(type(error)):
+                        self.service.process(str(folder))
+                self.assertEqual(read_json(folder / "desktop_state.json")["error"], expected)
+
+    def test_packaged_log_records_legacy_cleanup_reason(self):
+        folder = self.add()
+        (folder / (".whisper-work-" + "d" * 32)).mkdir()
+        launch = logging.getLogger("meeting_desk.launch")
+        previous = list(launch.handlers)
+        try:
+            _configure_packaged_log(self.home / "data")
+            with patch("src.desktop.service.is_frozen", return_value=True), \
+                 patch("src.desktop.service.shutil.rmtree",
+                       side_effect=PermissionError("locked: token=example-secret")):
+                DesktopService(self.repo, self.service.settings)
+            for handler in launch.handlers:
+                handler.flush()
+            content = (self.home / "data" / "logs" / "meeting-desk.log").read_text(encoding="utf-8")
+            self.assertIn("舊暫存清理失敗（PermissionError: locked: token=[已遮蔽]）", content)
+            self.assertNotIn("example-secret", content)
+        finally:
+            for handler in launch.handlers:
+                if handler not in previous:
+                    launch.removeHandler(handler)
+                    handler.close()
 
     def test_ffmpeg_request_uses_default_or_resolved_executable(self):
         for resolved in (None, self.home / "ffmpeg.exe"):

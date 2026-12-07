@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import json
+import errno
+import logging
 import os
 import shutil
 import sys
@@ -14,6 +16,7 @@ from src.common import CancellationController, OperationCancelled
 from src.transcription import ArtifactKind, Stage, TranscriptionError
 from src.transcription.subprocess_runner import DefaultSubprocessRunner
 from src.transcription.whisper import run_whisper
+from src.web_ui.__main__ import _configure_packaged_log
 
 
 class RecordingRunner:
@@ -35,6 +38,7 @@ class WindowsWhisperPathTests(unittest.TestCase):
         self.root = Path(self.tmp.name)
         self.output = self.root / "中文會議" / "逐字稿"
         self.output.mkdir(parents=True)
+        self.data = self.root / "local-data"
         self.audio = self.output / "罕見字😀_norm16k.wav"
         self.audio.write_bytes(b"audio")
         self.model = self.root / "中文模型" / "ggml.bin"
@@ -71,7 +75,8 @@ class WindowsWhisperPathTests(unittest.TestCase):
         runner = runner or RecordingRunner()
         with patch("src.transcription.whisper.is_windows", return_value=True), \
              patch.dict(os.environ, {"WHISPER_TEST_LOG": str(self.log),
-                                  "WHISPER_TEST_PYTHON": sys.executable}):
+                                  "WHISPER_TEST_PYTHON": sys.executable,
+                                  "WHISPER_SCRIPT_DATA_DIR": str(self.data)}):
             run_whisper(whisper_cli=self.cli, model_path=self.model, audio_path=self.audio,
                         language="zh", threads=2, output_base=self.base,
                         outputs=frozenset({ArtifactKind.TXT, ArtifactKind.SRT, ArtifactKind.JSON}),
@@ -80,6 +85,7 @@ class WindowsWhisperPathTests(unittest.TestCase):
 
     def assert_clean(self):
         self.assertEqual(list(self.output.glob(".whisper-work-*")), [])
+        self.assertEqual(list((self.data / "transcription").glob(".whisper-work-*")), [])
         self.assertEqual(self.audio.read_bytes(), b"audio")
         self.assertEqual(self.model.read_bytes(), b"model")
 
@@ -88,7 +94,7 @@ class WindowsWhisperPathTests(unittest.TestCase):
         args, cwd = runner.calls[0]
         self.assertTrue(os.path.samefile(args[0], self.cli))
         self.assertTrue(all(arg.isascii() for arg in args[1:]))
-        self.assertTrue(os.path.samefile(cwd.parent, self.output))
+        self.assertTrue(os.path.samefile(cwd.parent, self.data / "transcription"))
         self.assertEqual(args[args.index("-f") + 1], "input.wav")
         self.assertEqual(args[args.index("-m") + 1], "model.bin")
         self.assertEqual(args[args.index("--output-file") + 1], "out")
@@ -166,7 +172,7 @@ class WindowsWhisperPathTests(unittest.TestCase):
         args, cwd = runner.calls[0]
         self.assertTrue(os.path.samefile(args[0], self.cli))
         self.assertTrue(all(arg.isascii() for arg in args[1:]))
-        self.assertTrue(os.path.samefile(cwd.parent, self.output))
+        self.assertTrue(os.path.samefile(cwd.parent, self.data / "transcription"))
         for ext in ("txt", "srt", "json"):
             self.assertTrue(Path(f"{self.base}.{ext}").is_file())
         self.assert_clean()
@@ -188,6 +194,60 @@ class WindowsWhisperPathTests(unittest.TestCase):
         existing.write_text("original")
         with self.assertRaises(TranscriptionError):
             self.invoke()
+        self.assertEqual(existing.read_text(), "original")
+        self.assertFalse(Path(f"{self.base}.json").exists())
+        self.assert_clean()
+
+    def test_cleanup_permission_error_keeps_successful_outputs(self):
+        with patch("src.transcription.whisper.shutil.rmtree", side_effect=PermissionError("locked")), \
+             self.assertLogs("src.transcription.whisper", level="WARNING") as logs:
+            self.invoke()
+        self.assertIn("PermissionError", logs.output[0])
+        for ext in ("txt", "srt", "json"):
+            self.assertTrue(Path(f"{self.base}.{ext}").is_file())
+
+    def test_packaged_log_records_cleanup_reason_without_secret(self):
+        launch = logging.getLogger("meeting_desk.launch")
+        previous = list(launch.handlers)
+        try:
+            _configure_packaged_log(self.root)
+            with patch("src.transcription.whisper.is_frozen", return_value=True), \
+                 patch("src.transcription.whisper.shutil.rmtree",
+                       side_effect=PermissionError("locked: api_key=example-secret")):
+                self.invoke()
+            for handler in launch.handlers:
+                handler.flush()
+            content = (self.root / "logs" / "meeting-desk.log").read_text(encoding="utf-8")
+            self.assertIn("轉錄暫存清理失敗（PermissionError: locked: api_key=[已遮蔽]）", content)
+            self.assertNotIn("example-secret", content)
+        finally:
+            for handler in launch.handlers:
+                if handler not in previous:
+                    launch.removeHandler(handler)
+                    handler.close()
+
+    def test_cross_volume_publication_copies_without_overwriting(self):
+        real_link = os.link
+        def link(src, dst, *args, **kwargs):
+            if Path(src).name.startswith("out."):
+                raise OSError(errno.EXDEV, "different volume")
+            return real_link(src, dst, *args, **kwargs)
+        with patch("src.transcription.whisper.os.link", side_effect=link):
+            self.invoke()
+        self.assertEqual(Path(f"{self.base}.txt").read_text(), "txt")
+        self.assert_clean()
+
+    def test_cross_volume_conflict_rolls_back_new_outputs(self):
+        existing = Path(f"{self.base}.srt")
+        existing.write_text("original")
+        real_link = os.link
+        def link(src, dst, *args, **kwargs):
+            if Path(src).name.startswith("out."):
+                raise OSError(errno.EXDEV, "different volume")
+            return real_link(src, dst, *args, **kwargs)
+        with patch("src.transcription.whisper.os.link", side_effect=link):
+            with self.assertRaises(TranscriptionError):
+                self.invoke()
         self.assertEqual(existing.read_text(), "original")
         self.assertFalse(Path(f"{self.base}.json").exists())
         self.assert_clean()

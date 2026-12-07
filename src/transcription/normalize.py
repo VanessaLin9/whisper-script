@@ -55,11 +55,7 @@ def normalize_audio(
         ) from exc
     if result.returncode != 0:
         diagnostic = bounded_tail((result.stderr or result.stdout).strip()) or None
-        logger.error(
-            "normalize failed exit=%s stderr=%s",
-            result.returncode,
-            diagnostic or "",
-        )
+        logger.error("normalize failed exit=%s", result.returncode)
         raise TranscriptionError(
             Stage.NORMALIZE,
             "FFmpeg normalization failed",

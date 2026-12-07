@@ -5,16 +5,18 @@ from __future__ import annotations
 import logging
 import os
 import shutil
-import uuid
+import tempfile
 from pathlib import Path
 
 from src.common import CancellationToken, OperationCancelled
-from src.platform_support import is_windows
+from src.common.error_log import exception_log_summary
+from src.platform_support import data_dir, is_frozen, is_windows
 
 from .subprocess_runner import SubprocessRunner, bounded_tail
 from .types import ArtifactKind, Stage, TranscriptionError
 
 logger = logging.getLogger(__name__)
+REPO = Path(__file__).resolve().parents[2]
 
 
 def _ascii(value: str) -> bool:
@@ -67,8 +69,9 @@ def _run_windows_whisper(
 ) -> None:
     if prompt and not _ascii(prompt):
         raise TranscriptionError(Stage.TRANSCRIBE, "Windows 版 whisper-cli 無法接收中文提示詞；請改用純英文提示詞。")
-    work = output_base.parent / f".whisper-work-{uuid.uuid4().hex}"
-    work.mkdir()
+    work_root = data_dir(REPO) / "transcription"
+    work_root.mkdir(parents=True, exist_ok=True)
+    work = Path(tempfile.mkdtemp(prefix=".whisper-work-", dir=work_root))
     published: list[Path] = []
     try:
         input_path = work / "input.wav"
@@ -90,17 +93,34 @@ def _run_windows_whisper(
         for kind in sorted(outputs, key=lambda item: item.value):
             produced = work / f"out.{kind.value}"
             if produced.is_file():
-                # Both paths are on the same volume. Linking publishes atomically
-                # and fails if another process created the destination meanwhile.
                 target = Path(f"{output_base}.{kind.value}")
-                os.link(produced, target)
+                try:
+                    os.link(produced, target)
+                except OSError:
+                    # Exclusive create also works when the workspace is on another volume.
+                    created = False
+                    try:
+                        with produced.open("rb") as source, target.open("xb") as destination:
+                            created = True
+                            shutil.copyfileobj(source, destination)
+                    except BaseException:
+                        if created:
+                            target.unlink(missing_ok=True)
+                        raise
                 published.append(target)
     except BaseException:
         for target in published:
             target.unlink(missing_ok=True)
         raise
     finally:
-        shutil.rmtree(work)
+        try:
+            shutil.rmtree(work)
+        except OSError as exc:
+            summary = exception_log_summary(exc)
+            logger.warning("轉錄暫存清理失敗（%s）", summary)
+            if is_frozen():
+                logging.getLogger("meeting_desk.launch").warning(
+                    "轉錄暫存清理失敗（%s）", summary)
 
 
 def build_whisper_command(
@@ -163,7 +183,7 @@ def run_whisper(
         except (OperationCancelled, TranscriptionError):
             raise
         except Exception as exc:
-            raise TranscriptionError(Stage.TRANSCRIBE, f"Windows 轉錄暫存檔處理失敗：{exc}", cause=exc) from exc
+            raise TranscriptionError(Stage.TRANSCRIBE, "Windows 轉錄暫存檔處理失敗，請檢查磁碟空間與存取權限後重試。", cause=exc) from exc
         return
     command = build_whisper_command(
         whisper_cli=whisper_cli,
@@ -201,11 +221,7 @@ def _execute_whisper(
         ) from exc
     if result.returncode != 0:
         diagnostic = bounded_tail((result.stderr or result.stdout).strip()) or None
-        logger.error(
-            "whisper-cli failed exit=%s stderr=%s",
-            result.returncode,
-            diagnostic or "",
-        )
+        logger.error("whisper-cli failed exit=%s", result.returncode)
         raise TranscriptionError(
             Stage.TRANSCRIBE,
             "whisper-cli transcription failed",
