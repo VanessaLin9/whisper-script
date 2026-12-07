@@ -14,6 +14,7 @@ from urllib.request import Request, urlopen
 import ctypes
 
 from src.platform_support import data_dir, is_frozen, is_windows, subprocess_window_flags
+from src.cuda_accelerator import detect_nvidia, package_status, recommended_model
 
 REPO = Path(__file__).resolve().parents[2]
 SECTIONS = ("gpu", "model", "threads")
@@ -172,6 +173,28 @@ def launch_app() -> bool:
 
 def open_settings(section: str = "gpu") -> dict:
     section = valid_section(section)
+    if section == "gpu":
+        windows = is_windows()
+        detected = detect_nvidia()
+        status = package_status()
+        model = recommended_model(windows=windows, detected=detected)
+        if not windows:
+            reason = "macos_metal"
+            message = "Mac 會自動使用 Metal，建議使用 medium 模型，不必下載 GPU 套件。"
+        elif not detected:
+            reason = "no_nvidia"
+            message = "這台電腦沒有 NVIDIA 顯卡，不需要下載 GPU 加速套件，用 small 就好。"
+        elif status == "已安裝":
+            reason = "already_installed"
+            message = "GPU 加速套件已就緒，可以直接開始轉錄。"
+        else:
+            reason = None
+        if reason:
+            return {"ok": True, "opened": False, "focused": False, "skipped": True,
+                    "reason": reason, "section": section,
+                    "gpu": {"detected": detected, "package_status": status, "downloading": False},
+                    "recommended_model": model, "message": message,
+                    "next_step": "直接開始轉錄，不用到設定頁。"}
     session = read_session()
     if session:
         try:

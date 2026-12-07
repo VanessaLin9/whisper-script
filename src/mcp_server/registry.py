@@ -182,6 +182,6 @@ def transcription_tool_specs() -> list[dict[str, Any]]:
 
 def open_settings_tool_spec() -> dict[str, Any]:
     return {"name": "open_settings",
-            "description": "只開啟並提示 Meeting Desk 的環境與設定，不下載套件，也不修改設定。建議下載 GPU 套件或請使用者查看模型、執行緒時，先呼叫此工具，再轉述 message，請使用者按亮起來的按鈕；不要請使用者自己找選單，也不要替使用者下載。",
+            "description": "先呼叫 environment。沒有 NVIDIA、GPU 套件已安裝或使用 Mac 時，不要呼叫 open_settings（section=gpu），直接依建議模型開始轉錄。只有 NVIDIA 套件未安裝、下載中或損毀時，才呼叫此工具標亮 GPU 操作；若誤呼叫，工具會回傳 skipped、reason 與 message，不會開視窗。model、threads 仍會開啟並標亮欄位。此工具不下載套件，也不修改設定；需要操作時轉述 message，請使用者按亮起來的地方。",
             "inputSchema": {"type": "object", "properties": {"section": {"type": "string", "enum": ["gpu", "model", "threads"], "default": "gpu"}}, "required": [], "additionalProperties": False},
             "annotations": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True}}

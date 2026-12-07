@@ -51,11 +51,63 @@ class MCPRegistryTests(unittest.TestCase):
             windll.kernel32.CloseHandle.assert_called_once_with(77)
 
     def test_open_settings_forwards_to_session_without_launching(self):
-        with patch.object(ui_control, 'read_session', return_value={'port':8765, 'token':'dummy', 'pid':1}), \
+        with patch.object(ui_control, 'is_windows', return_value=True), \
+             patch.object(ui_control, 'detect_nvidia', return_value=True), \
+             patch.object(ui_control, 'package_status', return_value='未下載'), \
+             patch.object(ui_control, 'read_session', return_value={'port':8765, 'token':'dummy', 'pid':1}), \
              patch.object(ui_control, 'send_reveal', return_value={'ok':True, 'opened':True}) as send, \
              patch.object(ui_control, 'launch_app') as launch:
             self.assertTrue(ui_control.open_settings()['opened'])
         send.assert_called_once()
+        launch.assert_not_called()
+
+    def test_open_settings_gpu_skips_without_nvidia_or_when_installed(self):
+        cases = [
+            (False, '未下載', 'no_nvidia', 'small', '沒有 NVIDIA'),
+            (True, '已安裝', 'already_installed', 'medium', '直接開始轉錄'),
+        ]
+        for detected, status, reason, model, message in cases:
+            with self.subTest(reason=reason), \
+                 patch.object(ui_control, 'is_windows', return_value=True), \
+                 patch.object(ui_control, 'detect_nvidia', return_value=detected), \
+                 patch.object(ui_control, 'package_status', return_value=status), \
+                 patch.object(ui_control, 'read_session') as session, \
+                 patch.object(ui_control, 'send_reveal') as send, \
+                 patch.object(ui_control, 'write_pending') as pending, \
+                 patch.object(ui_control, 'launch_app') as launch:
+                result = ui_control.open_settings('gpu')
+            self.assertTrue(result['ok'])
+            self.assertTrue(result['skipped'])
+            self.assertEqual(result['reason'], reason)
+            self.assertEqual(result['section'], 'gpu')
+            self.assertFalse(result['opened'])
+            self.assertFalse(result['focused'])
+            self.assertEqual(result['recommended_model'], model)
+            self.assertEqual(result['gpu']['detected'], detected)
+            self.assertEqual(result['gpu']['package_status'], status)
+            self.assertIn(message, result['message'])
+            self.assertIn('直接開始轉錄', result['next_step'])
+            session.assert_not_called()
+            send.assert_not_called()
+            pending.assert_not_called()
+            launch.assert_not_called()
+
+    def test_open_settings_gpu_skips_on_mac_with_medium(self):
+        with patch.object(ui_control, 'is_windows', return_value=False), \
+             patch.object(ui_control, 'detect_nvidia', return_value=False), \
+             patch.object(ui_control, 'package_status', return_value='未下載'), \
+             patch.object(ui_control, 'read_session') as session, \
+             patch.object(ui_control, 'send_reveal') as send, \
+             patch.object(ui_control, 'write_pending') as pending, \
+             patch.object(ui_control, 'launch_app') as launch:
+            result = ui_control.open_settings('gpu')
+        self.assertEqual(result['reason'], 'macos_metal')
+        self.assertTrue(result['skipped'])
+        self.assertEqual(result['recommended_model'], 'medium')
+        self.assertIn('Metal', result['message'])
+        session.assert_not_called()
+        send.assert_not_called()
+        pending.assert_not_called()
         launch.assert_not_called()
 
     def test_open_settings_keeps_pending_request_when_launch_fails(self):

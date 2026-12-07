@@ -175,17 +175,17 @@ class DesktopService:
         status = package_status()
         model = recommended_model(windows=is_windows(), detected=detected)
         if not is_windows():
-            advice = "Mac 會自動使用 Metal。建議使用 medium 模型，不需要 CUDA 套件。"
+            advice = "Mac 會自動使用 Metal。建議使用 medium 模型，不需要 CUDA 套件；不用開啟設定頁，可以直接開始轉錄。"
         elif not detected:
-            advice = "沒有偵測到 NVIDIA 顯卡。建議使用 small 模型；medium 在 CPU 上會明顯變慢。"
+            advice = "沒有偵測到 NVIDIA 顯卡。建議使用 small 模型；不用開啟設定頁，可以直接開始轉錄。medium 在 CPU 上會明顯變慢。"
         elif status == "損毀":
             advice = "偵測到 NVIDIA，但 GPU 加速套件損毀。請先呼叫 open_settings（section=gpu），再請使用者按亮起來的「移除套件」；之後可自行重新下載，並使用 medium 模型。"
         elif status != "已安裝":
             advice = "偵測到 NVIDIA，但尚未下載 GPU 加速套件。請先呼叫 open_settings（section=gpu），再請使用者按亮起來的「下載套件」，並使用 medium 模型。"
         elif self.settings.get("accelerator") == "cpu":
-            advice = "偵測到 NVIDIA 且套件已安裝，但目前強制使用 CPU。若 GPU 運作正常，建議改成「自動使用 GPU」並使用 medium 模型。"
+            advice = "偵測到 NVIDIA 且套件已安裝，目前強制使用 CPU。不用開啟設定頁，可以直接開始轉錄；建議使用 medium 模型。"
         else:
-            advice = "偵測到 NVIDIA 且套件已安裝。建議自動使用 GPU 並使用 medium 模型。"
+            advice = "偵測到 NVIDIA 且套件已安裝。不用開啟設定頁，可以直接開始轉錄；建議使用 medium 模型。"
         return {"settings": self.settings, "checks": checks, "profiles": profiles,
                 "gpu": {"detected": detected, "package_status": status,
                         "backend": selected_backend(self.settings.get("accelerator", "auto"), detected=detected),
@@ -1188,7 +1188,7 @@ ACTION_REGISTRY = [
      "returns": ["actions", "name", "summary", "required", "optional", "returns", "read_only", "long_running", "cancellable"],
      "read_only": True, "long_running": False, "cancellable": False,
      "handler": "help"},
-    {"name": "environment", "summary": "選模型與 GPU 前先呼叫。讀 gpu.detected（有無 NVIDIA）、gpu.package_status（未下載／已安裝／損毀）、gpu.backend、gpu.offer、settings.model／accelerator／threads、auto_threads、recommended_model 與 advice。Windows 有 NVIDIA：建議下載 GPU 加速套件並選 medium；沒有 NVIDIA：選 small；Mac：選 medium，會自動用 Metal。助理應直接給建議；更改設定或下載套件前先呼叫 open_settings，請使用者按亮起來的地方操作。",
+    {"name": "environment", "summary": "選模型與 GPU 前先呼叫。讀 gpu.detected（有無 NVIDIA）、gpu.package_status（未下載／已安裝／損毀）、gpu.backend、gpu.offer、settings.model／accelerator／threads、auto_threads、recommended_model 與 advice。沒有 NVIDIA：選 small，直接轉錄；套件已安裝：直接轉錄；Mac：選 medium，會自動用 Metal。只有 NVIDIA 套件未安裝、下載中或損毀時才呼叫 open_settings（section=gpu），請使用者按亮起來的地方操作；調整模型或執行緒時可指定對應 section。",
      "required": {}, "optional": {}, "returns": ["settings", "checks", "profiles", "gpu", "auto_threads", "recommended_model", "advice"],
      "read_only": True, "long_running": False, "cancellable": False, "handler": "environment"},
     {"name": "prompts_info", "summary": "取得本機提示詞目錄與可用提示詞數量（不透過 MCP）。",

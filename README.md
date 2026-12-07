@@ -9,7 +9,7 @@
 
 ## 能做什麼
 
-Meeting Desk 可匯入本機音檔，以 whisper.cpp 在本機轉錄，產生逐字稿與時間軸，再做預清洗與人工訂正。確認內容後，可交給 AI 助理清洗及整理會議記錄。選用的 MCP 工具也能讓 AI 助理開始轉錄、查詢進度與接續清洗；唯讀的 `open_settings` 會替你打開「環境與設定」並標亮該按的地方，下載與儲存設定仍由你操作。音檔與逐字稿都只存在你的電腦，不會因本機轉錄而上傳。
+Meeting Desk 可匯入本機音檔，以 whisper.cpp 在本機轉錄，產生逐字稿與時間軸，再做預清洗與人工訂正。確認內容後，可交給 AI 助理清洗及整理會議記錄。選用的 MCP 工具也能讓 AI 助理開始轉錄、查詢進度與接續清洗；助理先用 `environment` 判斷是否需要 GPU 設定。需要操作時，唯讀的 `open_settings` 才會打開「環境與設定」並標亮該按的地方；沒有 NVIDIA、套件已安裝或使用 Mac 時會跳過，不開視窗，並在 `message` 說明原因。下載與儲存設定仍由你操作。音檔與逐字稿都只存在你的電腦，不會因本機轉錄而上傳。
 
 轉錄時會顯示完成百分比；有足夠資料時也會顯示估計剩餘時間。執行緒預設為邏輯核心數的一半，最多 8 個，可在「環境與設定」自行調整；欄位留空就是自動。
 
@@ -17,13 +17,14 @@ Meeting Desk 可匯入本機音檔，以 whisper.cpp 在本機轉錄，產生逐
 
 Windows 10／11 64 位元。建議至少 8 GB 記憶體與 4 GB 可用硬碟空間；偵測到 NVIDIA 顯卡時建議 medium 模型，否則建議 small。首次開啟需要網路下載模型。Mac 目前請依[開發者說明](docs/development.md)安裝。
 
-Windows 有 NVIDIA 顯卡時，可請助理先呼叫 `open_settings`，再按畫面亮起來的「下載套件」。套件從 [whisper.cpp 官方 GitHub release](https://github.com/ggml-org/whisper.cpp)直接下載，Meeting Desk 不重新包裝或散布。套件含 NVIDIA CUDA runtime、cuBLAS、NVRTC 的 `cudart64_12.dll`、`cublas64_12.dll`、`cublasLt64_12.dll`、`nvrtc64_120_0.dll`、`nvrtc-builtins64_124.dll`，均屬 [NVIDIA CUDA Toolkit EULA](https://docs.nvidia.com/cuda/eula/index.html) Attachment A 可再散布元件。需要 NVIDIA 驅動 551.61 以上，不需安裝 CUDA Toolkit。未下載或 GPU 執行失敗時會用安裝檔內建的 CPU 版轉錄。
+Windows 有 NVIDIA 顯卡但 GPU 套件未安裝、下載中或損毀時，助理會呼叫 `open_settings(section=gpu)`，再請你按畫面亮起來的地方；套件已安裝就直接開始轉錄，不用打開設定頁。沒有 NVIDIA 時直接選 small，Mac 選 medium 並自動使用 Metal，也不用打開 GPU 設定頁。套件從 [whisper.cpp 官方 GitHub release](https://github.com/ggml-org/whisper.cpp)直接下載，Meeting Desk 不重新包裝或散布。套件含 NVIDIA CUDA runtime、cuBLAS、NVRTC 的 `cudart64_12.dll`、`cublas64_12.dll`、`cublasLt64_12.dll`、`nvrtc64_120_0.dll`、`nvrtc-builtins64_124.dll`，均屬 [NVIDIA CUDA Toolkit EULA](https://docs.nvidia.com/cuda/eula/index.html) Attachment A 可再散布元件。需要 NVIDIA 驅動 551.61 以上，不需安裝 CUDA Toolkit。未下載或 GPU 執行失敗時會用安裝檔內建的 CPU 版轉錄。
 
 ## 轉錄設定怎麼選
 
 | 電腦現況 | 直接照做 |
 | --- | --- |
-| Windows 偵測到 NVIDIA | 在「環境與設定」下載 GPU 加速套件，模型選 medium；若不想下載套件，選 small。 |
+| Windows 偵測到 NVIDIA，套件未安裝、下載中或損毀 | 由助理開啟設定頁處理套件，模型選 medium；若不想下載套件，選 small。 |
+| Windows 偵測到 NVIDIA，套件已安裝 | 直接開始轉錄，建議 medium，不用開設定頁。 |
 | Windows 沒偵測到 NVIDIA | 模型選 small。medium 仍可選，但沒有顯卡加速，轉錄會明顯變慢；只有很在意準確度且願意等待時才選。 |
 | Mac | 模型選 medium；whisper-cli 會自動使用 Metal（Apple GPU），不需要 CUDA 套件。 |
 
