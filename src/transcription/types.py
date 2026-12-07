@@ -91,6 +91,7 @@ class TranscribeResult:
     finished_at: datetime
     output_dir: Path
     stem: str
+    warnings: tuple[dict, ...] = ()
 
 
 @dataclass

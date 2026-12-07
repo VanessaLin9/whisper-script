@@ -18,6 +18,15 @@ from .types import ArtifactKind, Stage, TranscriptionError
 logger = logging.getLogger(__name__)
 REPO = Path(__file__).resolve().parents[2]
 
+# With no prompt, disable text history conditioning to keep a decoded segment
+# from seeding a loop in later segments. whisper.cpp also gates the initial
+# prompt on n_max_text_ctx > 0, so prompted runs must keep its default context
+# and rely on the post-transcription repetition warning instead.
+MAX_CONTEXT = 0
+# Slightly above whisper.cpp's 2.40 default, so low-entropy loops trigger its
+# temperature fallback sooner. Do not disable fallback.
+ENTROPY_THRESHOLD = 2.8
+
 
 def _ascii(value: str) -> bool:
     return value.isascii()
@@ -144,10 +153,14 @@ def build_whisper_command(
         language,
         "--threads",
         str(threads),
+        "--entropy-thold",
+        str(ENTROPY_THRESHOLD),
     ]
-    # 空字串視為未設定，省略 --prompt，維持無提示詞基線（PR #10）。
+    # 空字串視為未設定；有提示詞時保留 whisper.cpp 預設的文字脈絡上限。
     if prompt:
         command.extend(["--prompt", prompt])
+    else:
+        command.extend(["--max-context", str(MAX_CONTEXT)])
     command.extend(["--output-file", str(output_base)])
     flag_map = {
         ArtifactKind.TXT: "--output-txt",

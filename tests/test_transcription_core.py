@@ -20,6 +20,7 @@ from src.transcription import (
 from src.transcription.artifacts import output_base, resolved_artifact_basename
 from src.transcription.subprocess_runner import CommandResult
 from src.transcription.whisper import build_whisper_command
+from src.transcription.repetition import detect_repetition
 
 
 @dataclass
@@ -245,6 +246,46 @@ class TranscriptionCoreTests(unittest.TestCase):
         self.assertEqual(command[0], "whisper-cli")
         self.assertIn("--output-json", command)
         self.assertIn("--output-txt", command)
+        self.assertEqual(_flag_value(command, "--max-context"), "0")
+        self.assertEqual(_flag_value(command, "--entropy-thold"), "2.8")
+        self.assertNotIn("--no-fallback", command)
+
+    def test_repetition_is_warning_not_failure(self) -> None:
+        class RepeatingRunner(FakeRunner):
+            def run(self, command, **kwargs):
+                result = super().run(command, **kwargs)
+                if Path(command[0]).name == "whisper-cli":
+                    base = Path(_flag_value(list(command), "--output-file"))
+                    lines = [f"假句子 {i}" for i in range(127)] + ["同一段假句子"] * 158
+                    Path(f"{base}.txt").write_text("\n".join(lines), encoding="utf-8")
+                    cues = [f"{i+1}\n00:{(i*2)//60:02d}:{(i*2)%60:02d},000 --> 00:{((i+1)*2)//60:02d}:{((i+1)*2)%60:02d},000\n{line}\n"
+                            for i, line in enumerate(lines)]
+                    Path(f"{base}.srt").write_text("\n".join(cues), encoding="utf-8")
+                return result
+
+        result = transcribe(self._request(normalize=False), runner=RepeatingRunner())
+        self.assertEqual(result.warnings[0]["start_line"], 128)
+        self.assertEqual(result.warnings[0]["repeat_lines"], 158)
+        self.assertEqual(result.warnings[0]["start_ms"], 254000)
+        self.assertTrue(result.artifacts[ArtifactKind.TXT].exists())
+
+    def test_repetition_detector_uses_timeline_and_ignores_short_runs(self) -> None:
+        lines = [f"假句子 {i}" for i in range(127)] + [" 重複   假句 "] * 158
+        def second(index):
+            return index * 433 // 127 if index <= 127 else 433 + (index - 127) * 272 // 158
+        srt = "\n".join(f"{i+1}\n00:{second(i)//60:02d}:{second(i)%60:02d},000 --> 00:{second(i+1)//60:02d}:{second(i+1)%60:02d},000\n{line}\n"
+                        for i, line in enumerate(lines))
+        finding = detect_repetition("\n".join(lines), srt)
+        self.assertIsNotNone(finding)
+        self.assertEqual((finding.start_line, finding.start_ms, finding.repeat_lines), (128, 433000, 158))
+        self.assertAlmostEqual(finding.estimated_loss_ratio, 272 / 705, places=3)
+        self.assertIsNone(detect_repetition("\n".join(["好"] * 3 + ["正常發言"] + ["對"] * 3)))
+
+    def test_repetition_detector_ignores_normal_meeting_transcript(self) -> None:
+        fixture = Path(__file__).parent / "fixtures" / "normal_meeting.txt"
+        transcript = fixture.read_text(encoding="utf-8")
+        self.assertEqual(len(transcript.splitlines()), 285)
+        self.assertIsNone(detect_repetition(transcript))
 
     def test_build_whisper_command_includes_initial_prompt(self) -> None:
         command = build_whisper_command(
@@ -262,6 +303,8 @@ class TranscriptionCoreTests(unittest.TestCase):
             command[command.index("--prompt") + 1],
             "example Group 團隊; ProjectX; ProjectX; GitLab",
         )
+        self.assertNotIn("--max-context", command)
+        self.assertEqual(_flag_value(command, "--entropy-thold"), "2.8")
 
     def test_build_whisper_command_omits_empty_prompt(self) -> None:
         command = build_whisper_command(
@@ -275,6 +318,8 @@ class TranscriptionCoreTests(unittest.TestCase):
             prompt="",
         )
         self.assertNotIn("--prompt", command)
+        self.assertEqual(_flag_value(command, "--max-context"), "0")
+        self.assertEqual(_flag_value(command, "--entropy-thold"), "2.8")
 
     def test_runner_raise_during_normalize_keeps_normalize_stage(self) -> None:
         runner = FakeRunner(raise_on_normalize=FileNotFoundError("ffmpeg missing"))

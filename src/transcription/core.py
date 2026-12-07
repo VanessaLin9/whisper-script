@@ -18,8 +18,10 @@ from .artifacts import (
     validate_requested_artifacts,
 )
 from .normalize import normalize_audio
+from .repetition import detect_repetition, warning_message
 from .subprocess_runner import DefaultSubprocessRunner, SubprocessRunner
 from .types import (
+    ArtifactKind,
     ProgressCallback,
     ProgressEvent,
     ProgressStatus,
@@ -173,6 +175,23 @@ def transcribe(
         artifacts = validate_requested_artifacts(request)
         _emit(on_progress, Stage.VALIDATE_ARTIFACTS, ProgressStatus.FINISHED)
 
+        warnings: tuple[dict, ...] = ()
+        if ArtifactKind.TXT in artifacts:
+            finding = detect_repetition(
+                artifacts[ArtifactKind.TXT].read_text(encoding="utf-8"),
+                artifacts[ArtifactKind.SRT].read_text(encoding="utf-8")
+                if ArtifactKind.SRT in artifacts else None,
+            )
+            if finding:
+                warning = {"code": "repetition", "start_line": finding.start_line,
+                           "start_ms": finding.start_ms, "repeat_lines": finding.repeat_lines,
+                           "total_lines": finding.total_lines,
+                           "estimated_loss_ratio": finding.estimated_loss_ratio,
+                           "message": warning_message(finding)}
+                warnings = (warning,)
+                logger.warning("transcription repetition start_line=%d repeat_lines=%d total_lines=%d estimated_loss_ratio=%.3f",
+                               finding.start_line, finding.repeat_lines, finding.total_lines, finding.estimated_loss_ratio)
+
         if request.normalize and not request.keep_normalized and normalized_path is not None:
             active_stage = Stage.CLEANUP
             _emit(on_progress, Stage.CLEANUP, ProgressStatus.STARTED)
@@ -205,6 +224,7 @@ def transcribe(
             finished_at=_utc_now(),
             output_dir=request.output_dir,
             stem=request.stem,
+            warnings=warnings,
         )
     except OperationCancelled as exc:
         stage = Stage(exc.stage) if exc.stage in {item.value for item in Stage} else active_stage

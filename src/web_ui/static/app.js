@@ -112,6 +112,7 @@ async function choose(id) {
   $('meetingTitle').textContent=selected.title;
   $('meetingStatus').textContent=selected.date+' · '+selected.status;
   $('meetingError').textContent=selected.error||''; $('meetingError').hidden=!selected.error;
+  $('meetingWarnings').textContent=(selected.warnings||[]).map(w=>w.message).join(' '); $('meetingWarnings').hidden=!selected.warnings?.length;
   const first=selected.corrected?'corrected':selected.prepared?'prepared':selected.raw?'raw':null;
   updateActions();
   if(first) await loadPreview(first); else { $('preview').textContent='尚未產生稿件。請先轉錄並整理音檔。'; $('previewPath').textContent=''; }
@@ -267,7 +268,7 @@ async function pollProcess() {
     processId=null; $('progressBar').hidden=true; syncBusy();
     if(!data.result.ok) throw new Error(data.result.error||'處理未完成。請檢查音檔、模型與磁碟空間後重試。');
     await loadMeetings(); if(selected?.prepared) await loadPreview('prepared');
-    notify('轉錄與預清洗完成。選擇提示詞，即可準備 LLM 交接。','success');
+    notify(selected?.warnings?.length?selected.warnings.map(w=>w.message).join(' '):'轉錄與預清洗完成。選擇提示詞，即可準備 LLM 交接。',selected?.warnings?.length?'info':'success');
     if(selected?.prepared&&!(environment?.profiles||[]).some(profile=>profile.available)) {
       if(await ask('轉錄完成','要接著清洗嗎？目前沒有提示詞，可以先用範例開始、從舊電腦匯入，或自己新增。',{yes:'建立提示詞'})) await managePrompts();
     } else if(selected?.prepared&&await ask('轉錄完成','要接著清洗嗎？請先選一個提示詞，再按「清洗」把工作交給你的 AI 助理。',{yes:'選擇提示詞'})) $('profile').focus();
