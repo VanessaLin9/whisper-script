@@ -9,6 +9,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from src.common.cancellation import CancellationController, OperationCancelled
@@ -65,6 +66,25 @@ class DesktopTests(unittest.TestCase):
     def add(self):
         result = self.service.import_audio(str(self.audio), "中文 AI 會議", "2026-09-07 09:30")
         return Path(result["meeting"]["id"])
+
+    def test_transcription_warning_persists_in_meeting_status(self):
+        folder = self.add()
+        warning = {"code": "repetition", "start_line": 128, "start_ms": 433000,
+                   "repeat_lines": 158, "total_lines": 285, "estimated_loss_ratio": .386,
+                   "message": "逐字稿從 07:13 之後連續重複同一句。"}
+
+        def fake_transcribe(request, **kwargs):
+            base = folder / f"{request.stem}_transcription"
+            Path(f"{base}.txt").write_text("假逐字稿\n", encoding="utf-8")
+            Path(f"{base}.srt").write_text("1\n00:00:00,000 --> 00:00:01,000\n假逐字稿\n", encoding="utf-8")
+            return SimpleNamespace(warnings=(warning,))
+
+        with patch("src.desktop.service.transcribe", side_effect=fake_transcribe):
+            result = self.service.process(str(folder))
+        self.assertTrue(result["meeting"]["prepared"])
+        self.assertEqual(result["meeting"]["warnings"], [warning])
+        self.assertIn("轉錄警告", result["meeting"]["status"])
+        self.assertEqual(dispatch(self.service, {"action": "list"})["meetings"][0]["warnings"], [warning])
 
     def test_help_registry_matches_dispatch_actions(self):
         help_result = dispatch(self.service, {"action": "help"})

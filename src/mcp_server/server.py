@@ -51,6 +51,10 @@ async def _completed_status(manager, job_id, ctx, result):
     except Exception:
         profiles = []
     result["next_step"] = _completion_step(profiles)
+    warnings = result.get("meeting", {}).get("warnings") or []
+    if warnings:
+        result["warnings"] = warnings
+        result["next_step"] = " ".join(warning["message"] for warning in warnings) + " " + result["next_step"]
     if result.get("handoff_error"):
         result["next_step"] = (f"使用者已選擇清洗，但建立交接失敗：{result['handoff_error']}。"
                                "請用 handoff 工具重試，或請使用者到工作台處理。")

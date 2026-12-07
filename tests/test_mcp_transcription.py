@@ -252,6 +252,18 @@ class ElicitationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.calls, ['elicit', 'handoff'])
         self.assertIn('handoff', result)
 
+    async def test_completed_status_exposes_transcription_warning(self):
+        warning = {'code': 'repetition', 'message': '逐字稿後段可能遺失。'}
+        meeting = {**self.meeting, 'warnings': [warning]}
+        session = SimpleNamespace(client_capabilities=None)
+        with patch('src.mcp_server.server.DesktopService') as service:
+            service.return_value.environment.return_value = {'profiles': []}
+            result = await _completed_status(self.manager, self.job_id,
+                                             SimpleNamespace(session=session),
+                                             {'meeting': meeting, 'status': 'completed'})
+        self.assertEqual(result['warnings'], [warning])
+        self.assertIn(warning['message'], result['next_step'])
+
     async def test_elicitation_message_shows_title_and_key(self):
         session = SimpleNamespace(client_capabilities=SimpleNamespace(elicitation=True))
         seen = []

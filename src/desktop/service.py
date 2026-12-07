@@ -255,6 +255,8 @@ class DesktopService:
         if state.get("status") in {"failed", "cancelled", "running"}:
             # A running snapshot is never proof a worker survived app/process exit.
             status = {"failed": "處理失敗 · 可重試", "cancelled": "已取消 · 可繼續", "running": "處理中／可續跑"}[state["status"]]
+        elif state.get("warnings"):
+            status += " · 轉錄警告"
         try:
             display_date = datetime.strptime(folder.name[:15], "%Y-%m-%d_%H%M").strftime("%Y-%m-%d %H:%M")
             fallback_title = folder.name[16:]
@@ -262,7 +264,8 @@ class DesktopService:
             display_date, fallback_title = "時間未確認", folder.name
         return {"id": str(folder), "title": state.get("title", fallback_title),
                 "date": display_date, "status": status,
-                "error": state.get("error", ""), "profile": state.get("profile", ""),
+                "error": state.get("error", ""), "warnings": state.get("warnings", []),
+                "profile": state.get("profile", ""),
                 "raw": paths["raw"].exists(), "prepared": paths["prepared"].exists(),
                 "corrected": paths["corrected"].exists(),
                 "cleaned": paths["cleaned"].exists(), "reviewed": status == "清洗已確認"}
@@ -589,7 +592,7 @@ class DesktopService:
                     meta = read_json(folder / "source_meta.json")
                     root = Path(self.settings["whisper_root"]).expanduser()
                     whisper_cli = find_executable("whisper-cli", settings=self.settings, whisper_root=root)
-                    transcribe(TranscribeRequest(
+                    result = transcribe(TranscribeRequest(
                         audio_path=Path(meta["audio_path_for_core"]), language="zh", model=self.settings["model"],
                         model_path=root / f"models/ggml-{self.settings['model']}.bin", whisper_cli=whisper_cli,
                         threads=int(self.settings["threads"]), output_dir=folder, stem=meta["safe_stem"],
@@ -597,6 +600,7 @@ class DesktopService:
                         outputs=frozenset({ArtifactKind.TXT, ArtifactKind.SRT, ArtifactKind.JSON}),
                     ), cancellation=cancellation,
                         on_progress=lambda event: progress({"stage": event.stage.value, "status": event.status.value}))
+                    state["warnings"] = list(result.warnings)
                 if cancellation:
                     cancellation.throw_if_cancelled("preclean")
                 progress({"stage": "preclean", "status": "started"})
