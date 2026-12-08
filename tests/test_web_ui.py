@@ -37,7 +37,8 @@ class WebUITests(unittest.TestCase):
                                         'PROMPT_NOTES_DIR':str(base / 'notes')})
         env.start()
         self.addCleanup(env.stop)
-        service_factory = lambda: DesktopService(repo, {'output_root':str(self.root), 'whisper_root':str(base / 'whisper')})
+        self.service_settings = {'output_root':str(self.root), 'whisper_root':str(base / 'whisper')}
+        service_factory = lambda: DesktopService(repo, self.service_settings)
         self.server = WebServer.__new__(WebServer)
         self.server.server_address = ('127.0.0.1', 8765)
         self.server.server_port = 8765
@@ -244,12 +245,14 @@ class WebUITests(unittest.TestCase):
             self.assertIn('絕對路徑', json.loads(raw)['error'])
 
     def test_current_model_cannot_be_deleted(self):
+        self.service_settings['model'] = 'medium'
         with patch('src.web_ui.server.is_frozen', return_value=True):
             status, raw = self.request('POST', '/api/model/delete', {'model':'medium'}, self.server.token)
         self.assertEqual(status, 400)
         self.assertIn('不能刪除', json.loads(raw)['error'])
 
     def test_model_cannot_be_deleted_while_download_is_active(self):
+        self.service_settings['model'] = 'medium'
         self.server.downloader.thread = Mock()
         self.server.downloader.thread.is_alive.return_value = True
         with patch('src.web_ui.server.is_frozen', return_value=True):

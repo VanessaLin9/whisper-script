@@ -187,7 +187,7 @@ class DesktopTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "尚未設定或選擇提示詞"):
                 self.service.handoff(str(folder), "")
 
-    def test_medium_default_and_settings_persist(self):
+    def test_recommended_default_and_settings_persist(self):
         self.assertEqual(self.service.settings["model"], self.service.environment()["recommended_model"])
         self.assertEqual(self.service.settings["language"], "zh")
         self.service.save_settings(self.service.settings)
@@ -197,6 +197,10 @@ class DesktopTests(unittest.TestCase):
             self.service.save_settings({**self.service.settings, "model": "medium.en"})
 
     def test_recommended_default_preserves_saved_model(self):
+        with patch("src.desktop.service.is_windows", return_value=False), \
+             patch("src.desktop.service.detect_nvidia", return_value=False):
+            mac = DesktopService(self.repo, {"output_root": str(self.root), "whisper_root": str(self.whisper)})
+            self.assertEqual(mac.settings["model"], "medium")
         with patch("src.desktop.service.is_windows", return_value=True), \
              patch("src.desktop.service.detect_nvidia", return_value=False):
             fresh = DesktopService(self.repo, {"output_root": str(self.root), "whisper_root": str(self.whisper)})
