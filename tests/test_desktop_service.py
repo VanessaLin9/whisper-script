@@ -29,7 +29,10 @@ class DesktopTests(unittest.TestCase):
         self.home = Path(self.temp.name)
         self.repo = self.home / "repo"
         self.repo.mkdir()
-        self.data_env = patch.dict(os.environ, {"WHISPER_SCRIPT_DATA_DIR": str(self.home / "data")})
+        self.data_env = patch.dict(os.environ, {
+            "WHISPER_SCRIPT_CONFIG_DIR": str(self.home / "config"),
+            "WHISPER_SCRIPT_DATA_DIR": str(self.home / "data"),
+        })
         self.data_env.start()
         self.addCleanup(self.data_env.stop)
         self.root = self.home / "meetings"
@@ -197,9 +200,11 @@ class DesktopTests(unittest.TestCase):
             self.service.save_settings({**self.service.settings, "model": "medium.en"})
 
     def test_recommended_default_preserves_saved_model(self):
-        with patch("src.desktop.service.is_windows", return_value=False), \
+        with patch("src.platform_support.is_windows", return_value=True), \
+             patch("src.desktop.service.is_windows", return_value=False), \
              patch("src.desktop.service.detect_nvidia", return_value=False):
             mac = DesktopService(self.repo, {"output_root": str(self.root), "whisper_root": str(self.whisper)})
+            self.assertEqual(mac.settings_path, self.home / "config" / "desktop_settings.json")
             self.assertEqual(mac.settings["model"], "medium")
         with patch("src.desktop.service.is_windows", return_value=True), \
              patch("src.desktop.service.detect_nvidia", return_value=False):
@@ -1223,7 +1228,8 @@ class DesktopTests(unittest.TestCase):
         process = subprocess.run(
             [sys.executable, "-m", "src.desktop"], cwd=tmp_repo,
             input=json.dumps({"action": "list_jobs"}) + "\n", text=True,
-            capture_output=True, env={**os.environ, "PYTHONPATH": str(tmp_repo)}, check=False,
+            capture_output=True, env={**os.environ, "PYTHONPATH": str(tmp_repo),
+                                      "WHISPER_SCRIPT_CONFIG_DIR": str(tmp_repo / ".local")}, check=False,
         )
         result_lines = [json.loads(line) for line in process.stdout.splitlines() if line]
         result = next(line for line in result_lines if line.get("type") == "result")
