@@ -33,6 +33,8 @@ Windows 請把執行檔路徑改成 `<專案路徑>\\.venv\\Scripts\\python.exe`
 
 不接 MCP 也可以：助理依照[工作檔契約](llm-job-contract.md)讀取 `.llm_jobs` 的 inbox，將結果寫到 outbox，再由 Meeting Desk 驗證匯入。請勿直接覆寫原稿或清洗稿。
 
+`transcribe_start` 的 `language` 選填；不帶就沿用 Meeting Desk 目前設定（新安裝預設 `auto` 自動偵測），有帶只覆蓋這次轉錄。中文為主的中英夾雜會議若被誤判，請改選 `zh`。`environment` 顯示目前設定語言，`transcribe_status` 在 Whisper 有回報時顯示偵測語言，否則顯示這次使用的設定語言。
+
 ## 給 AI 助理：怎麼幫使用者選
 
 轉錄前先呼叫 MCP `environment`，直接依下表給一個建議，不要請使用者研究模型與硬體。沒有 NVIDIA、GPU 套件已安裝或使用 Mac 時，不要呼叫 `open_settings(section=gpu)`，也不要請使用者去設定頁；直接建議 small（沒有 NVIDIA）或依現況開始轉錄（套件已安裝、Mac）。只有 NVIDIA 套件未安裝、下載中或損毀時，才呼叫唯讀的 `open_settings(section=gpu)`，轉述 `message`，請使用者按亮起來的地方。需要調整模型或執行緒時，仍可呼叫 `open_settings(section=model)` 或 `open_settings(section=threads)`。助理不會自行下載或儲存設定。

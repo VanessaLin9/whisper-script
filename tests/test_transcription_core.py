@@ -250,6 +250,14 @@ class TranscriptionCoreTests(unittest.TestCase):
         self.assertEqual(_flag_value(command, "--entropy-thold"), "2.8")
         self.assertNotIn("--no-fallback", command)
 
+    def test_build_whisper_command_passes_auto_language(self) -> None:
+        command = build_whisper_command(
+            whisper_cli=Path("whisper-cli"), model_path=Path("model.bin"),
+            audio_path=Path("a.wav"), language="auto", threads=4,
+            output_base=Path("out/base"), outputs=frozenset({ArtifactKind.TXT}),
+        )
+        self.assertEqual(_flag_value(command, "--language"), "auto")
+
     def test_repetition_is_warning_not_failure(self) -> None:
         class RepeatingRunner(FakeRunner):
             def run(self, command, **kwargs):

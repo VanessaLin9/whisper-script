@@ -702,11 +702,12 @@ struct SettingsView: View {
     @State private var output = ""
     @State private var whisper = ""
     @State private var model = "medium"
+    @State private var language = "auto"
     @State private var threads = 8
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             Text("本機設定").font(.title2.bold())
-            Text("中文辨識，保留英文原詞。繁體校正在後續清洗完成。").font(.callout).foregroundStyle(.secondary)
+            Text("預設自動偵測語言。繁體校正在後續清洗完成。").font(.callout).foregroundStyle(.secondary)
             Form {
                 TextField("會議資料夾", text: $output)
                 TextField("whisper.cpp 資料夾", text: $whisper)
@@ -714,6 +715,17 @@ struct SettingsView: View {
                     ForEach(["tiny", "base", "small", "medium", "large-v3"], id: \.self) { Text($0).tag($0) }
                 }
                 Stepper("執行緒：\(threads)", value: $threads, in: 1...256)
+                DisclosureGroup("進階：轉錄語言") {
+                    Picker("語言", selection: $language) {
+                        Text("自動偵測（預設）").tag("auto")
+                        Text("中文").tag("zh")
+                        Text("英文").tag("en")
+                        Text("日文").tag("ja")
+                        Text("韓文").tag("ko")
+                    }
+                    Text("中文為主的中英夾雜會議若被誤判，請改選中文。")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
             }
             Divider()
             ForEach(desk.checks.indices, id: \.self) { i in
@@ -726,7 +738,7 @@ struct SettingsView: View {
                 Button("取消") { dismiss() }
                 Spacer()
                 Button("儲存") {
-                    desk.call(["action": "settings", "settings": ["output_root": output, "whisper_root": whisper, "model": model, "threads": threads]]) { _ in
+                    desk.call(["action": "settings", "settings": ["output_root": output, "whisper_root": whisper, "model": model, "language": language, "threads": threads]]) { _ in
                         dismiss()
                         desk.load()
                     }
@@ -737,6 +749,7 @@ struct SettingsView: View {
             output = desk.settings["output_root"] as? String ?? ""
             whisper = desk.settings["whisper_root"] as? String ?? ""
             model = desk.settings["model"] as? String ?? "medium"
+            language = desk.settings["language"] as? String ?? "auto"
             threads = desk.settings["threads"] as? Int ?? 8
         }
     }

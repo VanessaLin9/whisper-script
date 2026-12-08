@@ -4,7 +4,7 @@
 
 這是一套以 [whisper.cpp](https://github.com/ggml-org/whisper.cpp) 為核心、針對 macOS 設計的會議錄音與轉錄腳本。
 
-原生 **Meeting Desk** GUI 預設使用多語言 `medium`、中文（`zh`），適合中文為主、夾雜英文專有名詞的會議。既有 CLI 的 `.env.example` 仍以 `small` 為預設。請勿改用 `.en` 模型；它們是英文專用模型，無法可靠處理中文。
+原生 **Meeting Desk** GUI 預設使用多語言 `medium`、自動偵測語言（`auto`）；中文為主的中英夾雜會議若被誤判，可在進階設定改選中文。既有 CLI 的 `.env.example` 仍以 `small` 為預設。請勿改用 `.en` 模型；它們是英文專用模型，無法可靠處理中文。
 
 ## 本機 GUI：Meeting Desk
 

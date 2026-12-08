@@ -194,12 +194,52 @@ class DesktopTests(unittest.TestCase):
 
     def test_recommended_default_and_settings_persist(self):
         self.assertEqual(self.service.settings["model"], self.service.environment()["recommended_model"])
-        self.assertEqual(self.service.settings["language"], "zh")
+        self.assertEqual(self.service.settings["language"], "auto")
         self.service.save_settings(self.service.settings)
+        self.assertEqual(self.service.settings["settings_version"], 2)
         self.assertEqual(DesktopService(self.repo).settings, self.service.settings)
+        self.service.save_settings({**self.service.settings, "language": "zh"})
+        self.assertEqual(DesktopService(self.repo).settings["language"], "zh")
+        self.service.save_settings({**self.service.settings, "language": "en"})
+        self.assertEqual(DesktopService(self.repo).settings["language"], "en")
+        with self.assertRaisesRegex(ValueError, "轉錄語言"):
+            self.service.save_settings({**self.service.settings, "language": "invalid"})
         self.assertTrue(all(row["ok"] for row in self.service.environment()["checks"]))
         with self.assertRaises(ValueError):
             self.service.save_settings({**self.service.settings, "model": "medium.en"})
+
+    def test_legacy_chinese_setting_migrates_only_without_version(self):
+        path = self.service.settings_path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        paths = {"output_root": str(self.root), "whisper_root": str(self.whisper)}
+        path.write_text(json.dumps({**paths, "language": "zh"}), encoding="utf-8")
+        old = DesktopService(self.repo)
+        self.assertEqual(old.settings["language"], "auto")
+        old.save_settings({**old.settings, "output_root": str(self.root), "whisper_root": str(self.whisper)})
+        self.assertEqual(read_json(path)["settings_version"], 2)
+        path.write_text(json.dumps({**paths, "language": "zh", "settings_version": 2}), encoding="utf-8")
+        self.assertEqual(DesktopService(self.repo).settings["language"], "zh")
+
+    def test_process_passes_auto_and_reports_detected_language(self):
+        folder = self.add()
+        seen = []
+        def fake_transcribe(request, **kwargs):
+            seen.append(request.language)
+            base = folder / f"{request.stem}_transcription"
+            Path(f"{base}.txt").write_text("synthetic text", encoding="utf-8")
+            Path(f"{base}.srt").write_text("1\n00:00:00,000 --> 00:00:01,000\nsynthetic text\n", encoding="utf-8")
+            Path(f"{base}.json").write_text('{"result":{"language":"en"}}', encoding="utf-8")
+            return SimpleNamespace(warnings=(), backend="CPU")
+        with patch("src.desktop.service.transcribe", side_effect=fake_transcribe):
+            result = self.service.process(str(folder))
+        self.assertEqual(seen, ["auto"])
+        self.assertEqual(result["language"], "en")
+        self.assertEqual(read_json(folder / "desktop_state.json")["attempts"][-1]["language"], "auto")
+
+    def test_process_reports_configured_language_when_json_omits_it(self):
+        folder = self.add()
+        result = self.service.process(str(folder))
+        self.assertEqual(result["language"], "auto")
 
     def test_recommended_default_preserves_saved_model(self):
         with patch("src.platform_support.is_windows", return_value=True), \

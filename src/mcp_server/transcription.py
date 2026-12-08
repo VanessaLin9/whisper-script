@@ -11,7 +11,7 @@ from datetime import datetime
 from pathlib import Path
 
 from src.common.cancellation import CancellationController, OperationCancelled
-from src.desktop.service import AUDIO_EXTENSIONS, DesktopService, dispatch
+from src.desktop.service import AUDIO_EXTENSIONS, LANGUAGES, DesktopService, dispatch
 from src.platform_support import is_windows
 from src.cuda_accelerator import selected_backend
 
@@ -75,8 +75,11 @@ class TranscriptionManager:
         self._active: str | None = None
         self._closed = False
 
-    def start(self, path: str, title: str | None = None, meeting_time: str | None = None) -> dict:
+    def start(self, path: str, title: str | None = None, meeting_time: str | None = None,
+              language: str | None = None) -> dict:
         path = local_audio_path(path)
+        if language is not None and language not in LANGUAGES:
+            raise ValueError("轉錄語言不支援；請選 auto、zh、en、ja 或 ko。")
         if meeting_time is not None:
             try:
                 datetime.strptime(meeting_time, "%Y-%m-%d %H:%M")
@@ -91,6 +94,9 @@ class TranscriptionManager:
             self._active = job_id
         try:
             service = DesktopService()
+            if language is not None:
+                service.settings["language"] = language
+            effective_language = service.settings["language"]
             if isinstance(service.settings, dict):
                 service.require_model()
             info = dispatch(service, {"action": "inspect", "path": path})
@@ -98,6 +104,7 @@ class TranscriptionManager:
                                          "title": title if title is not None else info["title"],
                                          "meeting_time": meeting_time if meeting_time is not None else info["meeting_time"]})
             job = {"job_id": job_id, "meeting": imported["meeting"], "status": "running",
+                   "language": effective_language,
                    "stage": "queued", "progress_events": [], "error": None,
                    "backend": ("GPU（NVIDIA CUDA）" if selected_backend(service.settings.get("accelerator", "auto")) == "gpu" else "CPU") if is_windows() else "Mac（Metal）",
                    "controller": CancellationController(), "asked": False, "handoff": None,
@@ -134,6 +141,7 @@ class TranscriptionManager:
                 job["meeting"] = result["meeting"]
                 job["files"] = result.get("files", {})
                 job["backend"] = result.get("backend", "CPU")
+                job["language"] = result.get("language", job["language"])
                 job["status"] = "completed"
                 job["stage"] = "completed"
         except Exception as exc:
@@ -159,7 +167,7 @@ class TranscriptionManager:
                 self._lock.wait_for(lambda: job["status"] != "running" or len(job["progress_events"]) > count, wait_seconds)
             return {key: job[key] for key in ("job_id", "meeting", "status", "stage", "error")} | {
                 "progress_events": list(job["progress_events"]), "handoff": job["handoff"],
-                "backend": job["backend"], "files": job.get("files", {}),
+                "backend": job["backend"], "language": job["language"], "files": job.get("files", {}),
                 "error_summary": job.get("error_summary"), "handoff_error": job.get("handoff_error")}
 
     def claim_completion(self, job_id: str) -> bool:

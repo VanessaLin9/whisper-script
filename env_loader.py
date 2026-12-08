@@ -72,13 +72,13 @@ def is_english_only_model(model_name: str) -> bool:
 
 
 def validate_model_language(model_name: str, language: str) -> None:
-    """Reject English-only models for non-English language settings."""
+    """English-only models require an explicitly selected English language."""
     normalized_language = language.strip().lower()
     if is_english_only_model(model_name) and normalized_language != "en":
         raise ValueError(
             f"English-only model '{model_name}' cannot be used with "
-            f"DEFAULT_LANGUAGE={language}. "
-            "Use a multilingual model (e.g. 'small') or set DEFAULT_LANGUAGE=en."
+            f"language={language}. "
+            "Use a multilingual model (e.g. 'small') for automatic detection, or select en."
         )
 
 

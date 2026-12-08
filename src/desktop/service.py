@@ -20,6 +20,7 @@ from datetime import datetime
 from pathlib import Path
 
 from env_loader import load_env
+from env_loader import validate_model_language
 from src import prompt_transfer
 from src.common.cancellation import OperationCancelled
 from src.desktop.editing import edit_token, effective_paths, file_hash, parse_srt, revise_srt, store_revision
@@ -59,6 +60,22 @@ logger = logging.getLogger(__name__)
 _WORK_NAME = re.compile(r"\.whisper-work-[0-9a-f]{32}")
 _STALE_SECONDS = 24 * 60 * 60
 _GENERIC_TRANSCRIPTION_ERROR = "處理未完成。請檢查音檔、模型與磁碟空間後重試。"
+LANGUAGES = {"auto", "zh", "en", "ja", "ko"}
+SETTINGS_VERSION = 2
+
+
+def transcription_language(folder: Path, stem: str, configured: str) -> str:
+    """Use whisper.cpp's JSON language when present, otherwise the requested language."""
+    path = folder / f"{stem}_transcription.json"
+    try:
+        document = read_json(path)
+        result = document.get("result", {}) if isinstance(document, dict) else {}
+        detected = result.get("language") if isinstance(result, dict) else None
+        if isinstance(detected, str) and re.fullmatch(r"[a-z]{2,3}", detected):
+            return detected
+    except (OSError, UnicodeError, json.JSONDecodeError, ValueError):
+        pass
+    return configured
 
 
 def transcription_error_message(exc: Exception) -> str:
@@ -146,10 +163,13 @@ class DesktopService:
         whisper_root = Path(env.get("WHISPER_ROOT", str(Path.home() / "whisper.cpp")))
         self.settings = {
             "output_root": env.get("MEETING_RECORDS_DIR", str(default_meeting_root())),
-            "whisper_root": str(whisper_root), "model": recommended_model(windows=is_windows(), detected=detect_nvidia()), "language": "zh",
+            "whisper_root": str(whisper_root), "model": recommended_model(windows=is_windows(), detected=detect_nvidia()), "language": "auto",
             "threads": int(env.get("THREADS", 0)), "accelerator": "auto", "gpu_offer_answered": False,
         }
-        self.settings.update(read_json(self.settings_path))
+        saved = read_json(self.settings_path)
+        if saved.get("language") == "zh" and saved.get("settings_version", 0) < SETTINGS_VERSION:
+            saved["language"] = "auto"
+        self.settings.update(saved)
         if settings:
             self.settings.update(settings)
         if self.settings.get("threads") == os.cpu_count():
@@ -165,6 +185,7 @@ class DesktopService:
 
     def require_model(self) -> None:
         model = self.settings["model"]
+        validate_model_language(model, self.settings["language"])
         root = Path(self.settings["whisper_root"]).expanduser()
         if not (root / f"models/ggml-{model}.bin").is_file():
             raise ValueError(f"{model} 模型尚未下載。請在 Meeting Desk 完成模型下載，再重新開始轉錄。")
@@ -194,7 +215,7 @@ class DesktopService:
             advice = "偵測到 NVIDIA 且套件已安裝，目前強制使用 CPU。不用開啟設定頁，可以直接開始轉錄；建議使用 medium 模型。"
         else:
             advice = "偵測到 NVIDIA 且套件已安裝。不用開啟設定頁，可以直接開始轉錄；建議使用 medium 模型。"
-        return {"settings": self.settings, "checks": checks, "profiles": profiles,
+        return {"settings": self.settings, "language": self.settings["language"], "checks": checks, "profiles": profiles,
                 "gpu": {"detected": detected, "package_status": status,
                         "backend": selected_backend(self.settings.get("accelerator", "auto"), detected=detected),
                         "offer": detected and not self.settings.get("gpu_offer_answered", False)},
@@ -234,6 +255,10 @@ class DesktopService:
     def save_settings(self, values: dict) -> dict:
         if values.get("model") not in {"tiny", "base", "small", "medium", "large-v3"}:
             raise ValueError("請選擇多語言模型。")
+        language = values.get("language", self.settings.get("language", "auto"))
+        if language not in LANGUAGES:
+            raise ValueError("轉錄語言請選擇自動偵測、中文、英文、日文或韓文。")
+        validate_model_language(values["model"], language)
         threads = int(values.get("threads") or 0)
         if not 0 <= threads <= 256:
             raise ValueError("執行緒請留空使用自動，或輸入 1 到 256。")
@@ -244,7 +269,8 @@ class DesktopService:
             if not values.get(key, "").strip():
                 raise ValueError("資料夾路徑不可空白。")
             self.settings[key] = str(Path(values[key]).expanduser().resolve())
-        self.settings.update(model=values["model"], threads=threads, language="zh", accelerator=accelerator)
+        self.settings.update(model=values["model"], threads=threads, language=language,
+                             settings_version=SETTINGS_VERSION, accelerator=accelerator)
         if "gpu_offer_answered" in values:
             self.settings["gpu_offer_answered"] = bool(values["gpu_offer_answered"])
         atomic_json(self.settings_path, self.settings)
@@ -624,11 +650,13 @@ class DesktopService:
         return paths
 
     def process(self, value: str, cancellation=None, progress=lambda value: None) -> dict:
+        validate_model_language(self.settings["model"], self.settings["language"])
         folder = self.folder(value)
         with meeting_lock(folder):
             state = read_json(folder / STATE_NAME)
             state.update(status="running", error="")
-            attempt = {"started_at": datetime.now(TZ).isoformat(), "model": self.settings["model"], "language": "zh"}
+            language = self.settings["language"]
+            attempt = {"started_at": datetime.now(TZ).isoformat(), "model": self.settings["model"], "language": language}
             state.setdefault("attempts", []).append(attempt)
             atomic_json(folder / STATE_NAME, state)
             try:
@@ -647,7 +675,7 @@ class DesktopService:
                     transcriptions_active(1)
                     try:
                         result = transcribe(TranscribeRequest(
-                        audio_path=Path(meta["audio_path_for_core"]), language="zh", model=self.settings["model"],
+                        audio_path=Path(meta["audio_path_for_core"]), language=language, model=self.settings["model"],
                         model_path=root / f"models/ggml-{self.settings['model']}.bin", whisper_cli=whisper_cli,
                         threads=int(self.settings["threads"] or default_whisper_threads()), output_dir=folder, stem=meta["safe_stem"],
                         ffmpeg=find_executable("ffmpeg", settings=self.settings) or Path("ffmpeg"),
@@ -659,6 +687,7 @@ class DesktopService:
                     finally:
                         transcriptions_active(-1)
                     attempt["backend"] = result.backend
+                    attempt["result_language"] = transcription_language(folder, meta["safe_stem"], language)
                     progress({"stage": "transcribe", "status": "backend", "message": result.backend})
                     state["warnings"] = list(result.warnings)
                 if cancellation:
@@ -676,6 +705,7 @@ class DesktopService:
                 attempt["finished_at"] = datetime.now(TZ).isoformat()
                 atomic_json(folder / STATE_NAME, state)
         return {"meeting": self.row(folder), "backend": attempt.get("backend", "CPU"),
+                "language": attempt.get("result_language", language),
                 "files": {key: str(paths[key]) for key in ("raw", "srt") if paths[key].is_file()}}
 
     def handoff(self, value: str, profile: str, summary: bool = False) -> dict:
@@ -1209,8 +1239,8 @@ ACTION_REGISTRY = [
      "returns": ["actions", "name", "summary", "required", "optional", "returns", "read_only", "long_running", "cancellable"],
      "read_only": True, "long_running": False, "cancellable": False,
      "handler": "help"},
-    {"name": "environment", "summary": "選模型與 GPU 前先呼叫。讀 gpu.detected（有無 NVIDIA）、gpu.package_status（未下載／已安裝／損毀）、gpu.backend、gpu.offer、settings.model／accelerator／threads、auto_threads、recommended_model 與 advice。沒有 NVIDIA：選 small，直接轉錄；套件已安裝：直接轉錄；Mac：選 medium，會自動用 Metal。只有 NVIDIA 套件未安裝、下載中或損毀時才呼叫 open_settings（section=gpu），請使用者按亮起來的地方操作；調整模型或執行緒時可指定對應 section。",
-     "required": {}, "optional": {}, "returns": ["settings", "checks", "profiles", "gpu", "auto_threads", "recommended_model", "advice"],
+    {"name": "environment", "summary": "選模型與 GPU 前先呼叫。language／settings.language 是目前設定的轉錄語言（預設 auto 自動偵測）。讀 gpu.detected（有無 NVIDIA）、gpu.package_status（未下載／已安裝／損毀）、gpu.backend、gpu.offer、settings.model／accelerator／threads、auto_threads、recommended_model 與 advice。沒有 NVIDIA：選 small，直接轉錄；套件已安裝：直接轉錄；Mac：選 medium，會自動用 Metal。只有 NVIDIA 套件未安裝、下載中或損毀時才呼叫 open_settings（section=gpu），請使用者按亮起來的地方操作；調整模型或執行緒時可指定對應 section。",
+     "required": {}, "optional": {}, "returns": ["settings", "language", "checks", "profiles", "gpu", "auto_threads", "recommended_model", "advice"],
      "read_only": True, "long_running": False, "cancellable": False, "handler": "environment"},
     {"name": "prompts_info", "summary": "取得本機提示詞目錄與可用提示詞數量（不透過 MCP）。",
      "required": {}, "optional": {}, "returns": ["path", "count"],

@@ -116,6 +116,11 @@ class EnvLoaderTests(unittest.TestCase):
     def test_allow_english_only_model_for_english(self) -> None:
         validate_model_language("small.en", "en")
 
+    def test_auto_requires_multilingual_model(self) -> None:
+        validate_model_language("small", "auto")
+        with self.assertRaisesRegex(ValueError, "multilingual model"):
+            validate_model_language("small.en", "auto")
+
     def test_allow_multilingual_model_for_chinese(self) -> None:
         validate_model_language("small", "zh")
 
