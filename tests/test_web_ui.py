@@ -1,5 +1,6 @@
 """Isolated HTTP contract tests for the local Meeting Desk interface."""
 import io
+import errno
 import socket
 import json
 import tempfile
@@ -46,7 +47,7 @@ class WebUITests(unittest.TestCase):
         self.server.service_factory = service_factory
         self.server.process_lock = threading.Lock()
         self.server.processes = {}
-        self.server.uploads = set()
+        self.server.uploads = {}
 
         self.server.window_controls = None
         self.server.reveal_lock = threading.Lock()
@@ -68,6 +69,82 @@ class WebUITests(unittest.TestCase):
         for filename in ('notes.txt', '../outside.wav', 'outside\\bad.wav'):
             with self.assertRaises(ValueError):
                 self.server.upload_audio(io.BytesIO(b'x'), 1, filename)
+
+    def test_upload_date_name_takes_priority_over_missing_metadata_and_modified_time(self):
+        path = self.server.upload_audio(io.BytesIO(b'audio'), 5, '2026-05-06_1430_討論.wav',
+                                        1_700_000_000_000)
+        with patch('src.desktop.service.subprocess.run', side_effect=OSError('ffprobe unavailable')), \
+             patch.object(self.server, 'start_process', return_value='job'):
+            result = self.server.one_click(path)
+        self.assertEqual(result['meeting']['title'], '2026-05-06_1430_討論')
+        self.assertEqual(result['meeting']['date'], '2026-05-06 14:30')
+        self.assertFalse(Path(path).exists())
+
+    def test_upload_modified_time_precedes_temporary_file_time(self):
+        path = self.server.upload_audio(io.BytesIO(b'audio'), 5, 'discussion.wav', 1_700_000_000_000)
+        with patch('src.desktop.service.subprocess.run', side_effect=OSError('ffprobe unavailable')), \
+             patch.object(self.server, 'start_process', return_value='job'):
+            result = self.server.one_click(path)
+        self.assertEqual(result['meeting']['title'], 'discussion')
+        self.assertEqual(result['meeting']['date'], '2023-11-15 06:13')
+
+    def test_one_click_windows_without_nvidia_simulation(self):
+        path = self.server.upload_audio(io.BytesIO(b'audio'), 5, '2026-05-06_1430_討論.wav')
+        with patch('src.platform_support.is_windows', return_value=True), \
+             patch('src.desktop.service.is_windows', return_value=True), \
+             patch('src.desktop.service.detect_nvidia', return_value=False), \
+             patch('src.web_ui.server.detect_nvidia', return_value=False), \
+             patch.object(self.server, 'start_process', return_value='job'):
+            result = self.server.one_click(path)
+        self.assertEqual(result['meeting']['date'], '2026-05-06 14:30')
+        self.assertEqual(result['meeting']['title'], '2026-05-06_1430_討論')
+
+    def test_busy_one_click_removes_uploaded_file(self):
+        path = self.server.upload_audio(io.BytesIO(b'audio'), 5, 'sample.wav')
+        with patch.object(self.server, 'has_active_process', return_value=True):
+            with self.assertRaisesRegex(ValueError, '已有轉錄工作'):
+                self.server.one_click(path)
+        self.assertFalse(Path(path).exists())
+        self.assertNotIn(path, self.server.uploads)
+
+    def test_upload_disk_check_and_write_failure_are_chinese_and_clean(self):
+        with patch('src.web_ui.server.shutil.disk_usage', return_value=types.SimpleNamespace(free=1)), \
+             patch('src.web_ui.server.tempfile.NamedTemporaryFile') as create:
+            with self.assertRaisesRegex(ValueError, '暫存空間不足'):
+                self.server.upload_audio(io.BytesIO(b'audio'), 5, 'sample.wav')
+            create.assert_not_called()
+        class FailingStream(io.BytesIO):
+            def read(self, size=-1):
+                raise OSError(errno.ENOSPC, 'No space left on device')
+        from src.web_ui import server as server_module
+        created = []
+        original_create = server_module.tempfile.NamedTemporaryFile
+        def remember_file(*args, **kwargs):
+            target = original_create(*args, **kwargs)
+            created.append(Path(target.name))
+            return target
+        with patch('src.web_ui.server.tempfile.NamedTemporaryFile', side_effect=remember_file):
+            with self.assertRaisesRegex(ValueError, '暫存空間不足'):
+                self.server.upload_audio(FailingStream(b'audio'), 5, 'sample.wav')
+        self.assertEqual(len(created), 1)
+        self.assertFalse(created[0].exists())
+        self.assertFalse(self.server.uploads)
+
+    def test_meeting_paths_available_after_reload(self):
+        audio = Path(self.temp.name) / 'sample.wav'
+        audio.write_bytes(b'audio')
+        service = self.server.service_factory()
+        folder = Path(service.import_audio(str(audio), 'sample', '2026-05-06 14:30')['meeting']['id'])
+        paths = service.paths(folder)
+        paths['raw'].write_text('raw', encoding='utf-8')
+        paths['srt'].write_text('srt', encoding='utf-8')
+        status, body = self.request('POST', '/api/action', {'action': 'list'}, self.server.token)
+        self.assertEqual(status, 200)
+        meeting = json.loads(body)['meetings'][0]
+        self.assertEqual(meeting['files'], {'raw': str(paths['raw']), 'srt': str(paths['srt'])})
+        js = (Path(__file__).resolve().parents[1] / 'src/web_ui/static/app.js').read_text(encoding='utf-8')
+        self.assertIn('const files=selected.files||{}', js)
+        self.assertIn("$('outputFiles').hidden=!files.raw&&!files.srt", js)
     def request(self, method, path, body=None, token=None, host=None, origin=None):
         from src.web_ui.server import RequestHandler
         headers = {'Host':host or self.host}

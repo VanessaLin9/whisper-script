@@ -1,5 +1,6 @@
 """Desktop lifecycle tests: real files + fake local transcription binaries."""
 import json
+import errno
 import logging
 import os
 import shutil
@@ -15,6 +16,7 @@ from unittest.mock import patch
 from src.common.cancellation import CancellationController, OperationCancelled
 from src.desktop.service import ACTION_REGISTRY, HANDLERS, DesktopService, digest, dispatch, meeting_lock, read_json
 from src.output_manager import SourceKind
+from src.output_manager.types import WorkspaceError, WorkspaceStage
 from src.platform_support import find_executable as real_find_executable
 from src.transcription import Stage, TranscriptionError
 from src.web_ui.__main__ import _configure_packaged_log
@@ -237,6 +239,51 @@ class DesktopTests(unittest.TestCase):
         self.assertTrue(folder.name.startswith("2026-09-07_0930_"))
         self.assertEqual(self.service.row(folder)["date"], "2026-09-07 09:30")
         self.assertIn("+08:00", read_json(folder / "source_meta.json")["meeting_time"])
+
+    def test_inspect_hints_keep_filename_metadata_modified_priority(self):
+        with patch('src.desktop.service.subprocess.run', side_effect=OSError('no metadata')) as probe:
+            info = self.service.inspect_audio(str(self.audio), name_hint='2026-05-06_1430_討論.m4a',
+                                              mtime_hint=1_700_000_000)
+        self.assertEqual(info['title'], '2026-05-06_1430_討論')
+        self.assertEqual(info['meeting_time'], '2026-05-06 14:30')
+        self.assertEqual(info['time_source'], '檔名')
+        probe.assert_not_called()
+        with patch('src.desktop.service.subprocess.run', side_effect=OSError('no metadata')):
+            info = self.service.inspect_audio(str(self.audio), name_hint='討論.m4a',
+                                              mtime_hint=1_700_000_000)
+        self.assertEqual(info['meeting_time'], '2023-11-15 06:13')
+        self.assertIn('原檔修改時間', info['time_source'])
+        metadata = SimpleNamespace(stdout=json.dumps({'format': {'tags': {
+            'creation_time': '2024-02-03T04:05:00Z'}}}))
+        with patch('src.desktop.service.subprocess.run', return_value=metadata):
+            info = self.service.inspect_audio(str(self.audio), name_hint='討論.m4a',
+                                              mtime_hint=1_700_000_000)
+        self.assertEqual(info['meeting_time'], '2024-02-03 12:05')
+        self.assertEqual(info['time_source'], '音訊 metadata')
+
+    def test_inspect_windows_without_nvidia_simulation(self):
+        with patch('src.platform_support.is_windows', return_value=True), \
+             patch('src.desktop.service.is_windows', return_value=True), \
+             patch('src.desktop.service.detect_nvidia', return_value=False), \
+             patch('src.desktop.service.subprocess.run', side_effect=OSError('ffprobe unavailable')):
+            info = self.service.inspect_audio(str(self.audio), name_hint='2026-05-06_1430_討論.m4a')
+        self.assertEqual(info['meeting_time'], '2026-05-06 14:30')
+
+    def test_import_enospc_has_chinese_message(self):
+        failure = WorkspaceError(WorkspaceStage.PERSIST_SOURCE, 'copy failed',
+                                 OSError(errno.ENOSPC, 'No space left on device'))
+        with patch('src.desktop.service.create_workspace', side_effect=failure):
+            with self.assertRaisesRegex(ValueError, '會議資料夾空間不足'):
+                self.service.import_audio(str(self.audio), 'sample', '2026-05-06 14:30')
+
+    def test_row_files_are_existing_paths_only(self):
+        folder = self.add()
+        paths = self.service.paths(folder)
+        self.assertEqual(self.service.row(folder)['files'], {})
+        paths['raw'].write_text('raw', encoding='utf-8')
+        paths['srt'].write_text('srt', encoding='utf-8')
+        self.assertEqual(self.service.row(folder)['files'],
+                         {'raw': str(paths['raw']), 'srt': str(paths['srt'])})
 
     def test_transcription_resume_does_not_rerun_whisper(self):
         folder = self.prepared()

@@ -140,7 +140,10 @@ async function choose(id) {
   $('meetingTitle').textContent=selected.title;
   $('meetingStatus').textContent=selected.date+' · '+selected.status;
   $('meetingError').textContent=selected.error||''; $('meetingError').hidden=!selected.error;
-  $('outputFiles').hidden=true;
+  const files=selected.files||{};
+  $('txtPath').textContent=files.raw?'TXT：'+files.raw:'';
+  $('srtPath').textContent=files.srt?'SRT：'+files.srt:'';
+  $('outputFiles').hidden=!files.raw&&!files.srt;
   $('meetingWarnings').textContent=(selected.warnings||[]).map(w=>w.message).join(' '); $('meetingWarnings').hidden=!selected.warnings?.length;
   const first=selected.corrected?'corrected':selected.prepared?'prepared':selected.raw?'raw':null;
   updateActions();
@@ -299,7 +302,6 @@ async function pollProcess() {
     processId=null; $('progressBar').hidden=true; syncBusy();
     if(!data.result.ok) throw new Error(data.result.error||'處理未完成。請檢查音檔、模型與磁碟空間後重試。');
     await loadMeetings(); if(selected?.prepared) await loadPreview('prepared');
-    const files=data.result.files||{}; $('txtPath').textContent=files.raw?'TXT：'+files.raw:''; $('srtPath').textContent=files.srt?'SRT：'+files.srt:''; $('outputFiles').hidden=!files.raw;
     const done='轉錄與預清洗完成（'+(data.result.backend||'CPU')+'）。選擇提示詞，即可準備 LLM 交接。';
     notify(selected?.warnings?.length?selected.warnings.map(w=>w.message).join(' ')+' '+done:done,selected?.warnings?.length?'info':'success');
     if(selected?.prepared&&!(environment?.profiles||[]).some(profile=>profile.available)) {

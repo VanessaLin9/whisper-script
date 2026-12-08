@@ -55,7 +55,7 @@ class WebServer(ThreadingHTTPServer):
         self.service_factory = service_factory
         self.process_lock = threading.Lock()
         self.processes: dict[str, dict] = {}
-        self.uploads: set[str] = set()
+        self.uploads: dict[str, dict] = {}
         self.window_controls: dict[str, Callable] | None = None
         self.last_ui_seen = time.monotonic()
         self.downloader = ModelDownloader()
@@ -68,7 +68,7 @@ class WebServer(ThreadingHTTPServer):
             self.queue_reveal(pending)
 
     def server_close(self):
-        for path in getattr(self, "uploads", set()):
+        for path in getattr(self, "uploads", {}):
             Path(path).unlink(missing_ok=True)
         if hasattr(self, "token") and hasattr(self, "server_port"):
             clear_session(self.server_port, self.token)
@@ -176,10 +176,13 @@ class WebServer(ThreadingHTTPServer):
         name = Path(filename).name
         if name != filename or "\\" in name or Path(name).suffix.lower() not in AUDIO_EXTENSIONS:
             raise ValueError("請選擇支援的音訊或影片檔。")
-        with tempfile.NamedTemporaryFile(prefix="meeting-desk-audio-", suffix=Path(name).suffix,
-                                         delete=False) as target:
-            path = Path(target.name)
-            try:
+        if shutil.disk_usage(tempfile.gettempdir()).free < size + 64 * 1024 * 1024:
+            raise ValueError("暫存空間不足，請清出空間後重試。")
+        path = None
+        try:
+            with tempfile.NamedTemporaryFile(prefix="meeting-desk-audio-", suffix=Path(name).suffix,
+                                             delete=False) as target:
+                path = Path(target.name)
                 remaining = size
                 while remaining:
                     chunk = stream.read(min(1024 * 1024, remaining))
@@ -187,27 +190,30 @@ class WebServer(ThreadingHTTPServer):
                         raise ValueError("音檔傳輸中斷，請重新選檔。")
                     target.write(chunk)
                     remaining -= len(chunk)
-            except Exception:
+        except Exception as exc:
+            if path is not None:
                 path.unlink(missing_ok=True)
-                raise
-        self.uploads.add(str(path))
-        if modified_ms and 0 < modified_ms <= (time.time() + 86400) * 1000:
-            os.utime(path, (modified_ms / 1000, modified_ms / 1000))
+            if isinstance(exc, OSError):
+                raise ValueError("暫存空間不足，請清出空間後重試。") from exc
+            raise
+        modified = modified_ms / 1000 if modified_ms and 0 < modified_ms <= (time.time() + 86400) * 1000 else None
+        self.uploads[str(path)] = {"original_name": name, "modified": modified}
         return str(path)
 
     def one_click(self, path: str, title: str | None = None, meeting_time: str | None = None) -> dict:
-        if self.has_active_process():
-            raise ValueError("已有轉錄工作正在執行，請等待或取消。")
-        service = self.service_factory()
         try:
+            if self.has_active_process():
+                raise ValueError("已有轉錄工作正在執行，請等待或取消。")
+            service = self.service_factory()
             service.require_model()
-            info = dispatch(service, {"action": "inspect", "path": path})
+            upload = self.uploads.get(path, {})
+            info = service.inspect_audio(path, name_hint=upload.get("original_name"),
+                                         mtime_hint=upload.get("modified"))
             imported = dispatch(service, {"action": "import", "path": path,
                                           "title": title or info["title"],
                                           "meeting_time": meeting_time or info["meeting_time"]})
         finally:
-            if path in self.uploads:
-                self.uploads.remove(path)
+            if self.uploads.pop(path, None) is not None:
                 Path(path).unlink(missing_ok=True)
         return {"meeting": imported["meeting"],
                 "id": self.start_process({"action": "process", "folder": imported["meeting"]["id"]})}
