@@ -71,6 +71,8 @@ class PathTests(unittest.TestCase):
         specs = {item['name']: item for item in transcription_tool_specs()}
         self.assertEqual(set(specs), {'transcribe_start', 'transcribe_status', 'transcribe_cancel'})
         self.assertEqual(len(TRANSCRIPTION_HELP), 3)
+        self.assertIn('估計剩餘時間', specs['transcribe_status']['description'])
+        self.assertIn('GPU 失敗，已改用 CPU 完成', specs['transcribe_status']['description'])
         validate_arguments(specs['transcribe_start']['inputSchema'], {'path': '/tmp/a.wav'})
         for seconds in (-1, 26, True, '2'):
             with self.assertRaises(ValueError):
@@ -107,7 +109,8 @@ class ManagerTests(unittest.TestCase):
             self.started.set()
             self.release.wait(2)
             cancellation.throw_if_cancelled('transcribe')
-            return {'meeting': {'id': str(self.folder), 'title': '會議', 'prepared': True}}
+            return {'meeting': {'id': str(self.folder), 'title': '會議', 'prepared': True},
+                    'backend': 'GPU 失敗，已改用 CPU 完成'}
         if request['action'] == 'handoff':
             return {'job_id': 'clean-job', 'path': str(self.folder / 'job.json')}
         raise AssertionError(request)
@@ -126,7 +129,9 @@ class ManagerTests(unittest.TestCase):
             self.assertTrue(status['progress_events'])
             self.release.set()
             self.manager._jobs[start['job_id']]['thread'].join(2)
-            self.assertEqual(self.manager.status(start['job_id'])['status'], 'completed')
+            completed = self.manager.status(start['job_id'])
+            self.assertEqual(completed['status'], 'completed')
+            self.assertEqual(completed['backend'], 'GPU 失敗，已改用 CPU 完成')
             self.assertEqual(self.calls[:3], ['inspect', 'import', 'process'])
 
     def test_cancel_and_shutdown_stop_worker(self):

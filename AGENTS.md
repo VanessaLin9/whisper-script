@@ -74,7 +74,9 @@ cwd = "/絕對路徑/whisper-script"
 
 Windows 對應寫法：`command = "C:\\絕對路徑\\whisper-script\\.venv\\Scripts\\python.exe"`，`args = ["-m", "src.mcp_server"]`，並將 `cwd` 設為 repo 絕對路徑。
 
-開放工具為 `help`、`environment`、`list`、`list_jobs`、`preview`（唯讀），以及 `transcribe_start`、`transcribe_status`、`transcribe_cancel`（開始、查詢、取消轉錄），和 `handoff`、`import_cleaned`、`import_job`、`import_notes`（交接用寫入）。`review` 保留給 Vanessa 的人工關卡；`settings`、`rename`、`save_edit`、`import`、`process`、`inspect` 不直接開放；轉錄只透過上述 MCP 工具安全地匯入、背景處理。寫入 Notion 不是 MCP 工具，仍須人同意。
+開放工具為 `help`、`environment`、`open_settings`（需要操作時只開啟並提示設定畫面；GPU 不需操作時直接跳過）、`list`、`list_jobs`、`preview`（唯讀），以及 `transcribe_start`、`transcribe_status`、`transcribe_cancel`（開始、查詢、取消轉錄），和 `handoff`、`import_cleaned`、`import_job`、`import_notes`（交接用寫入）。`review` 保留給 Vanessa 的人工關卡；`settings`、`rename`、`save_edit`、`import`、`process`、`inspect` 不直接開放；轉錄只透過上述 MCP 工具安全地匯入、背景處理。寫入 Notion 不是 MCP 工具，仍須人同意。
+
+助理在選模型或 GPU 前先呼叫 `environment`，依 `gpu.detected`、`gpu.package_status`、`recommended_model`、`advice` 與目前設定直接給建議：沒有 NVIDIA 用 small、套件已安裝就直接轉錄、Mac 用 medium 並自動使用 Metal；這三種情況不要呼叫 `open_settings(section=gpu)`，也不要請使用者去設定頁。只有 NVIDIA 套件未安裝、下載中或損毀時才呼叫 `open_settings(section=gpu)`，再請使用者按亮起來的地方。就算誤呼叫，工具也會回傳 `skipped=true` 與說明原因的 `message`，不會開視窗。`section=model` 或 `threads` 仍可開啟並標亮。`transcribe_status` 可核對這次的後端與進度。MCP 不開放設定或下載工具；完整欄位與例外處理見 [給 AI 助理：怎麼幫使用者選](docs/agent-guide.md#給-ai-助理怎麼幫使用者選)。
 
 換電腦時重新 clone repo、建立 venv、安裝 `requirements-mcp.txt`，確認 Meeting Desk 的環境與本機提示詞設定，再把上述範例中的絕對路徑改成新電腦路徑；不要搬移或提交 `.env`、`.local/` 或 `~/.codex` 設定。
 

@@ -97,6 +97,8 @@ def validate_json_schema(schema: dict[str, Any], value: Any, path: str = "$") ->
         return [f"{path} 必須是 {type_name}。"]
 
     errors: list[str] = []
+    if "enum" in schema and value not in schema["enum"]:
+        errors.append(f"{path} 請選 {'、'.join(map(str, schema['enum']))}。")
     if type_name == "integer" and not schema.get("minimum", value) <= value <= schema.get("maximum", value):
         errors.append(f"{path} 超出允許範圍。")
     if type_name == "object":
@@ -165,7 +167,7 @@ def transcription_tool_specs() -> list[dict[str, Any]]:
     definitions = (
         ("transcribe_start", "匯入這台電腦的音檔並開始背景轉錄。拖入或附上的音檔若可見本機絕對路徑，直接使用；外層引號與 shell 跳脫先還原。看不到路徑時，先用 agent 的檔案工具找最近音檔並請使用者選。",
          {"path": {"type": "string"}, "title": {"type": "string"}, "meeting_time": {"type": "string"}}, ["path"], False),
-        ("transcribe_status", "查看轉錄進度；完成時主動詢問是否清洗。",
+        ("transcribe_status", "查看進度百分比、估計剩餘時間與 backend；畫面進度文字也會顯示後端。backend 可為「GPU（NVIDIA CUDA）」、「CPU」、「Mac（Metal）」或「GPU 失敗，已改用 CPU 完成」。最後一種表示這次結果仍可用，不必重跑。完成時主動詢問是否清洗。",
          {"job_id": {"type": "string"}, "wait_seconds": {"type": "integer", "minimum": 0, "maximum": 25}}, ["job_id"], True),
         ("transcribe_cancel", "停止正在執行的轉錄。",
          {"job_id": {"type": "string"}}, ["job_id"], False),
@@ -176,3 +178,10 @@ def transcription_tool_specs() -> list[dict[str, Any]]:
              "annotations": {"readOnlyHint": read_only, "destructiveHint": False,
                              "idempotentHint": name != "transcribe_start"}}
             for name, description, properties, required, read_only in definitions]
+
+
+def open_settings_tool_spec() -> dict[str, Any]:
+    return {"name": "open_settings",
+            "description": "先呼叫 environment。沒有 NVIDIA、GPU 套件已安裝或使用 Mac 時，不要呼叫 open_settings（section=gpu），直接依建議模型開始轉錄。只有 NVIDIA 套件未安裝、下載中或損毀時，才呼叫此工具標亮 GPU 操作；若誤呼叫，工具會回傳 skipped、reason 與 message，不會開視窗。model、threads 仍會開啟並標亮欄位。此工具不下載套件，也不修改設定；需要操作時轉述 message，請使用者按亮起來的地方。",
+            "inputSchema": {"type": "object", "properties": {"section": {"type": "string", "enum": ["gpu", "model", "threads"], "default": "gpu"}}, "required": [], "additionalProperties": False},
+            "annotations": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True}}

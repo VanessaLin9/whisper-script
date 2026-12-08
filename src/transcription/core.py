@@ -159,9 +159,16 @@ def transcribe(
         _emit(on_progress, Stage.TRANSCRIBE, ProgressStatus.STARTED)
         transcribe_started = time.monotonic()
         last_percent = -1
+        cuda_seen = False
+        backend = "CPU" if is_windows() else "Mac（Metal）"
+        cuda_log_seen = lambda line: False
+        if request.gpu_whisper_cli is not None and is_windows():
+            from src.cuda_accelerator import cuda_log_seen, disable_gpu_for_session, safe_gpu_diagnostic
 
         def whisper_stderr(line: str) -> None:
-            nonlocal last_percent
+            nonlocal last_percent, cuda_seen
+            if cuda_log_seen(line):
+                cuda_seen = True
             percent = parse_whisper_progress(line)
             if percent is None or percent <= last_percent:
                 return
@@ -173,8 +180,9 @@ def transcribe(
         if not is_windows():
             for kind in request.outputs:
                 created_paths.append(Path(f"{base}.{kind.value}"))
-        run_whisper(
-            whisper_cli=request.whisper_cli,
+        def attempt(cli: Path):
+            run_whisper(
+            whisper_cli=cli,
             model_path=request.model_path,
             audio_path=whisper_input,
             language=request.language,
@@ -185,7 +193,27 @@ def transcribe(
             runner=active_runner,
             cancellation=cancellation,
             on_stderr=whisper_stderr,
-        )
+            )
+            return validate_requested_artifacts(request)
+        if request.gpu_whisper_cli is not None and is_windows():
+            try:
+                attempt(request.gpu_whisper_cli)
+                backend = "GPU（NVIDIA CUDA）" if cuda_seen else "CPU"
+                if not cuda_seen:
+                    logger.warning("GPU 執行檔未回報 CUDA backend；本次結果標為 CPU。")
+            except OperationCancelled:
+                raise
+            except (TranscriptionError, OSError, ValueError) as exc:
+                logger.warning("GPU 轉錄失敗，改用 CPU；exit=%s backend=%s system=%s",
+                               getattr(exc, "exit_code", None), cuda_seen,
+                               safe_gpu_diagnostic(getattr(exc, "diagnostic", None)))
+                disable_gpu_for_session()
+                remove_paths([Path(f"{base}.{kind.value}") for kind in request.outputs])
+                _emit(on_progress, Stage.TRANSCRIBE, ProgressStatus.PROGRESS, "GPU 失敗，正在改用 CPU 轉錄")
+                attempt(request.whisper_cli)
+                backend = "GPU 失敗，已改用 CPU 完成"
+        else:
+            attempt(request.whisper_cli)
         if is_windows():
             for kind in request.outputs:
                 created_paths.append(Path(f"{base}.{kind.value}"))
@@ -248,6 +276,7 @@ def transcribe(
             output_dir=request.output_dir,
             stem=request.stem,
             warnings=warnings,
+            backend=backend,
         )
     except OperationCancelled as exc:
         stage = Stage(exc.stage) if exc.stage in {item.value for item in Stage} else active_stage

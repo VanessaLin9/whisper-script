@@ -8,6 +8,8 @@ import os
 import secrets
 import shutil
 import threading
+import time
+import webbrowser
 from collections.abc import Callable
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -16,8 +18,10 @@ from urllib.parse import urlsplit
 from src.common.cancellation import CancellationController, OperationCancelled
 from src.common.error_log import exception_log_summary
 from src.desktop.service import DesktopService, dispatch, transcription_error_message
-from src.platform_support import data_dir, documents_dir, show_in_folder, is_frozen
+from src.platform_support import data_dir, documents_dir, show_in_folder, is_frozen, is_windows
 from src.model_download import ModelDownloader, dependencies, model_path, model_folder, verified_model, verification_path
+from src.cuda_accelerator import CudaDownloader, detect_nvidia, package_status, recommended_model
+from .ui_control import clear_session, take_pending, valid_section, write_session
 
 STATIC = Path(__file__).with_name("static")
 FILES = {"/": ("index.html", "text/html; charset=utf-8"),
@@ -50,7 +54,72 @@ class WebServer(ThreadingHTTPServer):
         self.process_lock = threading.Lock()
         self.processes: dict[str, dict] = {}
         self.window_controls: dict[str, Callable] | None = None
+        self.last_ui_seen = time.monotonic()
         self.downloader = ModelDownloader()
+        self.cuda_downloader = CudaDownloader()
+        self.reveal_lock = threading.Lock()
+        self.reveal_request: dict | None = None
+        write_session(self.server_port, self.token)
+        pending = take_pending()
+        if pending:
+            self.queue_reveal(pending)
+
+    def server_close(self):
+        if hasattr(self, "token") and hasattr(self, "server_port"):
+            clear_session(self.server_port, self.token)
+        super().server_close()
+
+    def queue_reveal(self, section: str) -> dict:
+        section = valid_section(section)
+        service = self.service_factory()
+        environment = service.environment()
+        gpu = environment["gpu"]
+        snapshot = self.cuda_downloader.snapshot()
+        downloading = snapshot.get("status") in {"downloading", "extracting"}
+        gpu_state = {"detected": gpu["detected"], "package_status": gpu["package_status"],
+                     "downloading": downloading, "download_status": snapshot.get("status")}
+        if section == "gpu":
+            if downloading:
+                message, highlight = "GPU 加速套件正在下載，請看亮起來的進度。", "gpuProgress"
+            elif not is_windows():
+                message, highlight = "Mac 會自動使用 Metal，建議使用 medium 模型，不必下載 GPU 套件。", "model"
+            elif not gpu["detected"]:
+                message, highlight = "沒有偵測到 NVIDIA 顯卡，建議使用 small 模型，不必下載 GPU 套件。", "gpuSection"
+            elif gpu["package_status"] == "已安裝":
+                message, highlight = "GPU 加速套件已就緒，可以開始轉錄。", "gpuSection"
+            elif gpu["package_status"] == "損毀":
+                message, highlight = "GPU 加速套件損毀，請先按亮起來的「移除套件」，再由你決定是否重新下載。", "removeGpu"
+            else:
+                message, highlight = "請在環境與設定按亮起來的「下載套件」，下載 GPU 加速套件（約 736 MB）。", "downloadGpu"
+        elif section == "model":
+            message, highlight = f"建議使用 {environment['recommended_model']} 模型，請看亮起來的模型欄位。", "model"
+        else:
+            message, highlight = "執行緒建議留空，讓 Meeting Desk 自動選擇。", "threads"
+        request = {"section": section, "highlight": highlight, "message": message}
+        with self.reveal_lock:
+            self.reveal_request = request
+        focused = False
+        if self.window_controls:
+            try:
+                self.window_controls["focus"]()
+                focused = True
+            except Exception:
+                pass
+            try:
+                self.window_controls["reveal"](section)
+            except Exception:
+                pass
+        elif hasattr(self, "last_ui_seen") and time.monotonic() - self.last_ui_seen > 5:
+            self.last_ui_seen = time.monotonic()
+            threading.Thread(target=webbrowser.open, args=(self.url,), daemon=True).start()
+        return {"ok": True, "opened": True, "focused": focused, "section": section,
+                "gpu": gpu_state, "recommended_model": environment["recommended_model"],
+                "message": message, "next_step": "請使用者依畫面提示操作。"}
+
+    def take_reveal(self) -> dict | None:
+        with self.reveal_lock:
+            request, self.reveal_request = self.reveal_request, None
+        return request
 
     @property
     def url(self) -> str:
@@ -160,15 +229,24 @@ class RequestHandler(BaseHTTPRequestHandler):
                 while not existing_folder.exists():
                     existing_folder = existing_folder.parent
                 free = shutil.disk_usage(existing_folder).free
-                self._json(200, {"ok": True, "wizard": wizard_needed(service), "frozen": is_frozen(),
+                self._json(200, {"ok": True, "wizard": wizard_needed(service), "frozen": is_frozen(), "windows": is_windows(),
+                                 "recommended_model": recommended_model(),
                                  "documents": str(documents_dir() / "MeetingRecords"),
                                  "model_folder": str(folder), "free": free,
+                                 "gpu": {"detected": detect_nvidia(), "package_status": package_status(),
+                                         "offer": detect_nvidia() and not service.settings.get("gpu_offer_answered", False)},
                                  "models": {name: {"size": spec["size"], "downloaded": verified_model(name),
                                             "present": model_path(name).is_file(),
                                             "enough_space": free >= (spec["size"] * 11 + 9) // 10}
                                             for name, spec in models.items()}})
             elif path == "/api/model/status":
                 self._json(200, {"ok": True, **self.server.downloader.snapshot()})
+            elif path == "/api/gpu/status":
+                self._json(200, {"ok": True, "package_status": package_status(),
+                                 "detected": detect_nvidia(), **self.server.cuda_downloader.snapshot()})
+            elif path == "/api/ui/reveal":
+                self.server.last_ui_seen = time.monotonic()
+                self._json(200, {"ok": True, "request": self.server.take_reveal()})
             elif len(parts) == 4 and parts[2] == "process":
                 with self.server.process_lock:
                     state = self.server.processes.get(parts[3])
@@ -186,6 +264,8 @@ class RequestHandler(BaseHTTPRequestHandler):
             self._json(404, {"ok": False, "error": "找不到頁面。"})
             return
         body = (STATIC / item[0]).read_bytes()
+        if path == "/":
+            self.server.last_ui_seen = time.monotonic()
         self.send_response(200)
         self.send_header("Content-Type", item[1])
         self.send_header("Content-Length", str(len(body)))
@@ -200,7 +280,10 @@ class RequestHandler(BaseHTTPRequestHandler):
             return
         path = urlsplit(self.path).path
         try:
-            if path in ("/api/window/close", "/api/window/cancel-close"):
+            if path == "/api/ui/reveal":
+                request = self._read_json()
+                self._json(200, self.server.queue_reveal(request.get("section", "gpu")))
+            elif path in ("/api/window/close", "/api/window/cancel-close"):
                 if self.server.window_controls is None:
                     self._json(404, {"ok": False, "error": "找不到頁面。"})
                     return
@@ -245,6 +328,20 @@ class RequestHandler(BaseHTTPRequestHandler):
                     raise ValueError("模型下載只供安裝版使用。")
                 self.server.downloader.start(request.get("model", ""))
                 self._json(202, {"ok": True})
+            elif path == "/api/gpu/start":
+                self._read_json()
+                if not detect_nvidia():
+                    raise ValueError("這台電腦沒有偵測到 NVIDIA 顯卡，請先確認驅動程式。")
+                self.server.cuda_downloader.start()
+                self._json(202, {"ok": True})
+            elif path == "/api/gpu/cancel":
+                self._read_json()
+                self.server.cuda_downloader.cancel()
+                self._json(200, {"ok": True})
+            elif path == "/api/gpu/remove":
+                self._read_json()
+                self.server.cuda_downloader.remove(transcription_active=self.server.has_active_process())
+                self._json(200, {"ok": True})
             elif path == "/api/model/cancel":
                 self._read_json()
                 self.server.downloader.cancel()
@@ -295,7 +392,8 @@ class RequestHandler(BaseHTTPRequestHandler):
                     service = self.server.service_factory()
                     result = service.save_settings({"output_root": str(output_root),
                                                     "whisper_root": str(model_folder().parent),
-                                                    "model": name, "threads": 0})
+                                                    "model": name, "threads": 0,
+                                                    "gpu_offer_answered": bool(request.get("gpu_offer_answered"))})
                 self._json(200, {"ok": True, **result})
             elif path.startswith("/api/process/") and path.endswith("/cancel"):
                 job_id = path.split("/")[3]

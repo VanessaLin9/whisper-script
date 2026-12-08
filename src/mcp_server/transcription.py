@@ -12,6 +12,8 @@ from pathlib import Path
 
 from src.common.cancellation import CancellationController, OperationCancelled
 from src.desktop.service import AUDIO_EXTENSIONS, DesktopService, dispatch
+from src.platform_support import is_windows
+from src.cuda_accelerator import selected_backend
 
 
 class AudioPathError(ValueError):
@@ -95,6 +97,7 @@ class TranscriptionManager:
                                          "meeting_time": meeting_time if meeting_time is not None else info["meeting_time"]})
             job = {"job_id": job_id, "meeting": imported["meeting"], "status": "running",
                    "stage": "queued", "progress_events": [], "error": None,
+                   "backend": ("GPU（NVIDIA CUDA）" if selected_backend(service.settings.get("accelerator", "auto")) == "gpu" else "CPU") if is_windows() else "Mac（Metal）",
                    "controller": CancellationController(), "asked": False, "handoff": None,
                    "handoff_error": None}
             with self._lock:
@@ -118,6 +121,8 @@ class TranscriptionManager:
         def progress(event):
             with self._lock:
                 job["stage"] = event.get("stage", job["stage"])
+                if event.get("status") == "backend":
+                    job["backend"] = event.get("message", "CPU")
                 job["progress_events"].append(event)
                 self._lock.notify_all()
         try:
@@ -125,6 +130,7 @@ class TranscriptionManager:
                               cancellation=job["controller"].token, progress=progress)
             with self._lock:
                 job["meeting"] = result["meeting"]
+                job["backend"] = result.get("backend", "CPU")
                 job["status"] = "completed"
                 job["stage"] = "completed"
         except Exception as exc:
@@ -150,6 +156,7 @@ class TranscriptionManager:
                 self._lock.wait_for(lambda: job["status"] != "running" or len(job["progress_events"]) > count, wait_seconds)
             return {key: job[key] for key in ("job_id", "meeting", "status", "stage", "error")} | {
                 "progress_events": list(job["progress_events"]), "handoff": job["handoff"],
+                "backend": job["backend"],
                 "error_summary": job.get("error_summary"), "handoff_error": job.get("handoff_error")}
 
     def claim_completion(self, job_id: str) -> bool:

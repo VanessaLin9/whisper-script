@@ -12,6 +12,7 @@ from pathlib import Path
 
 from src.common.error_log import exception_log_summary
 from src.platform_support import data_dir, file_lock, find_executable, is_frozen, is_windows, safe_console, show_instance_message
+from .ui_control import read_session, send_reveal, take_pending, try_focus_macos, write_pending
 from .server import WebServer
 
 
@@ -64,8 +65,29 @@ def _serve_app(server, webview) -> None:
             def cancel_close():
                 nonlocal confirmation_open
                 confirmation_open = False
+            def focus():
+                window.show()
+                try:
+                    window.restore()
+                except Exception:
+                    pass
+                if is_windows():
+                    try:
+                        import ctypes
+                        handle = getattr(window, "_hwnd", None)
+                        if handle:
+                            ctypes.windll.user32.SetForegroundWindow(handle)
+                    except Exception:
+                        pass
+                else:
+                    try:
+                        try_focus_macos()
+                    except Exception:
+                        pass
+            def reveal(section):
+                window.run_js(f"window.meetingDeskRevealSettings({json.dumps(section)})")
             server.window_controls = {"close": request_close, "cancel_close": cancel_close,
-                                      "destroy": window.destroy}
+                                      "destroy": window.destroy, "focus": focus, "reveal": reveal}
         webview.start()
     except Exception:
         if not is_windows():
@@ -109,6 +131,13 @@ def main(argv=None):
             try:
                 lock_stack.enter_context(file_lock(folder / "meeting-desk.instance.lock"))
             except ValueError:
+                pending = take_pending()
+                if pending:
+                    try:
+                        send_reveal(read_session(), pending)
+                    except (OSError, ValueError, TypeError):
+                        write_pending(pending)
+                    return 0
                 _show_instance_busy()
                 return 1
         with lock_stack:
