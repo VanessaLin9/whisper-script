@@ -2,6 +2,7 @@
 import os
 import shlex
 import importlib.util
+import io
 import json
 import subprocess
 import sys
@@ -178,9 +179,11 @@ class PackagingTests(unittest.TestCase):
 
     def test_runner_and_ffprobe_pass_windows_creationflags(self):
         flags = {'creationflags': 0x08000000}
-        completed = types.SimpleNamespace(returncode=0, stdout='', stderr='')
+        proc = Mock(stdout=io.StringIO(''), stderr=io.StringIO(''))
+        proc.wait.return_value = 0
+        proc.poll.return_value = 0
         with patch('src.transcription.subprocess_runner.subprocess_window_flags', return_value=flags), \
-             patch('src.transcription.subprocess_runner.subprocess.run', return_value=completed) as run:
+             patch('src.transcription.subprocess_runner.subprocess.Popen', return_value=proc) as run:
             DefaultSubprocessRunner().run(['fake'])
             self.assertEqual(run.call_args.kwargs['creationflags'], flags['creationflags'])
         with tempfile.TemporaryDirectory() as tmp:

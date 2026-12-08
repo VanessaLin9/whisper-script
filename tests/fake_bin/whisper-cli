@@ -29,6 +29,14 @@ if [ -z "$input" ] || [ -z "$output_base" ]; then
     exit 2
 fi
 
+if [ "${FAKE_WHISPER_PROGRESS:-0}" = "1" ]; then
+    echo 'private fake segment'
+    echo 'whisper_print_progress_callback: progress =   0%' >&2
+    echo 'whisper_print_progress_callback: progress =  35%' >&2
+    sleep "${FAKE_WHISPER_DELAY:-0}"
+    echo 'whisper_print_progress_callback: progress =  70%' >&2
+fi
+
 base_name="$(basename "$input")"
 if [ "${FAIL_WHISPER:-0}" = "1" ]; then
     echo "simulated whisper-cli failure" >&2

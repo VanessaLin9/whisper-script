@@ -20,6 +20,11 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 _EXECUTABLE_ENV = {"whisper-cli": "WHISPER_CLI", "ffmpeg": "FFMPEG", "ffprobe": "FFPROBE"}
 
 
+def default_whisper_threads() -> int:
+    """保留約半數邏輯核心供系統使用，且最多使用八個執行緒。"""
+    return min(8, max(1, (os.cpu_count() or 2) // 2))
+
+
 def safe_console() -> None:
     """Keep Windows console encoding errors from aborting CLI entrypoints."""
     if not is_windows():
