@@ -2,8 +2,20 @@
   "download_hosts": [
     "huggingface.co",
     "*.huggingface.co",
-    "*.hf.co"
+    "*.hf.co",
+    "github.com",
+    "objects.githubusercontent.com",
+    "release-assets.githubusercontent.com"
   ],
+  "cuda_accelerator": {
+    "version": "b5907",
+    "filename": "whisper-bin-win-cuda-12.4.0-x64.zip",
+    "url": "https://github.com/ggml-org/whisper.cpp/releases/download/b5907/whisper-bin-win-cuda-12.4.0-x64.zip",
+    "size": 735571214,
+    "sha256": "34f872ce724ca1ff0a4afca481853e5ee74250f8cb22153e499f953562846039",
+    "max_unpacked_size": 1500000000,
+    "files": ["whisper-cli.exe", "whisper.dll", "ggml.dll", "ggml-base.dll", "ggml-cpu-*.dll", "ggml-cuda.dll", "cudart64_12.dll", "cublas64_12.dll", "cublasLt64_12.dll", "nvrtc64_120_0.dll", "nvrtc-builtins64_124.dll"]
+  },
   "models": {
     "small": {
       "filename": "ggml-small.bin",

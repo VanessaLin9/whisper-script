@@ -77,7 +77,7 @@ class DesktopTests(unittest.TestCase):
             base = folder / f"{request.stem}_transcription"
             Path(f"{base}.txt").write_text("假逐字稿\n", encoding="utf-8")
             Path(f"{base}.srt").write_text("1\n00:00:00,000 --> 00:00:01,000\n假逐字稿\n", encoding="utf-8")
-            return SimpleNamespace(warnings=(warning,))
+            return SimpleNamespace(warnings=(warning,), backend="CPU")
 
         with patch("src.desktop.service.transcribe", side_effect=fake_transcribe):
             result = self.service.process(str(folder))
