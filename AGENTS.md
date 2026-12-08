@@ -37,7 +37,7 @@ Desk 依下列順序決定根目錄，前者存在設定時優先：
 
 從 repo 根目錄執行 `python3 -m src.web_ui`。終端機會印出含當次 session token 的完整網址並開啟預設瀏覽器；只在 `127.0.0.1` 提供服務。若預設的 8765 埠被佔用，會改用空閒埠。關閉終端機中的程式即可停止服務。請勿轉傳該網址。
 
-網頁使用與原生 Desk 相同的 `DesktopService` action。音檔與清洗稿以本機絕對路徑匯入，不經瀏覽器上傳；會議資料夾仍受 action 層限制。`process` 可顯示進度並取消；人工確認清洗稿後才可匯入會議記錄。此介面不會發布到 Notion。Mac 原生 Desk 仍可照常使用。
+網頁使用與原生 Desk 相同的 `DesktopService` action。打包視窗以系統原生對話框選音檔；純瀏覽器選檔或拖放時，音檔只經 loopback 暫存並於匯入後刪除。貼路徑仍可在進階選項使用；清洗稿仍以本機絕對路徑匯入。會議資料夾仍受 action 層限制。`process` 可顯示進度並取消；人工確認清洗稿後才可匯入會議記錄。此介面不會發布到 Notion。Mac 原生 Desk 仍可照常使用。
 
 ## MCP server
 
@@ -76,7 +76,7 @@ Windows 對應寫法：`command = "C:\\絕對路徑\\whisper-script\\.venv\\Scri
 
 開放工具為 `help`、`environment`、`open_settings`（需要操作時只開啟並提示設定畫面；GPU 不需操作時直接跳過）、`list`、`list_jobs`、`preview`（唯讀），以及 `transcribe_start`、`transcribe_status`、`transcribe_cancel`（開始、查詢、取消轉錄），和 `handoff`、`import_cleaned`、`import_job`、`import_notes`（交接用寫入）。`review` 保留給 Vanessa 的人工關卡；`settings`、`rename`、`save_edit`、`import`、`process`、`inspect` 不直接開放；轉錄只透過上述 MCP 工具安全地匯入、背景處理。寫入 Notion 不是 MCP 工具，仍須人同意。
 
-助理在選模型或 GPU 前先呼叫 `environment`，依 `gpu.detected`、`gpu.package_status`、`recommended_model`、`advice` 與目前設定直接給建議：沒有 NVIDIA 用 small、套件已安裝就直接轉錄、Mac 用 medium 並自動使用 Metal；這三種情況不要呼叫 `open_settings(section=gpu)`，也不要請使用者去設定頁。只有 NVIDIA 套件未安裝、下載中或損毀時才呼叫 `open_settings(section=gpu)`，再請使用者按亮起來的地方。就算誤呼叫，工具也會回傳 `skipped=true` 與說明原因的 `message`，不會開視窗。`section=model` 或 `threads` 仍可開啟並標亮。`transcribe_status` 可核對這次的後端與進度。MCP 不開放設定或下載工具；完整欄位與例外處理見 [給 AI 助理：怎麼幫使用者選](docs/agent-guide.md#給-ai-助理怎麼幫使用者選)。
+助理在選模型或 GPU 前先呼叫 `environment`，依 `gpu.detected`、`gpu.package_status`、`recommended_model`、`advice` 與目前設定直接給建議：沒有 NVIDIA 用 small、套件已安裝就直接轉錄、Mac 用 medium 並自動使用 Metal；這三種情況不要呼叫 `open_settings(section=gpu)`，也不要請使用者去設定頁。只有 NVIDIA 套件未安裝、下載中或損毀時才呼叫 `open_settings(section=gpu)`，再請使用者按亮起來的地方。就算誤呼叫，工具也會回傳 `skipped=true` 與說明原因的 `message`，不會開視窗。`section=model` 或 `threads` 仍可開啟並標亮。`transcribe_start` 只需音檔路徑，`transcribe_status` 可核對後端、進度及完成後的 `files.raw`／`files.srt`。MCP 不開放設定或下載工具；完整欄位與例外處理見 [給 AI 助理：怎麼幫使用者選](docs/agent-guide.md#給-ai-助理怎麼幫使用者選)。
 
 換電腦時重新 clone repo、建立 venv、安裝 `requirements-mcp.txt`，確認 Meeting Desk 的環境與本機提示詞設定，再把上述範例中的絕對路徑改成新電腦路徑；不要搬移或提交 `.env`、`.local/` 或 `~/.codex` 設定。
 
@@ -94,7 +94,7 @@ bash tests/run_tests.sh
 
 網頁首次設定畫面只會在打包版自動出現。測試或驗收可設定 `MEETING_DESK_FORCE_WIZARD=1` 強制顯示；同時用 `WHISPER_SCRIPT_CONFIG_DIR`、`WHISPER_SCRIPT_DATA_DIR`、`MEETING_RECORDS_DIR` 指向暫存資料夾，不要碰正式會議資料。
 
-Agent 每完成一步，都要用白話告訴使用者剛完成什麼、下一步是什麼、為什麼需要，並主動提供選項。流程為轉錄、選提示詞並清洗、請使用者確認清洗稿、再詢問是否做筆記。沒有提示詞時先引導建立。轉錄一完成就主動問「要接著清洗嗎？」，不可等使用者自己下指令。透過 MCP 處理錄音時，預設從轉錄一路協助到清洗完成：開始轉錄後定期查進度，轉錄完成立刻詢問要不要清洗，並請使用者選提示詞。支援確認按鈕的助理會跳出詢問；否則用文字詢問。若轉錄由網頁完成，從會議清單與工作清單接續引導。
+Agent 每完成一步，都要用白話告訴使用者剛完成什麼、下一步是什麼、為什麼需要，並主動提供選項。流程為轉錄、選提示詞並清洗、請使用者確認清洗稿、再詢問是否做筆記。沒有提示詞時先引導建立。轉錄一完成就主動問「要接著清洗嗎？」，不可等使用者自己下指令。透過 MCP 處理錄音時，預設從轉錄一路協助到清洗完成：開始轉錄後定期查進度，轉錄完成立刻詢問要不要清洗，並請使用者選提示詞。支援確認按鈕的助理會跳出詢問；否則用文字詢問。若轉錄由網頁完成，先指出畫面上的 TXT／SRT 路徑與「打開資料夾」，再從會議清單與工作清單接續引導。
 
 使用者拖入或附上音檔且可見本機絕對路徑時，還原外層引號或 shell 跳脫（如 `\ `）後直接呼叫 `transcribe_start`，不要請使用者重打。若只收到檔案內容、看不到路徑，先說明 MCP 只能讀這台電腦上的檔案；用 agent 自己的檔案工具在設定的會議資料夾、`~/Downloads`、語音備忘錄匯出位置找最近音檔，列出候選請使用者選，支援確認框時使用確認框。若仍找不到，請使用者在 Finder 對檔案按右鍵、按住 Option，選「拷貝為路徑名稱」並貼上；不用新增 MCP 工具。
 

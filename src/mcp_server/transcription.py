@@ -91,6 +91,8 @@ class TranscriptionManager:
             self._active = job_id
         try:
             service = DesktopService()
+            if isinstance(service.settings, dict):
+                service.require_model()
             info = dispatch(service, {"action": "inspect", "path": path})
             imported = dispatch(service, {"action": "import", "path": path,
                                          "title": title if title is not None else info["title"],
@@ -130,6 +132,7 @@ class TranscriptionManager:
                               cancellation=job["controller"].token, progress=progress)
             with self._lock:
                 job["meeting"] = result["meeting"]
+                job["files"] = result.get("files", {})
                 job["backend"] = result.get("backend", "CPU")
                 job["status"] = "completed"
                 job["stage"] = "completed"
@@ -156,7 +159,7 @@ class TranscriptionManager:
                 self._lock.wait_for(lambda: job["status"] != "running" or len(job["progress_events"]) > count, wait_seconds)
             return {key: job[key] for key in ("job_id", "meeting", "status", "stage", "error")} | {
                 "progress_events": list(job["progress_events"]), "handoff": job["handoff"],
-                "backend": job["backend"],
+                "backend": job["backend"], "files": job.get("files", {}),
                 "error_summary": job.get("error_summary"), "handoff_error": job.get("handoff_error")}
 
     def claim_completion(self, job_id: str) -> bool:

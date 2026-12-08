@@ -23,6 +23,9 @@ class WebUITests(unittest.TestCase):
         base = Path(self.temp.name)
         repo = base / 'repo'
         repo.mkdir()
+        (base / 'whisper' / 'models').mkdir(parents=True)
+        (base / 'whisper' / 'models' / 'ggml-medium.bin').write_bytes(b'fake model')
+        (base / 'whisper' / 'models' / 'ggml-small.bin').write_bytes(b'fake model')
         self.root = base / 'meetings'
         config = base / 'config'
         data = base / 'data'
@@ -42,6 +45,8 @@ class WebUITests(unittest.TestCase):
         self.server.service_factory = service_factory
         self.server.process_lock = threading.Lock()
         self.server.processes = {}
+        self.server.uploads = set()
+
         self.server.window_controls = None
         self.server.reveal_lock = threading.Lock()
         self.server.reveal_request = None
@@ -50,6 +55,18 @@ class WebUITests(unittest.TestCase):
         self.port = 8765
         self.host = '127.0.0.1:8765'
 
+    def test_one_click_upload_and_output_path_controls(self):
+        source = io.BytesIO(b'fake audio')
+        path = self.server.upload_audio(source, len(b'fake audio'), 'sample.wav')
+        self.assertTrue(Path(path).is_file())
+        with patch.object(self.server, 'start_process', return_value='job'):
+            result = self.server.one_click(path, title='sample')
+        self.assertEqual(result['id'], 'job')
+        self.assertFalse(Path(path).exists())
+        self.assertTrue(Path(result['meeting']['id']).is_relative_to(self.root.resolve()))
+        for filename in ('notes.txt', '../outside.wav', 'outside\\bad.wav'):
+            with self.assertRaises(ValueError):
+                self.server.upload_audio(io.BytesIO(b'x'), 1, filename)
     def request(self, method, path, body=None, token=None, host=None, origin=None):
         from src.web_ui.server import RequestHandler
         headers = {'Host':host or self.host}
@@ -92,6 +109,10 @@ class WebUITests(unittest.TestCase):
         for token in (None, 'wrong'):
             status, _ = self.request('POST','/api/action',{'action':'list'},token)
             self.assertIn(status, (401,403))
+
+    def test_audio_upload_requires_token(self):
+        status, _ = self.request('POST', '/api/audio/upload', token=None)
+        self.assertEqual(status, 401)
 
     def test_reveal_requires_token_and_valid_section(self):
         status, _ = self.request('POST', '/api/ui/reveal', {'section':'gpu'})

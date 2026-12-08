@@ -36,6 +36,7 @@ class DesktopTests(unittest.TestCase):
         self.whisper = self.home / "other"
         (self.whisper / "models").mkdir(parents=True)
         (self.whisper / "models/ggml-medium.bin").write_bytes(b"model")
+        (self.whisper / "models/ggml-small.bin").write_bytes(b"model")
         (self.whisper / "build/bin").mkdir(parents=True)
         settings = {"output_root": str(self.root), "whisper_root": str(self.whisper)}
         if os.name == "nt":
@@ -81,7 +82,10 @@ class DesktopTests(unittest.TestCase):
 
         with patch("src.desktop.service.transcribe", side_effect=fake_transcribe):
             result = self.service.process(str(folder))
+        paths = self.service.paths(folder)
         self.assertTrue(result["meeting"]["prepared"])
+        self.assertEqual(result["files"]["raw"], str(paths["raw"]))
+        self.assertEqual(result["files"]["srt"], str(paths["srt"]))
         self.assertEqual(result["meeting"]["warnings"], [warning])
         self.assertIn("轉錄警告", result["meeting"]["status"])
         self.assertEqual(dispatch(self.service, {"action": "list"})["meetings"][0]["warnings"], [warning])
@@ -184,13 +188,28 @@ class DesktopTests(unittest.TestCase):
                 self.service.handoff(str(folder), "")
 
     def test_medium_default_and_settings_persist(self):
-        self.assertEqual(self.service.settings["model"], "medium")
+        self.assertEqual(self.service.settings["model"], self.service.environment()["recommended_model"])
         self.assertEqual(self.service.settings["language"], "zh")
         self.service.save_settings(self.service.settings)
         self.assertEqual(DesktopService(self.repo).settings, self.service.settings)
         self.assertTrue(all(row["ok"] for row in self.service.environment()["checks"]))
         with self.assertRaises(ValueError):
             self.service.save_settings({**self.service.settings, "model": "medium.en"})
+
+    def test_recommended_default_preserves_saved_model(self):
+        with patch("src.desktop.service.is_windows", return_value=True), \
+             patch("src.desktop.service.detect_nvidia", return_value=False):
+            fresh = DesktopService(self.repo, {"output_root": str(self.root), "whisper_root": str(self.whisper)})
+            self.assertEqual(fresh.settings["model"], "small")
+            fresh.save_settings({**fresh.settings, "model": "medium"})
+            again = DesktopService(self.repo)
+            self.assertEqual(again.settings["model"], "medium")
+
+    def test_missing_model_has_single_next_step(self):
+        model_path = self.whisper / f"models/ggml-{self.service.settings['model']}.bin"
+        model_path.unlink()
+        with self.assertRaisesRegex(ValueError, "完成模型下載"):
+            self.service.require_model()
 
     def test_import_retains_copy_and_never_overwrites(self):
         folder = self.add()
@@ -504,7 +523,7 @@ class DesktopTests(unittest.TestCase):
 
     def test_missing_model_preserves_import_for_later(self):
         folder = self.add()
-        (self.whisper / "models/ggml-medium.bin").unlink()
+        (self.whisper / f"models/ggml-{self.service.settings['model']}.bin").unlink()
         with self.assertRaisesRegex(ValueError, "模型"):
             self.service.process(str(folder))
         self.assertEqual(len(self.service.meetings()["meetings"]), 1)

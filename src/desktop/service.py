@@ -144,7 +144,7 @@ class DesktopService:
         whisper_root = Path(env.get("WHISPER_ROOT", str(Path.home() / "whisper.cpp")))
         self.settings = {
             "output_root": env.get("MEETING_RECORDS_DIR", str(default_meeting_root())),
-            "whisper_root": str(whisper_root), "model": "medium", "language": "zh",
+            "whisper_root": str(whisper_root), "model": recommended_model(windows=is_windows(), detected=detect_nvidia()), "language": "zh",
             "threads": int(env.get("THREADS", 0)), "accelerator": "auto", "gpu_offer_answered": False,
         }
         self.settings.update(read_json(self.settings_path))
@@ -160,6 +160,12 @@ class DesktopService:
     @property
     def root(self) -> Path:
         return Path(self.settings["output_root"]).expanduser().resolve()
+
+    def require_model(self) -> None:
+        model = self.settings["model"]
+        root = Path(self.settings["whisper_root"]).expanduser()
+        if not (root / f"models/ggml-{model}.bin").is_file():
+            raise ValueError(f"{model} 模型尚未下載。請在 Meeting Desk 完成模型下載，再重新開始轉錄。")
 
     def environment(self) -> dict:
         root = Path(self.settings["whisper_root"]).expanduser()
@@ -655,7 +661,8 @@ class DesktopService:
             finally:
                 attempt["finished_at"] = datetime.now(TZ).isoformat()
                 atomic_json(folder / STATE_NAME, state)
-        return {"meeting": self.row(folder), "backend": attempt.get("backend", "CPU")}
+        return {"meeting": self.row(folder), "backend": attempt.get("backend", "CPU"),
+                "files": {key: str(paths[key]) for key in ("raw", "srt") if paths[key].is_file()}}
 
     def handoff(self, value: str, profile: str, summary: bool = False) -> dict:
         folder = self.folder(value)
@@ -1230,7 +1237,7 @@ ACTION_REGISTRY = [
      "required": {"path": "string", "title": "string", "meeting_time": "string"}, "optional": {},
      "returns": ["meeting"], "read_only": False, "long_running": False, "cancellable": False, "handler": "import"},
     {"name": "process", "summary": "轉錄音訊並產生預清洗稿。",
-     "required": {"folder": "string"}, "optional": {}, "returns": ["meeting"],
+     "required": {"folder": "string"}, "optional": {}, "returns": ["meeting", "backend", "files"],
      "read_only": False, "long_running": True, "cancellable": True, "handler": "process"},
     {"name": "handoff", "summary": "建立清洗或會議記錄的 LLM 工作。",
      "required": {"folder": "string", "profile": "string"}, "optional": {"summary": {"type": "boolean", "default": False}},

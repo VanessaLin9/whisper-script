@@ -7,6 +7,7 @@ import logging
 import os
 import secrets
 import shutil
+import tempfile
 import threading
 import time
 import webbrowser
@@ -14,10 +15,11 @@ from collections.abc import Callable
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
+from urllib.parse import unquote
 
 from src.common.cancellation import CancellationController, OperationCancelled
 from src.common.error_log import exception_log_summary
-from src.desktop.service import DesktopService, dispatch, transcription_error_message
+from src.desktop.service import AUDIO_EXTENSIONS, DesktopService, dispatch, transcription_error_message
 from src.platform_support import data_dir, documents_dir, show_in_folder, is_frozen, is_windows
 from src.model_download import ModelDownloader, dependencies, model_path, model_folder, verified_model, verification_path
 from src.cuda_accelerator import CudaDownloader, detect_nvidia, package_status, recommended_model
@@ -53,6 +55,7 @@ class WebServer(ThreadingHTTPServer):
         self.service_factory = service_factory
         self.process_lock = threading.Lock()
         self.processes: dict[str, dict] = {}
+        self.uploads: set[str] = set()
         self.window_controls: dict[str, Callable] | None = None
         self.last_ui_seen = time.monotonic()
         self.downloader = ModelDownloader()
@@ -65,6 +68,8 @@ class WebServer(ThreadingHTTPServer):
             self.queue_reveal(pending)
 
     def server_close(self):
+        for path in getattr(self, "uploads", set()):
+            Path(path).unlink(missing_ok=True)
         if hasattr(self, "token") and hasattr(self, "server_port"):
             clear_session(self.server_port, self.token)
         super().server_close()
@@ -156,6 +161,56 @@ class WebServer(ThreadingHTTPServer):
 
         threading.Thread(target=worker, daemon=True).start()
         return job_id
+
+    def select_audio(self) -> str:
+        if not self.window_controls or "choose_audio" not in self.window_controls:
+            raise ValueError("請用瀏覽器的檔案選擇器選擇音檔。")
+        path = self.window_controls["choose_audio"]()
+        if not path:
+            return ""
+        return dispatch(self.service_factory(), {"action": "inspect", "path": path})["path"]
+
+    def upload_audio(self, stream, size: int, filename: str, modified_ms: int | None = None) -> str:
+        if not 0 < size <= 8 * 1024 ** 3:
+            raise ValueError("音檔大小須介於 1 byte 與 8 GB 之間。")
+        name = Path(filename).name
+        if name != filename or "\\" in name or Path(name).suffix.lower() not in AUDIO_EXTENSIONS:
+            raise ValueError("請選擇支援的音訊或影片檔。")
+        with tempfile.NamedTemporaryFile(prefix="meeting-desk-audio-", suffix=Path(name).suffix,
+                                         delete=False) as target:
+            path = Path(target.name)
+            try:
+                remaining = size
+                while remaining:
+                    chunk = stream.read(min(1024 * 1024, remaining))
+                    if not chunk:
+                        raise ValueError("音檔傳輸中斷，請重新選檔。")
+                    target.write(chunk)
+                    remaining -= len(chunk)
+            except Exception:
+                path.unlink(missing_ok=True)
+                raise
+        self.uploads.add(str(path))
+        if modified_ms and 0 < modified_ms <= (time.time() + 86400) * 1000:
+            os.utime(path, (modified_ms / 1000, modified_ms / 1000))
+        return str(path)
+
+    def one_click(self, path: str, title: str | None = None, meeting_time: str | None = None) -> dict:
+        if self.has_active_process():
+            raise ValueError("已有轉錄工作正在執行，請等待或取消。")
+        service = self.service_factory()
+        try:
+            service.require_model()
+            info = dispatch(service, {"action": "inspect", "path": path})
+            imported = dispatch(service, {"action": "import", "path": path,
+                                          "title": title or info["title"],
+                                          "meeting_time": meeting_time or info["meeting_time"]})
+        finally:
+            if path in self.uploads:
+                self.uploads.remove(path)
+                Path(path).unlink(missing_ok=True)
+        return {"meeting": imported["meeting"],
+                "id": self.start_process({"action": "process", "folder": imported["meeting"]["id"]})}
 
     def has_active_process(self) -> bool:
         with self.process_lock:
@@ -280,7 +335,33 @@ class RequestHandler(BaseHTTPRequestHandler):
             return
         path = urlsplit(self.path).path
         try:
-            if path == "/api/ui/reveal":
+            if path == "/api/audio/select":
+                self._read_json()
+                self._json(200, {"ok": True, "path": self.server.select_audio()})
+            elif path == "/api/audio/upload":
+                try:
+                    size = int(self.headers.get("Content-Length", "0"))
+                except ValueError as exc:
+                    raise ValueError("音檔大小無效。") from exc
+                filename = unquote(self.headers.get("X-Meeting-Desk-Filename", ""))
+                try:
+                    modified = int(self.headers.get("X-Meeting-Desk-Modified", "0"))
+                except ValueError as exc:
+                    raise ValueError("音檔時間無效。") from exc
+                uploaded = self.server.upload_audio(self.rfile, size, filename, modified)
+                self._json(200, {"ok": True, "path": uploaded})
+            elif path == "/api/audio/start":
+                request = self._read_json()
+                self._json(202, {"ok": True, **self.server.one_click(request.get("path", ""),
+                                                                      request.get("title"), request.get("meeting_time"))})
+            elif path == "/api/audio/reveal":
+                request = self._read_json()
+                folder = self.server.service_factory().folder(request.get("folder", ""))
+                paths = self.server.service_factory().paths(folder)
+                target = paths["raw"] if paths["raw"].is_file() else folder
+                show_in_folder(target)
+                self._json(200, {"ok": True})
+            elif path == "/api/ui/reveal":
                 request = self._read_json()
                 self._json(200, self.server.queue_reveal(request.get("section", "gpu")))
             elif path in ("/api/window/close", "/api/window/cancel-close"):
