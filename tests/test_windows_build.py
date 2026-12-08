@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "packaging"))
-import check_bundle, fetch_windows_deps, windows_build, public_hygiene, windows_smoke
+import check_bundle, e2e_one_click, fetch_windows_deps, windows_build, public_hygiene, windows_smoke
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -137,11 +137,37 @@ class WindowsBuildTests(unittest.TestCase):
         self.assertIn('Get-Content release/installer-files.txt -Encoding utf8', text)
         self.assertIn('RELEASE_TAG: ${{ github.ref_name }}', text)
         self.assertIn('./packaging/windows_install_test.ps1', text)
+        self.assertIn('python packaging/e2e_one_click.py --mode both --exe', text)
+        self.assertIn('if ($LASTEXITCODE -eq 3)', text)
+        self.assertIn('--audio build-deps/jfk.wav', text)
+        self.assertLess(text.index('實際安裝、首次啟動與解除安裝'), text.index('一鍵轉錄端到端（打包版）'))
+        self.assertLess(text.index('一鍵轉錄端到端（打包版）'), text.index('免安裝 zip 與 SHA-256'))
         self.assertLess(text.index('實際安裝、首次啟動與解除安裝'), text.index('actions/upload-artifact@'))
         self.assertNotIn('gh release create ${{', text)
         import re
         for action in re.findall(r'uses:\s*(\S+)', text):
             self.assertRegex(action, r'@[0-9a-f]{40}$')
+
+    def test_e2e_output_and_log_checks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            meetings = root / 'meetings'
+            folder = meetings / 'example'
+            folder.mkdir(parents=True)
+            raw, srt, log = folder / 'raw.txt', folder / 'subtitles.srt', root / 'log.txt'
+            raw.write_text('Review agenda tomorrow.', encoding='utf-8')
+            srt.write_text('1\n00:00:00,000 --> 00:00:01,000\nReview agenda tomorrow.\n', encoding='utf-8')
+            log.write_text('backend CPU', encoding='utf-8')
+            result = {'ok': True, 'backend': 'CPU', 'meeting': {'id': str(folder)},
+                      'files': {'raw': str(raw), 'srt': str(srt)}}
+            self.assertEqual(e2e_one_click.check_outputs(result, meetings), raw)
+            e2e_one_click.check_log(raw, [log])
+            log.write_text('agenda', encoding='utf-8')
+            with self.assertRaises(e2e_one_click.CheckFailed):
+                e2e_one_click.check_log(raw, [log])
+            srt.write_text('   ', encoding='utf-8')
+            with self.assertRaises(e2e_one_click.CheckFailed):
+                e2e_one_click.check_outputs(result, meetings)
 
     def test_installer_round_trip_checks_first_run_and_keeps_model(self):
         script = (ROOT / 'packaging/windows_install_test.ps1').read_text(encoding="utf-8")
