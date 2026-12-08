@@ -163,7 +163,7 @@ async function loadPreview(kind) {
 }
 async function loadEnvironment() {
   environment=await action('environment'); const s=environment.settings;
-  $('outputRoot').value=s.output_root||''; $('whisperRoot').value=s.whisper_root||''; $('model').value=s.model||'base'; $('threads').value=s.threads||''; $('autoThreads').textContent='自動使用 '+environment.auto_threads+' 個執行緒'; $('accelerator').value=s.accelerator||'auto';
+  $('outputRoot').value=s.output_root||''; $('whisperRoot').value=s.whisper_root||''; $('model').value=s.model||'base'; $('threads').value=s.threads||''; $('autoThreads').textContent='自動使用 '+environment.auto_threads+' 個執行緒'; $('accelerator').value=s.accelerator||'auto'; $('language').value=s.language||'auto';
   if(setup?.frozen) {
     $('model').replaceChildren();
     for(const name of ['small','medium']) { const spec=setup.models[name]; const preferred=setup.recommended_model||'medium'; const option=el('option',name+(name===preferred?'（建議）':'')+'：'+(spec.downloaded?'已下載':'需要下載（約 '+Math.round(spec.size/1000000)+' MB）')+(name==='medium'&&setup.windows&&!environment.gpu?.detected?'；沒有顯卡加速，轉錄會明顯變慢':'')); option.value=name; $('model').append(option); }
@@ -386,7 +386,7 @@ bind('handoffNotes',()=>selected&&mutate('handoff',{folder:selected.id,profile:$
 bind('importNotes',()=>selected&&mutate('import_notes',{folder:selected.id},'會議記錄草稿已匯入，尚未發布到 Notion。',{title:'匯入會議記錄',message:'確認匯入會議記錄草稿？此操作不會發布到 Notion。'}));
 bind('edit',editPreview);bind('saveEdit',saveEdit);
 bind('saveSettings',async()=>{const name=$('model').value;if(setup?.frozen&&!setup.models[name]?.downloaded){if(!await ask('下載模型','這個模型尚未下載。要先下載並驗證，再切換設定嗎？',{yes:'下載'}))return;wizardMode='settings';wizardModel=name;showWizard(3);if(setup.models[name]?.present){$('wizardDownloadText').textContent='正在驗證模型，請稍候…';await api('/api/model/verify',{model:name});pollModelDownload();}else await startModelDownload();return;}await saveCurrentSettings();});
-async function saveCurrentSettings(){const data=await mutate('settings',{settings:{output_root:$('outputRoot').value,whisper_root:$('whisperRoot').value,model:$('model').value,threads:Number($('threads').value),accelerator:$('accelerator').value}},'設定已儲存，會議清單已更新。',{title:'儲存設定',message:'確認儲存設定並切換會議資料根目錄？'});if(data){closeDialog('settingsDialog');await loadEnvironment();}}
+async function saveCurrentSettings(){const data=await mutate('settings',{settings:{output_root:$('outputRoot').value,whisper_root:$('whisperRoot').value,model:$('model').value,language:$('language').value,threads:Number($('threads').value),accelerator:$('accelerator').value}},'設定已儲存，會議清單已更新。',{title:'儲存設定',message:'確認儲存設定並切換會議資料根目錄？'});if(data){closeDialog('settingsDialog');await loadEnvironment();}}
 bind('deleteModel',async()=>{const name=$('model').value;if(name===environment.settings.model)throw new Error('目前使用中的模型不能刪除。');if(!setup.models[name]?.downloaded)return;if(!await ask('刪除模型','要刪除已下載的 '+name+' 模型嗎？',{danger:true,yes:'刪除'}))return;await api('/api/model/delete',{model:name});setup=await api('/api/setup');await loadEnvironment();notify('模型已刪除。','success');});
 $('openLogs').addEventListener('click',async()=>{try{await api('/api/open-logs',{});}catch(e){notify(e.message,'error');}});
 $('editDialog').addEventListener('cancel',event=>{if(editDirty){event.preventDefault();ask('放棄修改','尚未儲存的訂正會遺失。確認放棄？',{danger:true,yes:'放棄修改'}).then(ok=>{if(ok){editDirty=false;closeDialog('editDialog');}});}});

@@ -237,6 +237,16 @@ class WebUITests(unittest.TestCase):
         self.assertIn('id="settingsRevealHint"', html)
         self.assertIn('.reveal-highlight', css)
 
+    def test_advanced_language_setting_is_loaded_and_saved(self):
+        static = Path(__file__).resolve().parents[1] / 'src' / 'web_ui' / 'static'
+        js = (static / 'app.js').read_text(encoding='utf-8')
+        html = (static / 'index.html').read_text(encoding='utf-8')
+        self.assertIn('<details><summary>進階：轉錄語言</summary>', html)
+        for code in ('auto', 'zh', 'en'):
+            self.assertIn(f'<option value="{code}">', html)
+        self.assertIn("$('language').value=s.language||'auto'", js)
+        self.assertIn("language:$('language').value", js)
+
     def test_second_app_instance_forwards_pending_reveal(self):
         from src.web_ui import __main__ as entry
         fake_webview = types.SimpleNamespace(create_window=Mock(), start=Mock())

@@ -73,7 +73,12 @@ class PathTests(unittest.TestCase):
         self.assertEqual(len(TRANSCRIPTION_HELP), 3)
         self.assertIn('估計剩餘時間', specs['transcribe_status']['description'])
         self.assertIn('GPU 失敗，已改用 CPU 完成', specs['transcribe_status']['description'])
+        self.assertIn('不帶就用 Meeting Desk 目前設定', specs['transcribe_start']['description'])
+        self.assertNotIn('default', specs['transcribe_start']['inputSchema']['properties']['language'])
         validate_arguments(specs['transcribe_start']['inputSchema'], {'path': '/tmp/a.wav'})
+        validate_arguments(specs['transcribe_start']['inputSchema'], {'path': '/tmp/a.wav', 'language': 'zh'})
+        with self.assertRaises(ValueError):
+            validate_arguments(specs['transcribe_start']['inputSchema'], {'path': '/tmp/a.wav', 'language': 'invalid'})
         for seconds in (-1, 26, True, '2'):
             with self.assertRaises(ValueError):
                 validate_arguments(specs['transcribe_status']['inputSchema'],
@@ -97,6 +102,7 @@ class ManagerTests(unittest.TestCase):
         self.started = threading.Event()
         self.release = threading.Event()
         self.calls = []
+        self.worker_languages = []
 
     def fake_dispatch(self, service, request, cancellation=None, progress=None):
         self.calls.append(request['action'])
@@ -105,6 +111,7 @@ class ManagerTests(unittest.TestCase):
         if request['action'] == 'import':
             return {'meeting': {'id': str(self.folder), 'title': request['title']}}
         if request['action'] == 'process':
+            self.worker_languages.append(service.settings['language'])
             progress({'stage': 'transcribe', 'status': 'started'})
             self.started.set()
             self.release.wait(2)
@@ -118,7 +125,9 @@ class ManagerTests(unittest.TestCase):
         raise AssertionError(request)
 
     def test_start_progress_single_active_and_completion(self):
-        with patch('src.mcp_server.transcription.DesktopService'), patch('src.mcp_server.transcription.dispatch', self.fake_dispatch):
+        with patch('src.mcp_server.transcription.DesktopService') as service_type, \
+             patch('src.mcp_server.transcription.dispatch', self.fake_dispatch):
+            service_type.return_value.settings = {'model': 'small', 'language': 'auto'}
             before = time.monotonic()
             start = self.manager.start(str(self.audio))
             self.assertLess(time.monotonic() - before, 1)
@@ -132,10 +141,48 @@ class ManagerTests(unittest.TestCase):
             self.release.set()
             self.manager._jobs[start['job_id']]['thread'].join(2)
             completed = self.manager.status(start['job_id'])
+            self.assertEqual(completed['language'], 'auto')
             self.assertEqual(completed['status'], 'completed')
             self.assertEqual(completed['backend'], 'GPU 失敗，已改用 CPU 完成')
             self.assertTrue(completed['files']['raw'].endswith('_transcription.txt'))
             self.assertEqual(self.calls[:3], ['inspect', 'import', 'process'])
+
+    def test_omitted_language_uses_current_setting_for_worker_and_status(self):
+        for configured_language in ('zh', 'auto'):
+            with self.subTest(language=configured_language), \
+                 patch('src.mcp_server.transcription.DesktopService') as service_type, \
+                 patch('src.mcp_server.transcription.dispatch', self.fake_dispatch):
+                service_type.return_value.settings = {'model': 'small', 'language': configured_language}
+                started = self.manager.start(str(self.audio))
+                job_id = started['job_id']
+                self.assertEqual(self.manager._jobs[job_id]['language'], configured_language)
+                self.assertEqual(self.manager.status(job_id)['language'], configured_language)
+                self.release.set()
+                self.manager._jobs[job_id]['thread'].join(2)
+                self.assertEqual(self.worker_languages[-1], configured_language)
+                self.assertEqual(self.manager.status(job_id)['language'], configured_language)
+                service_type.return_value.save_settings.assert_not_called()
+                self.release.clear()
+
+    def test_explicit_language_is_used_for_worker_and_status(self):
+        with patch('src.mcp_server.transcription.DesktopService') as service_type, \
+             patch('src.mcp_server.transcription.dispatch', self.fake_dispatch):
+            service_type.return_value.settings = {'model': 'small', 'language': 'auto'}
+            started = self.manager.start(str(self.audio), language='zh')
+            self.assertEqual(service_type.return_value.settings['language'], 'zh')
+            self.assertEqual(self.manager._jobs[started['job_id']]['language'], 'zh')
+            self.assertEqual(self.manager.status(started['job_id'])['language'], 'zh')
+            self.release.set()
+            self.manager._jobs[started['job_id']]['thread'].join(2)
+            self.assertEqual(self.worker_languages, ['zh'])
+            self.assertEqual(self.manager.status(started['job_id'])['language'], 'zh')
+            service_type.return_value.save_settings.assert_not_called()
+
+    def test_invalid_language_is_rejected_before_service_starts(self):
+        with patch('src.mcp_server.transcription.DesktopService') as service_type:
+            with self.assertRaisesRegex(ValueError, '轉錄語言不支援'):
+                self.manager.start(str(self.audio), language='invalid')
+            service_type.assert_not_called()
 
     def test_cancel_and_shutdown_stop_worker(self):
         with patch('src.mcp_server.transcription.DesktopService'), patch('src.mcp_server.transcription.dispatch', self.fake_dispatch):

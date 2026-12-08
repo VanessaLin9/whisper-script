@@ -165,9 +165,9 @@ def action_tool_specs(registry: Iterable[dict[str, Any]] = ACTION_REGISTRY) -> l
 def transcription_tool_specs() -> list[dict[str, Any]]:
     """MCP 專用工具，不加入 DesktopService 的 action registry。"""
     definitions = (
-        ("transcribe_start", "匯入這台電腦的音檔並開始背景轉錄。拖入或附上的音檔若可見本機絕對路徑，直接使用；外層引號與 shell 跳脫先還原。看不到路徑時，先用 agent 的檔案工具找最近音檔並請使用者選。",
-         {"path": {"type": "string"}, "title": {"type": "string"}, "meeting_time": {"type": "string"}}, ["path"], False),
-        ("transcribe_status", "查看進度百分比、估計剩餘時間與 backend；完成時 files.raw／files.srt 是 TXT／SRT 絕對路徑。畫面進度文字也會顯示後端。backend 可為「GPU（NVIDIA CUDA）」、「CPU」、「Mac（Metal）」或「GPU 失敗，已改用 CPU 完成」。最後一種表示這次結果仍可用，不必重跑。完成時主動詢問是否清洗。",
+        ("transcribe_start", "匯入這台電腦的音檔並開始背景轉錄。language 選填；不帶就用 Meeting Desk 目前設定（預設 auto 自動偵測）。中文為主的中英夾雜會議若誤判，可改選 zh。拖入或附上的音檔若可見本機絕對路徑，直接使用；外層引號與 shell 跳脫先還原。看不到路徑時，先用 agent 的檔案工具找最近音檔並請使用者選。",
+         {"path": {"type": "string"}, "title": {"type": "string"}, "meeting_time": {"type": "string"}, "language": {"type": "string", "enum": ["auto", "zh", "en", "ja", "ko"]}}, ["path"], False),
+        ("transcribe_status", "查看進度百分比、估計剩餘時間、backend 與 language；language 在 Whisper 提供偵測結果時為實際語言，否則為設定語言。完成時 files.raw／files.srt 是 TXT／SRT 絕對路徑。畫面進度文字也會顯示後端。backend 可為「GPU（NVIDIA CUDA）」、「CPU」、「Mac（Metal）」或「GPU 失敗，已改用 CPU 完成」。最後一種表示這次結果仍可用，不必重跑。完成時主動詢問是否清洗。",
          {"job_id": {"type": "string"}, "wait_seconds": {"type": "integer", "minimum": 0, "maximum": 25}}, ["job_id"], True),
         ("transcribe_cancel", "停止正在執行的轉錄。",
          {"job_id": {"type": "string"}}, ["job_id"], False),
