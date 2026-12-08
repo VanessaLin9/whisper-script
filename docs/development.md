@@ -8,6 +8,10 @@
 
 ## 本機 GUI：Meeting Desk
 
+### 一鍵轉錄端到端驗證
+
+從 repo 根目錄執行 `python3 packaging/e2e_one_click.py --mode web --whisper-root ~/whisper.cpp --model base`；MCP 可用已安裝 `requirements-mcp.txt` 的 Python 執行同一腳本，改為 `--mode mcp` 或 `--mode both`。腳本即時合成短音檔，使用臨時設定與會議目錄，結束後清除；也可用 `--audio PATH` 指定測試音檔。Windows CI 以 `--exe` 指向已安裝的 Web 執行檔、`--model-file` 複製測試模型、`--bundle-dir` 指向安裝目錄，MCP 則由 repo 原始碼啟動。需要時可指定 `--whisper-cli`、`--ffmpeg`、`--ffprobe` 或 `--mcp-python`（僅指定 server Python）。此腳本涵蓋 HTTP 音檔上傳，無法操作原生選檔對話框或真實拖放。
+
 Windows 與 Mac 瀏覽器也可從 repo 根目錄執行 `python3 -m src.web_ui`，開啟 **Meeting Desk 本機網頁介面**。它只監聽 `127.0.0.1`，每次啟動產生新的驗證網址；請使用終端機顯示的完整網址，勿轉傳。音檔與清洗稿需輸入本機絕對路徑，網頁不會上傳檔案。可在網頁查看會議與 LLM 工作、轉錄與取消、預覽和人工訂正、交接與匯入、檢查環境與調整設定。Mac 原生 App 仍是 Mac 上的主要介面。
 
 若想在沒有瀏覽器網址列的獨立視窗使用，先安裝選用依賴 `python3 -m pip install -r requirements-webview.txt`，再從 repo 根目錄執行 `python3 -m src.web_ui --app`。關閉視窗會停止本機伺服器；未安裝此依賴時，原本的瀏覽器模式仍可使用。網頁版的「資料夾位置」可複製路徑並貼到檔案管理員開啟。

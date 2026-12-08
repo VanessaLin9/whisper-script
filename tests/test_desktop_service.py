@@ -1,5 +1,6 @@
 """Desktop lifecycle tests: real files + fake local transcription binaries."""
 import json
+import errno
 import logging
 import os
 import shutil
@@ -15,6 +16,7 @@ from unittest.mock import patch
 from src.common.cancellation import CancellationController, OperationCancelled
 from src.desktop.service import ACTION_REGISTRY, HANDLERS, DesktopService, digest, dispatch, meeting_lock, read_json
 from src.output_manager import SourceKind
+from src.output_manager.types import WorkspaceError, WorkspaceStage
 from src.platform_support import find_executable as real_find_executable
 from src.transcription import Stage, TranscriptionError
 from src.web_ui.__main__ import _configure_packaged_log
@@ -29,13 +31,17 @@ class DesktopTests(unittest.TestCase):
         self.home = Path(self.temp.name)
         self.repo = self.home / "repo"
         self.repo.mkdir()
-        self.data_env = patch.dict(os.environ, {"WHISPER_SCRIPT_DATA_DIR": str(self.home / "data")})
+        self.data_env = patch.dict(os.environ, {
+            "WHISPER_SCRIPT_CONFIG_DIR": str(self.home / "config"),
+            "WHISPER_SCRIPT_DATA_DIR": str(self.home / "data"),
+        })
         self.data_env.start()
         self.addCleanup(self.data_env.stop)
         self.root = self.home / "meetings"
         self.whisper = self.home / "other"
         (self.whisper / "models").mkdir(parents=True)
         (self.whisper / "models/ggml-medium.bin").write_bytes(b"model")
+        (self.whisper / "models/ggml-small.bin").write_bytes(b"model")
         (self.whisper / "build/bin").mkdir(parents=True)
         settings = {"output_root": str(self.root), "whisper_root": str(self.whisper)}
         if os.name == "nt":
@@ -81,7 +87,10 @@ class DesktopTests(unittest.TestCase):
 
         with patch("src.desktop.service.transcribe", side_effect=fake_transcribe):
             result = self.service.process(str(folder))
+        paths = self.service.paths(folder)
         self.assertTrue(result["meeting"]["prepared"])
+        self.assertEqual(result["files"]["raw"], str(paths["raw"]))
+        self.assertEqual(result["files"]["srt"], str(paths["srt"]))
         self.assertEqual(result["meeting"]["warnings"], [warning])
         self.assertIn("轉錄警告", result["meeting"]["status"])
         self.assertEqual(dispatch(self.service, {"action": "list"})["meetings"][0]["warnings"], [warning])
@@ -183,14 +192,35 @@ class DesktopTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "尚未設定或選擇提示詞"):
                 self.service.handoff(str(folder), "")
 
-    def test_medium_default_and_settings_persist(self):
-        self.assertEqual(self.service.settings["model"], "medium")
+    def test_recommended_default_and_settings_persist(self):
+        self.assertEqual(self.service.settings["model"], self.service.environment()["recommended_model"])
         self.assertEqual(self.service.settings["language"], "zh")
         self.service.save_settings(self.service.settings)
         self.assertEqual(DesktopService(self.repo).settings, self.service.settings)
         self.assertTrue(all(row["ok"] for row in self.service.environment()["checks"]))
         with self.assertRaises(ValueError):
             self.service.save_settings({**self.service.settings, "model": "medium.en"})
+
+    def test_recommended_default_preserves_saved_model(self):
+        with patch("src.platform_support.is_windows", return_value=True), \
+             patch("src.desktop.service.is_windows", return_value=False), \
+             patch("src.desktop.service.detect_nvidia", return_value=False):
+            mac = DesktopService(self.repo, {"output_root": str(self.root), "whisper_root": str(self.whisper)})
+            self.assertEqual(mac.settings_path, self.home / "config" / "desktop_settings.json")
+            self.assertEqual(mac.settings["model"], "medium")
+        with patch("src.desktop.service.is_windows", return_value=True), \
+             patch("src.desktop.service.detect_nvidia", return_value=False):
+            fresh = DesktopService(self.repo, {"output_root": str(self.root), "whisper_root": str(self.whisper)})
+            self.assertEqual(fresh.settings["model"], "small")
+            fresh.save_settings({**fresh.settings, "model": "medium"})
+            again = DesktopService(self.repo)
+            self.assertEqual(again.settings["model"], "medium")
+
+    def test_missing_model_has_single_next_step(self):
+        model_path = self.whisper / f"models/ggml-{self.service.settings['model']}.bin"
+        model_path.unlink()
+        with self.assertRaisesRegex(ValueError, "完成模型下載"):
+            self.service.require_model()
 
     def test_import_retains_copy_and_never_overwrites(self):
         folder = self.add()
@@ -209,6 +239,51 @@ class DesktopTests(unittest.TestCase):
         self.assertTrue(folder.name.startswith("2026-09-07_0930_"))
         self.assertEqual(self.service.row(folder)["date"], "2026-09-07 09:30")
         self.assertIn("+08:00", read_json(folder / "source_meta.json")["meeting_time"])
+
+    def test_inspect_hints_keep_filename_metadata_modified_priority(self):
+        with patch('src.desktop.service.subprocess.run', side_effect=OSError('no metadata')) as probe:
+            info = self.service.inspect_audio(str(self.audio), name_hint='2026-05-06_1430_討論.m4a',
+                                              mtime_hint=1_700_000_000)
+        self.assertEqual(info['title'], '2026-05-06_1430_討論')
+        self.assertEqual(info['meeting_time'], '2026-05-06 14:30')
+        self.assertEqual(info['time_source'], '檔名')
+        probe.assert_not_called()
+        with patch('src.desktop.service.subprocess.run', side_effect=OSError('no metadata')):
+            info = self.service.inspect_audio(str(self.audio), name_hint='討論.m4a',
+                                              mtime_hint=1_700_000_000)
+        self.assertEqual(info['meeting_time'], '2023-11-15 06:13')
+        self.assertIn('原檔修改時間', info['time_source'])
+        metadata = SimpleNamespace(stdout=json.dumps({'format': {'tags': {
+            'creation_time': '2024-02-03T04:05:00Z'}}}))
+        with patch('src.desktop.service.subprocess.run', return_value=metadata):
+            info = self.service.inspect_audio(str(self.audio), name_hint='討論.m4a',
+                                              mtime_hint=1_700_000_000)
+        self.assertEqual(info['meeting_time'], '2024-02-03 12:05')
+        self.assertEqual(info['time_source'], '音訊 metadata')
+
+    def test_inspect_windows_without_nvidia_simulation(self):
+        with patch('src.platform_support.is_windows', return_value=True), \
+             patch('src.desktop.service.is_windows', return_value=True), \
+             patch('src.desktop.service.detect_nvidia', return_value=False), \
+             patch('src.desktop.service.subprocess.run', side_effect=OSError('ffprobe unavailable')):
+            info = self.service.inspect_audio(str(self.audio), name_hint='2026-05-06_1430_討論.m4a')
+        self.assertEqual(info['meeting_time'], '2026-05-06 14:30')
+
+    def test_import_enospc_has_chinese_message(self):
+        failure = WorkspaceError(WorkspaceStage.PERSIST_SOURCE, 'copy failed',
+                                 OSError(errno.ENOSPC, 'No space left on device'))
+        with patch('src.desktop.service.create_workspace', side_effect=failure):
+            with self.assertRaisesRegex(ValueError, '會議資料夾空間不足'):
+                self.service.import_audio(str(self.audio), 'sample', '2026-05-06 14:30')
+
+    def test_row_files_are_existing_paths_only(self):
+        folder = self.add()
+        paths = self.service.paths(folder)
+        self.assertEqual(self.service.row(folder)['files'], {})
+        paths['raw'].write_text('raw', encoding='utf-8')
+        paths['srt'].write_text('srt', encoding='utf-8')
+        self.assertEqual(self.service.row(folder)['files'],
+                         {'raw': str(paths['raw']), 'srt': str(paths['srt'])})
 
     def test_transcription_resume_does_not_rerun_whisper(self):
         folder = self.prepared()
@@ -504,7 +579,7 @@ class DesktopTests(unittest.TestCase):
 
     def test_missing_model_preserves_import_for_later(self):
         folder = self.add()
-        (self.whisper / "models/ggml-medium.bin").unlink()
+        (self.whisper / f"models/ggml-{self.service.settings['model']}.bin").unlink()
         with self.assertRaisesRegex(ValueError, "模型"):
             self.service.process(str(folder))
         self.assertEqual(len(self.service.meetings()["meetings"]), 1)
@@ -1200,7 +1275,8 @@ class DesktopTests(unittest.TestCase):
         process = subprocess.run(
             [sys.executable, "-m", "src.desktop"], cwd=tmp_repo,
             input=json.dumps({"action": "list_jobs"}) + "\n", text=True,
-            capture_output=True, env={**os.environ, "PYTHONPATH": str(tmp_repo)}, check=False,
+            capture_output=True, env={**os.environ, "PYTHONPATH": str(tmp_repo),
+                                      "WHISPER_SCRIPT_CONFIG_DIR": str(tmp_repo / ".local")}, check=False,
         )
         result_lines = [json.loads(line) for line in process.stdout.splitlines() if line]
         result = next(line for line in result_lines if line.get("type") == "result")

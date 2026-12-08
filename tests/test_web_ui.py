@@ -1,5 +1,6 @@
 """Isolated HTTP contract tests for the local Meeting Desk interface."""
 import io
+import errno
 import socket
 import json
 import tempfile
@@ -23,6 +24,9 @@ class WebUITests(unittest.TestCase):
         base = Path(self.temp.name)
         repo = base / 'repo'
         repo.mkdir()
+        (base / 'whisper' / 'models').mkdir(parents=True)
+        (base / 'whisper' / 'models' / 'ggml-medium.bin').write_bytes(b'fake model')
+        (base / 'whisper' / 'models' / 'ggml-small.bin').write_bytes(b'fake model')
         self.root = base / 'meetings'
         config = base / 'config'
         data = base / 'data'
@@ -34,7 +38,8 @@ class WebUITests(unittest.TestCase):
                                         'PROMPT_NOTES_DIR':str(base / 'notes')})
         env.start()
         self.addCleanup(env.stop)
-        service_factory = lambda: DesktopService(repo, {'output_root':str(self.root), 'whisper_root':str(base / 'whisper')})
+        self.service_settings = {'output_root':str(self.root), 'whisper_root':str(base / 'whisper')}
+        service_factory = lambda: DesktopService(repo, self.service_settings)
         self.server = WebServer.__new__(WebServer)
         self.server.server_address = ('127.0.0.1', 8765)
         self.server.server_port = 8765
@@ -42,6 +47,8 @@ class WebUITests(unittest.TestCase):
         self.server.service_factory = service_factory
         self.server.process_lock = threading.Lock()
         self.server.processes = {}
+        self.server.uploads = {}
+
         self.server.window_controls = None
         self.server.reveal_lock = threading.Lock()
         self.server.reveal_request = None
@@ -50,6 +57,94 @@ class WebUITests(unittest.TestCase):
         self.port = 8765
         self.host = '127.0.0.1:8765'
 
+    def test_one_click_upload_and_output_path_controls(self):
+        source = io.BytesIO(b'fake audio')
+        path = self.server.upload_audio(source, len(b'fake audio'), 'sample.wav')
+        self.assertTrue(Path(path).is_file())
+        with patch.object(self.server, 'start_process', return_value='job'):
+            result = self.server.one_click(path, title='sample')
+        self.assertEqual(result['id'], 'job')
+        self.assertFalse(Path(path).exists())
+        self.assertTrue(Path(result['meeting']['id']).is_relative_to(self.root.resolve()))
+        for filename in ('notes.txt', '../outside.wav', 'outside\\bad.wav'):
+            with self.assertRaises(ValueError):
+                self.server.upload_audio(io.BytesIO(b'x'), 1, filename)
+
+    def test_upload_date_name_takes_priority_over_missing_metadata_and_modified_time(self):
+        path = self.server.upload_audio(io.BytesIO(b'audio'), 5, '2026-05-06_1430_討論.wav',
+                                        1_700_000_000_000)
+        with patch('src.desktop.service.subprocess.run', side_effect=OSError('ffprobe unavailable')), \
+             patch.object(self.server, 'start_process', return_value='job'):
+            result = self.server.one_click(path)
+        self.assertEqual(result['meeting']['title'], '2026-05-06_1430_討論')
+        self.assertEqual(result['meeting']['date'], '2026-05-06 14:30')
+        self.assertFalse(Path(path).exists())
+
+    def test_upload_modified_time_precedes_temporary_file_time(self):
+        path = self.server.upload_audio(io.BytesIO(b'audio'), 5, 'discussion.wav', 1_700_000_000_000)
+        with patch('src.desktop.service.subprocess.run', side_effect=OSError('ffprobe unavailable')), \
+             patch.object(self.server, 'start_process', return_value='job'):
+            result = self.server.one_click(path)
+        self.assertEqual(result['meeting']['title'], 'discussion')
+        self.assertEqual(result['meeting']['date'], '2023-11-15 06:13')
+
+    def test_one_click_windows_without_nvidia_simulation(self):
+        path = self.server.upload_audio(io.BytesIO(b'audio'), 5, '2026-05-06_1430_討論.wav')
+        with patch('src.platform_support.is_windows', return_value=True), \
+             patch('src.desktop.service.is_windows', return_value=True), \
+             patch('src.desktop.service.detect_nvidia', return_value=False), \
+             patch('src.web_ui.server.detect_nvidia', return_value=False), \
+             patch.object(self.server, 'start_process', return_value='job'):
+            result = self.server.one_click(path)
+        self.assertEqual(result['meeting']['date'], '2026-05-06 14:30')
+        self.assertEqual(result['meeting']['title'], '2026-05-06_1430_討論')
+
+    def test_busy_one_click_removes_uploaded_file(self):
+        path = self.server.upload_audio(io.BytesIO(b'audio'), 5, 'sample.wav')
+        with patch.object(self.server, 'has_active_process', return_value=True):
+            with self.assertRaisesRegex(ValueError, '已有轉錄工作'):
+                self.server.one_click(path)
+        self.assertFalse(Path(path).exists())
+        self.assertNotIn(path, self.server.uploads)
+
+    def test_upload_disk_check_and_write_failure_are_chinese_and_clean(self):
+        with patch('src.web_ui.server.shutil.disk_usage', return_value=types.SimpleNamespace(free=1)), \
+             patch('src.web_ui.server.tempfile.NamedTemporaryFile') as create:
+            with self.assertRaisesRegex(ValueError, '暫存空間不足'):
+                self.server.upload_audio(io.BytesIO(b'audio'), 5, 'sample.wav')
+            create.assert_not_called()
+        class FailingStream(io.BytesIO):
+            def read(self, size=-1):
+                raise OSError(errno.ENOSPC, 'No space left on device')
+        from src.web_ui import server as server_module
+        created = []
+        original_create = server_module.tempfile.NamedTemporaryFile
+        def remember_file(*args, **kwargs):
+            target = original_create(*args, **kwargs)
+            created.append(Path(target.name))
+            return target
+        with patch('src.web_ui.server.tempfile.NamedTemporaryFile', side_effect=remember_file):
+            with self.assertRaisesRegex(ValueError, '暫存空間不足'):
+                self.server.upload_audio(FailingStream(b'audio'), 5, 'sample.wav')
+        self.assertEqual(len(created), 1)
+        self.assertFalse(created[0].exists())
+        self.assertFalse(self.server.uploads)
+
+    def test_meeting_paths_available_after_reload(self):
+        audio = Path(self.temp.name) / 'sample.wav'
+        audio.write_bytes(b'audio')
+        service = self.server.service_factory()
+        folder = Path(service.import_audio(str(audio), 'sample', '2026-05-06 14:30')['meeting']['id'])
+        paths = service.paths(folder)
+        paths['raw'].write_text('raw', encoding='utf-8')
+        paths['srt'].write_text('srt', encoding='utf-8')
+        status, body = self.request('POST', '/api/action', {'action': 'list'}, self.server.token)
+        self.assertEqual(status, 200)
+        meeting = json.loads(body)['meetings'][0]
+        self.assertEqual(meeting['files'], {'raw': str(paths['raw']), 'srt': str(paths['srt'])})
+        js = (Path(__file__).resolve().parents[1] / 'src/web_ui/static/app.js').read_text(encoding='utf-8')
+        self.assertIn('const files=selected.files||{}', js)
+        self.assertIn("$('outputFiles').hidden=!files.raw&&!files.srt", js)
     def request(self, method, path, body=None, token=None, host=None, origin=None):
         from src.web_ui.server import RequestHandler
         headers = {'Host':host or self.host}
@@ -92,6 +187,10 @@ class WebUITests(unittest.TestCase):
         for token in (None, 'wrong'):
             status, _ = self.request('POST','/api/action',{'action':'list'},token)
             self.assertIn(status, (401,403))
+
+    def test_audio_upload_requires_token(self):
+        status, _ = self.request('POST', '/api/audio/upload', token=None)
+        self.assertEqual(status, 401)
 
     def test_reveal_requires_token_and_valid_section(self):
         status, _ = self.request('POST', '/api/ui/reveal', {'section':'gpu'})
@@ -223,12 +322,14 @@ class WebUITests(unittest.TestCase):
             self.assertIn('絕對路徑', json.loads(raw)['error'])
 
     def test_current_model_cannot_be_deleted(self):
+        self.service_settings['model'] = 'medium'
         with patch('src.web_ui.server.is_frozen', return_value=True):
             status, raw = self.request('POST', '/api/model/delete', {'model':'medium'}, self.server.token)
         self.assertEqual(status, 400)
         self.assertIn('不能刪除', json.loads(raw)['error'])
 
     def test_model_cannot_be_deleted_while_download_is_active(self):
+        self.service_settings['model'] = 'medium'
         self.server.downloader.thread = Mock()
         self.server.downloader.thread.is_alive.return_value = True
         with patch('src.web_ui.server.is_frozen', return_value=True):

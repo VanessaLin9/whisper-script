@@ -110,7 +110,9 @@ class ManagerTests(unittest.TestCase):
             self.release.wait(2)
             cancellation.throw_if_cancelled('transcribe')
             return {'meeting': {'id': str(self.folder), 'title': '會議', 'prepared': True},
-                    'backend': 'GPU 失敗，已改用 CPU 完成'}
+                    'backend': 'GPU 失敗，已改用 CPU 完成',
+                    'files': {'raw': str(self.folder / 'example_transcription.txt'),
+                              'srt': str(self.folder / 'example_transcription.srt')}}
         if request['action'] == 'handoff':
             return {'job_id': 'clean-job', 'path': str(self.folder / 'job.json')}
         raise AssertionError(request)
@@ -132,6 +134,7 @@ class ManagerTests(unittest.TestCase):
             completed = self.manager.status(start['job_id'])
             self.assertEqual(completed['status'], 'completed')
             self.assertEqual(completed['backend'], 'GPU 失敗，已改用 CPU 完成')
+            self.assertTrue(completed['files']['raw'].endswith('_transcription.txt'))
             self.assertEqual(self.calls[:3], ['inspect', 'import', 'process'])
 
     def test_cancel_and_shutdown_stop_worker(self):

@@ -6,6 +6,7 @@ rewritten. Each mutation holds a per-workspace flock, including transcription.
 from __future__ import annotations
 
 import hashlib
+import errno
 import json
 import logging
 import os
@@ -41,6 +42,7 @@ from src.desktop.jobs import (
 from src.desktop.segments import SegmentationError, write_job_segments
 from src.common.error_log import exception_log_summary
 from src.output_manager import SourceDescriptor, SourceKind, create_workspace, plan_workspace
+from src.output_manager.types import WorkspaceError
 from src.platform_support import default_meeting_root, default_whisper_threads, file_lock, find_executable, config_dir, data_dir, is_frozen, is_windows, subprocess_window_flags, open_directory, taipei_timezone
 from src.output_manager.workspace import exclusive_write_text
 from src.postprocessing.preparer import prepare_file
@@ -144,7 +146,7 @@ class DesktopService:
         whisper_root = Path(env.get("WHISPER_ROOT", str(Path.home() / "whisper.cpp")))
         self.settings = {
             "output_root": env.get("MEETING_RECORDS_DIR", str(default_meeting_root())),
-            "whisper_root": str(whisper_root), "model": "medium", "language": "zh",
+            "whisper_root": str(whisper_root), "model": recommended_model(windows=is_windows(), detected=detect_nvidia()), "language": "zh",
             "threads": int(env.get("THREADS", 0)), "accelerator": "auto", "gpu_offer_answered": False,
         }
         self.settings.update(read_json(self.settings_path))
@@ -160,6 +162,12 @@ class DesktopService:
     @property
     def root(self) -> Path:
         return Path(self.settings["output_root"]).expanduser().resolve()
+
+    def require_model(self) -> None:
+        model = self.settings["model"]
+        root = Path(self.settings["whisper_root"]).expanduser()
+        if not (root / f"models/ggml-{model}.bin").is_file():
+            raise ValueError(f"{model} 模型尚未下載。請在 Meeting Desk 完成模型下載，再重新開始轉錄。")
 
     def environment(self) -> dict:
         root = Path(self.settings["whisper_root"]).expanduser()
@@ -296,7 +304,8 @@ class DesktopService:
                 "profile": state.get("profile", ""),
                 "raw": paths["raw"].exists(), "prepared": paths["prepared"].exists(),
                 "corrected": paths["corrected"].exists(),
-                "cleaned": paths["cleaned"].exists(), "reviewed": status == "清洗已確認"}
+                "cleaned": paths["cleaned"].exists(), "reviewed": status == "清洗已確認",
+                "files": {key: str(paths[key]) for key in ("raw", "srt") if paths[key].is_file()}}
 
     def effective(self, folder: Path, state: dict | None = None) -> dict[str, Path]:
         return effective_paths(folder, self.paths(folder), state if state is not None else read_json(folder / STATE_NAME))
@@ -550,12 +559,14 @@ class DesktopService:
             stale_detail = str(exc) or exc.__class__.__name__
         return list(dict.fromkeys(reasons)), stale_detail
 
-    def inspect_audio(self, value: str) -> dict:
+    def inspect_audio(self, value: str, *, name_hint: str | None = None,
+                      mtime_hint: float | None = None) -> dict:
         path = Path(value).expanduser().resolve()
         if not path.is_file() or path.suffix.lower() not in AUDIO_EXTENSIONS:
             raise ValueError("請選擇 m4a、wav、mp3 或其他支援的音訊檔。")
         from scripts.organize_recording import parse_standard_prefix
-        detected = parse_standard_prefix(path.stem)
+        display_name = Path(name_hint).stem if name_hint else path.stem
+        detected = parse_standard_prefix(display_name)
         date = detected.value.replace(tzinfo=TZ) if detected else None
         source = "檔名" if date else "檔案時間（請確認是否為錄音時間）"
         if date is None:
@@ -571,9 +582,13 @@ class DesktopService:
             except (OSError, ValueError, subprocess.SubprocessError):
                 pass
         if date is None:
-            stat = path.stat()
-            date = datetime.fromtimestamp(getattr(stat, "st_birthtime", stat.st_mtime), TZ)
-        return {"path": str(path), "title": path.stem, "meeting_time": date.strftime("%Y-%m-%d %H:%M"),
+            if mtime_hint is not None:
+                date = datetime.fromtimestamp(mtime_hint, TZ)
+                source = "原檔修改時間（請確認是否為錄音時間）"
+            else:
+                stat = path.stat()
+                date = datetime.fromtimestamp(getattr(stat, "st_birthtime", stat.st_mtime), TZ)
+        return {"path": str(path), "title": display_name, "meeting_time": date.strftime("%Y-%m-%d %H:%M"),
                 "time_source": source}
 
     def import_audio(self, path: str, title: str, meeting_time: str) -> dict:
@@ -583,7 +598,12 @@ class DesktopService:
             raise ValueError("請輸入會議名稱。")
         plan = plan_workspace(self.root, SourceDescriptor(SourceKind.MANAGED_IMPORT, source,
                               title.strip() + source.suffix), date)
-        workspace = create_workspace(plan)
+        try:
+            workspace = create_workspace(plan)
+        except WorkspaceError as exc:
+            if isinstance(exc.cause, OSError) and exc.cause.errno == errno.ENOSPC:
+                raise ValueError("會議資料夾空間不足，請清出空間後重試。") from exc
+            raise
         atomic_json(workspace.workspace_dir / STATE_NAME, {
             "schema_version": 1, "title": title.strip(), "status": "imported", "attempts": [],
         })
@@ -655,7 +675,8 @@ class DesktopService:
             finally:
                 attempt["finished_at"] = datetime.now(TZ).isoformat()
                 atomic_json(folder / STATE_NAME, state)
-        return {"meeting": self.row(folder), "backend": attempt.get("backend", "CPU")}
+        return {"meeting": self.row(folder), "backend": attempt.get("backend", "CPU"),
+                "files": {key: str(paths[key]) for key in ("raw", "srt") if paths[key].is_file()}}
 
     def handoff(self, value: str, profile: str, summary: bool = False) -> dict:
         folder = self.folder(value)
@@ -1230,7 +1251,7 @@ ACTION_REGISTRY = [
      "required": {"path": "string", "title": "string", "meeting_time": "string"}, "optional": {},
      "returns": ["meeting"], "read_only": False, "long_running": False, "cancellable": False, "handler": "import"},
     {"name": "process", "summary": "轉錄音訊並產生預清洗稿。",
-     "required": {"folder": "string"}, "optional": {}, "returns": ["meeting"],
+     "required": {"folder": "string"}, "optional": {}, "returns": ["meeting", "backend", "files"],
      "read_only": False, "long_running": True, "cancellable": True, "handler": "process"},
     {"name": "handoff", "summary": "建立清洗或會議記錄的 LLM 工作。",
      "required": {"folder": "string", "profile": "string"}, "optional": {"summary": {"type": "boolean", "default": False}},

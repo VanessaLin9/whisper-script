@@ -95,6 +95,33 @@ jobs:
       - name: 實際安裝、首次啟動與解除安裝
         shell: pwsh
         run: ./packaging/windows_install_test.ps1
+      - name: 一鍵轉錄端到端（打包版）
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          python -m pip install -r requirements-mcp.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $setup = (Resolve-Path "release/MeetingDesk-Setup-$env:APP_VERSION.exe").Path
+          $installDir = Join-Path $env:LOCALAPPDATA 'Programs\Meeting Desk'
+          if (Test-Path $installDir) { throw '測試前安裝目錄已存在' }
+          try {
+            $process = Start-Process -FilePath $setup -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART') -Wait -PassThru
+            if ($process.ExitCode -ne 0) { throw '靜默安裝失敗' }
+            $exe = Join-Path $installDir 'Meeting Desk Web.exe'
+            if (-not (Test-Path $exe)) { throw '找不到安裝版 Web 執行檔' }
+            python packaging/e2e_one_click.py --mode both --exe "$exe" --model tiny --model-file build-deps/ggml-tiny.bin --bundle-dir "$installDir"
+            if ($LASTEXITCODE -eq 3) {
+              Write-Output 'Windows 語音合成失敗，改用公開測試音檔完整重跑。'
+              python packaging/e2e_one_click.py --mode both --exe "$exe" --model tiny --model-file build-deps/ggml-tiny.bin --bundle-dir "$installDir" --audio build-deps/jfk.wav
+            }
+            if ($LASTEXITCODE -ne 0) { throw '一鍵轉錄端到端驗證失敗' }
+          } finally {
+            $uninstaller = Join-Path $installDir 'unins000.exe'
+            if (Test-Path $uninstaller) {
+              $uninstall = Start-Process -FilePath $uninstaller -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART') -Wait -PassThru
+              if ($uninstall.ExitCode -ne 0) { throw '靜默解除安裝失敗' }
+            }
+          }
       - name: 免安裝 zip 與 SHA-256
         shell: pwsh
         run: |

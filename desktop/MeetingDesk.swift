@@ -213,14 +213,21 @@ final class Desk: ObservableObject {
     func chooseAudio() {
         let panel = NSOpenPanel()
         panel.title = "匯入語音備忘錄或音訊檔"
-        panel.allowedContentTypes = [.audio, .movie]
+        panel.allowedContentTypes = ["m4a", "mp3", "wav", "aac", "flac", "aiff", "aif", "mp4", "caf", "ogg"].compactMap { UTType(filenameExtension: $0, conformingTo: .audiovisualContent) }
         panel.allowsMultipleSelection = false
         if panel.runModal() == .OK, let url = panel.url { inspect(url) }
     }
     func inspect(_ url: URL) {
         guard !busy else { notice = "請等待目前操作完成，再匯入音檔。"; return }
-        call(["action": "inspect", "path": url.path]) { value in
-            self.importDraft = value.reduce(into: [:]) { dict, pair in if let text = pair.value as? String { dict[pair.key] = text } }
+        call(["action": "inspect", "path": url.path]) { info in
+            self.call(["action": "import", "path": url.path,
+                       "title": info["title"] as? String ?? url.deletingPathExtension().lastPathComponent,
+                       "meeting_time": info["meeting_time"] as? String ?? ""]) { value in
+                if let meeting = value["meeting"] as? [String: Any] {
+                    self.selected = meeting["id"] as? String
+                    self.run()
+                }
+            }
         }
     }
     func addAudio(_ draft: [String: String]) {
@@ -237,8 +244,9 @@ final class Desk: ObservableObject {
         processing = true
         progress = "準備開始"
         notice = ""
-        call(["action": "process", "folder": selected]) { _ in
-            self.notice = "轉錄與預清洗完成。選擇提示詞，即可準備 LLM 交接。"
+        call(["action": "process", "folder": selected]) { result in
+            let files = result["files"] as? [String: String] ?? [:]
+            self.notice = "轉錄完成。TXT：\(files["raw"] ?? "")　SRT：\(files["srt"] ?? "")。可按資料夾開啟；要接著清洗嗎？"
             self.previewKind = "prepared"
             self.refresh()
         }
@@ -355,7 +363,7 @@ struct ContentView: View {
             if targeted {
                 RoundedRectangle(cornerRadius: 14).fill(accent.opacity(0.12))
                     .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(accent, style: StrokeStyle(lineWidth: 3, dash: [10])))
-                    .overlay(Label("放開以匯入音檔", systemImage: "waveform.badge.plus").font(.largeTitle).padding(30).background(.regularMaterial).cornerRadius(18))
+                    .overlay(Label("放開以開始轉錄", systemImage: "waveform.badge.plus").font(.largeTitle).padding(30).background(.regularMaterial).cornerRadius(18))
                     .padding(12).allowsHitTesting(false)
             }
         }

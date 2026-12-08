@@ -19,6 +19,12 @@ Windows 10／11 64 位元。建議至少 8 GB 記憶體與 4 GB 可用硬碟空�
 
 Windows 有 NVIDIA 顯卡但 GPU 套件未安裝、下載中或損毀時，助理會呼叫 `open_settings(section=gpu)`，再請你按畫面亮起來的地方；套件已安裝就直接開始轉錄，不用打開設定頁。沒有 NVIDIA 時直接選 small，Mac 選 medium 並自動使用 Metal，也不用打開 GPU 設定頁。套件從 [whisper.cpp 官方 GitHub release](https://github.com/ggml-org/whisper.cpp)直接下載，Meeting Desk 不重新包裝或散布。套件含 NVIDIA CUDA runtime、cuBLAS、NVRTC 的 `cudart64_12.dll`、`cublas64_12.dll`、`cublasLt64_12.dll`、`nvrtc64_120_0.dll`、`nvrtc-builtins64_124.dll`，均屬 [NVIDIA CUDA Toolkit EULA](https://docs.nvidia.com/cuda/eula/index.html) Attachment A 可再散布元件。需要 NVIDIA 驅動 551.61 以上，不需安裝 CUDA Toolkit。未下載或 GPU 執行失敗時會用安裝檔內建的 CPU 版轉錄。
 
+## 快速開始
+
+首次開啟先讓安裝精靈下載建議模型，並確認會議資料夾。之後按「一鍵轉錄」→「瀏覽檔案」（也可拖入音檔）→「開始轉錄」。完成後畫面直接顯示 TXT 與 SRT 路徑，可按「打開資料夾」；重新整理頁面後選取該會議仍會顯示既有路徑。貼上絕對路徑收在進階選項。打包視窗使用系統原生選檔；純瀏覽器選檔或拖放時，檔案只會送到本機 `127.0.0.1` 的暫存檔，匯入會議資料夾後即刪除暫存檔。錄音時間會先依原檔名及音訊 metadata 推定，再參考檔案修改時間；請在匯入前確認。
+
+模型、轉錄後端與執行緒沿用目前設定；首次預設依硬體推薦：NVIDIA 用 medium，其他 Windows 用 small，Mac 用 medium／Metal。曾手動儲存的設定不會被推薦值覆蓋。NVIDIA 套件尚未安裝時，沿用既有的一次詢問與 CPU 退回。模型未下載時，打包版的設定精靈會先下載驗證。
+
 ## 轉錄設定怎麼選
 
 | 電腦現況 | 直接照做 |

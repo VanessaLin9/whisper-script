@@ -167,7 +167,7 @@ def transcription_tool_specs() -> list[dict[str, Any]]:
     definitions = (
         ("transcribe_start", "匯入這台電腦的音檔並開始背景轉錄。拖入或附上的音檔若可見本機絕對路徑，直接使用；外層引號與 shell 跳脫先還原。看不到路徑時，先用 agent 的檔案工具找最近音檔並請使用者選。",
          {"path": {"type": "string"}, "title": {"type": "string"}, "meeting_time": {"type": "string"}}, ["path"], False),
-        ("transcribe_status", "查看進度百分比、估計剩餘時間與 backend；畫面進度文字也會顯示後端。backend 可為「GPU（NVIDIA CUDA）」、「CPU」、「Mac（Metal）」或「GPU 失敗，已改用 CPU 完成」。最後一種表示這次結果仍可用，不必重跑。完成時主動詢問是否清洗。",
+        ("transcribe_status", "查看進度百分比、估計剩餘時間與 backend；完成時 files.raw／files.srt 是 TXT／SRT 絕對路徑。畫面進度文字也會顯示後端。backend 可為「GPU（NVIDIA CUDA）」、「CPU」、「Mac（Metal）」或「GPU 失敗，已改用 CPU 完成」。最後一種表示這次結果仍可用，不必重跑。完成時主動詢問是否清洗。",
          {"job_id": {"type": "string"}, "wait_seconds": {"type": "integer", "minimum": 0, "maximum": 25}}, ["job_id"], True),
         ("transcribe_cancel", "停止正在執行的轉錄。",
          {"job_id": {"type": "string"}}, ["job_id"], False),

@@ -25,7 +25,7 @@ args = ["-m", "src.mcp_server"]
 cwd = "<專案路徑>"
 ```
 
-Windows 請把執行檔路徑改成 `<專案路徑>\\.venv\\Scripts\\python.exe`。接好後，助理可以列出會議與待辦工作、讀取預覽、建立清洗或筆記交接、匯入結果。你可以把音檔拖入或附給助理，也可以在 Meeting Desk 網頁工作台按「轉錄並整理」。助理會定期查進度，完成後接著帶你清洗。
+Windows 請把執行檔路徑改成 `<專案路徑>\\.venv\\Scripts\\python.exe`。接好後，助理可以列出會議與待辦工作、讀取預覽、建立清洗或筆記交接、匯入結果。你可以把音檔拖入或附給助理，也可以在 Meeting Desk 按「一鍵轉錄」，選檔或拖入音檔後按「開始轉錄」。助理會定期查進度，完成後接著帶你清洗。
 
 助理若看得到音檔的本機絕對路徑（例如終端機拖曳貼上的路徑或 IDE 附件路徑），會還原外層引號與 `\ ` 等 shell 跳脫，直接用 `transcribe_start` 轉錄，無須你重打。若附件只有檔案內容、看不到路徑，MCP 只能讀這台電腦上的檔案；助理會用自己的檔案工具在設定的會議資料夾、`~/Downloads`、語音備忘錄匯出位置找最近音檔，列出候選請你選，支援確認框時會使用確認框。若仍找不到，請在 Finder 對檔案按右鍵、按住 Option，選「拷貝為路徑名稱」並貼上。
 
@@ -52,7 +52,7 @@ Windows 請把執行檔路徑改成 `<專案路徑>\\.venv\\Scripts\\python.exe`
 
 GPU 套件從官方 whisper.cpp release 下載，約 736 MB，解壓後約 1.3 GB，下載前約需 2.1 GB 可用空間；存於 `%LOCALAPPDATA%\WhisperScript\accelerators\cuda\b5907\`。可在「環境與設定」下載或「移除套件」；轉錄中或下載中不能移除。下載可續傳並核對 SHA-256，不需另裝 CUDA Toolkit。多數情況照建議設定即可。
 
-轉錄中用 `transcribe_status` 讀進度百分比、估計剩餘時間和這次的 `backend`；畫面進度文字也會顯示後端。`backend` 會是「GPU（NVIDIA CUDA）」、「CPU」、「Mac（Metal）」或「GPU 失敗，已改用 CPU 完成」。最後一種表示結果仍可用，不必重跑；之後可建議更新 NVIDIA 驅動（CUDA 12.4 需 551.61 以上），或暫時在設定改用 CPU，不必重裝程式。若要核對執行紀錄，在「環境與設定」按「開啟 log 資料夾」，Windows 路徑是 `%LOCALAPPDATA%\WhisperScript\logs\`。stderr 需出現 `whisper_backend_init_gpu: using CUDA<數字> backend` 才算真的用 GPU；只有 `ggml_cuda_init: found … CUDA devices` 或 `use gpu = 1` 不夠。不要把逐字稿貼進聊天。
+透過 MCP 只要把本機絕對路徑傳給 `transcribe_start(path=...)`；標題和時間由 Desk 推定，已儲存的模型、CPU／GPU 和執行緒設定保留。轉錄中用 `transcribe_status` 讀進度百分比、估計剩餘時間和這次的 `backend`；完成時 `files.raw` 與 `files.srt` 是可直接告訴使用者的 TXT／SRT 路徑；畫面進度文字也會顯示後端。`backend` 會是「GPU（NVIDIA CUDA）」、「CPU」、「Mac（Metal）」或「GPU 失敗，已改用 CPU 完成」。最後一種表示結果仍可用，不必重跑；之後可建議更新 NVIDIA 驅動（CUDA 12.4 需 551.61 以上），或暫時在設定改用 CPU，不必重裝程式。若要核對執行紀錄，在「環境與設定」按「開啟 log 資料夾」，Windows 路徑是 `%LOCALAPPDATA%\WhisperScript\logs\`。stderr 需出現 `whisper_backend_init_gpu: using CUDA<數字> backend` 才算真的用 GPU；只有 `ggml_cuda_init: found … CUDA devices` 或 `use gpu = 1` 不夠。不要把逐字稿貼進聊天。
 
 遇到空間不足，請使用者清出空間後重試；模型或套件都會先檢查空間。下載中斷就重新開啟續傳；SHA-256 驗證失敗或檔案不完整，移除後重新下載。會議根目錄若在 OneDrive 同步的「文件」裡，清理暫存可能被鎖住而顯示失敗，即使逐字稿已產生；建議改到非 OneDrive 路徑。「轉錄警告」表示同一句重複太多次，後段可能沒轉出來；請檢查並換模型或再轉一次，會議不會被標成失敗。SmartScreen 可先核對 SHA-256，再按「其他資訊」→「仍要執行」。其他錯誤請照畫面的白話下一步處理。
 

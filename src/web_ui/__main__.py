@@ -86,8 +86,14 @@ def _serve_app(server, webview) -> None:
                         pass
             def reveal(section):
                 window.run_js(f"window.meetingDeskRevealSettings({json.dumps(section)})")
+            def choose_audio():
+                from src.desktop.service import AUDIO_EXTENSIONS
+                types = ("Audio and video (" + ";".join("*" + suffix for suffix in sorted(AUDIO_EXTENSIONS)) + ")",)
+                selected = window.create_file_dialog(webview.OPEN_DIALOG, allow_multiple=False, file_types=types)
+                return selected[0] if selected else ""
             server.window_controls = {"close": request_close, "cancel_close": cancel_close,
-                                      "destroy": window.destroy, "focus": focus, "reveal": reveal}
+                                      "destroy": window.destroy, "focus": focus, "reveal": reveal,
+                                      "choose_audio": choose_audio}
         webview.start()
     except Exception:
         if not is_windows():
