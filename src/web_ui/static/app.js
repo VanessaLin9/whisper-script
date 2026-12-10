@@ -302,15 +302,20 @@ async function mutate(name,fields,success,{title='確認操作',message='確定�
   notify(data.notes_job_error?data.notes_job_error:(name==='review'?data.next_step:success),data.notes_job_error?'info':'success');
   return data;
 }
+let handoffCopyTimer;
 async function copyHandoffInstruction() {
+  clearTimeout(handoffCopyTimer);
+  $('handoffCopy').classList.remove('copied');
   try {
     await navigator.clipboard.writeText($('handoffInstruction').value);
-    $('handoffCopyStatus').textContent='指令已複製到剪貼簿。';
-    $('handoffManual').hidden=true;
+    $('handoffMessage').textContent='已複製，貼給你的 AI 助理就會開始處理。';
+    $('handoffCopyStatus').textContent='指令已複製';
+    $('handoffCopy').classList.add('copied');
+    handoffCopyTimer=setTimeout(()=>{$('handoffCopy').classList.remove('copied');$('handoffCopyStatus').textContent='';},1800);
     return true;
   } catch (_) {
-    $('handoffCopyStatus').textContent='無法自動複製；請從下方文字框手動複製。';
-    $('handoffManual').hidden=false;
+    $('handoffMessage').textContent='請手動複製這段指令，貼給你的 AI 助理就會開始處理。';
+    $('handoffCopyStatus').textContent='請手動複製';
     $('handoffInstruction').select();
     return false;
   }
@@ -325,6 +330,9 @@ async function presentHandoff(data,summary) {
   handoffJobId=data.job_id;
   $('handoffTitle').textContent=summary?'會議記錄工作準備好了':'清洗工作準備好了';
   $('handoffInstruction').value=data.agent_instruction;
+  $('handoffMessage').textContent='已複製，貼給你的 AI 助理就會開始處理。';
+  $('handoffCopyStatus').textContent='';
+  $('handoffCopy').classList.remove('copied');
   openDialog('handoffDialog');
   $('handoffDone').focus();
   const copied=await copyHandoffInstruction();

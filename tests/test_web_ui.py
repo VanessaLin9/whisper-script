@@ -685,6 +685,25 @@ class WebUITests(unittest.TestCase):
         self.assertIn('id="jobsToggle"', html)
         self.assertIn('id="meetingSearch"', html)
 
+    def test_handoff_dialog_keeps_instruction_visible_and_reports_copy_result(self):
+        source = Path(__file__).resolve().parents[1] / 'src' / 'web_ui' / 'static'
+        html = (source / 'index.html').read_text(encoding='utf-8')
+        js = (source / 'app.js').read_text(encoding='utf-8')
+        css = (source / 'style.css').read_text(encoding='utf-8')
+        dialog = html.split('<dialog id="handoffDialog"', 1)[1].split('</dialog>', 1)[0]
+        self.assertIn('id="handoffInstruction"', dialog)
+        self.assertIn('readonly', dialog)
+        self.assertIn('aria-label="複製指令"', dialog)
+        self.assertIn('class="copy-icon"', dialog)
+        self.assertIn('class="check-icon"', dialog)
+        self.assertNotIn('再複製一次', dialog)
+        self.assertNotIn('handoffManual', dialog)
+        self.assertIn('await copyHandoffInstruction()', js)
+        self.assertIn("$('handoffCopy').classList.add('copied')", js)
+        self.assertIn("$('handoffInstruction').select()", js)
+        self.assertIn('},1800)', js)
+        self.assertIn('max-height:30vh', css)
+
     def test_webview_is_optional_only(self):
         root = Path(__file__).resolve().parents[1]
         self.assertIn('pywebview', (root / 'requirements-webview.txt').read_text(encoding="utf-8"))

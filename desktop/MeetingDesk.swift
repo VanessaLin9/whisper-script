@@ -304,14 +304,13 @@ final class Desk: ObservableObject {
     func presentHandoff(_ value: [String: Any], summary: Bool) {
         guard let instruction = value["agent_instruction"] as? String,
               let path = value["path"] as? String else { return }
-        copyHandoffInstruction(instruction)
         handoffNotice = HandoffNotice(title: summary ? "會議記錄工作準備好了" : "清洗工作準備好了",
                                       instruction: instruction, path: path)
         notice = "下一步：把剪貼簿裡的指令貼給你的 AI 助理。處理完回到這裡匯入結果。"
     }
-    func copyHandoffInstruction(_ instruction: String) {
+    @discardableResult func copyHandoffInstruction(_ instruction: String) -> Bool {
         NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(instruction, forType: .string)
+        return NSPasteboard.general.setString(instruction, forType: .string)
     }
     func importCleaned() {
         guard let selected = selected else { return }
@@ -356,6 +355,67 @@ final class Desk: ObservableObject {
     }
     func reveal() {
         if let selected = selected { NSWorkspace.shared.open(URL(fileURLWithPath: selected)) }
+    }
+}
+
+private struct HandoffSheet: View {
+    @ObservedObject var desk: Desk
+    let handoff: HandoffNotice
+    @State private var copied = false
+    @State private var copyFailed = false
+    @State private var copyGeneration = 0
+
+    private func copyInstruction() {
+        copyGeneration += 1
+        let generation = copyGeneration
+        let success = desk.copyHandoffInstruction(handoff.instruction)
+        copyFailed = !success
+        withAnimation(.easeInOut(duration: 0.18)) { copied = success }
+        guard success else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) {
+            guard generation == copyGeneration else { return }
+            withAnimation(.easeInOut(duration: 0.18)) { copied = false }
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            Text(handoff.title).font(.title2.weight(.semibold))
+            Text(copyFailed ? "請手動複製這段指令，貼給你的 AI 助理就會開始處理。" : "已複製，貼給你的 AI 助理就會開始處理。")
+            ScrollView {
+                Text(handoff.instruction)
+                    .font(.system(.body, design: .monospaced))
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.top, 36)
+                    .padding(12)
+            }
+            .frame(maxHeight: 230)
+            .background(Color(nsColor: .textBackgroundColor))
+            .clipShape(RoundedRectangle(cornerRadius: 8))
+            .overlay(alignment: .topTrailing) {
+                Button(action: copyInstruction) {
+                    Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                        .contentTransition(.opacity)
+                        .frame(width: 28, height: 28)
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel("複製指令")
+                .padding(8)
+            }
+            HStack {
+                Button("打開工作資料夾") {
+                    NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: handoff.path)])
+                }
+                Spacer()
+                Button("知道了") { desk.handoffNotice = nil }
+                    .buttonStyle(.borderedProminent)
+                    .keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(24)
+        .frame(width: 520)
+        .onAppear(perform: copyInstruction)
     }
 }
 
@@ -442,19 +502,7 @@ struct ContentView: View {
         .sheet(item: $desk.editor) { draft in TranscriptEditor(desk: desk, draft: draft) }
         .sheet(item: $desk.renameDraft) { draft in RenameMeetingView(desk: desk, draft: draft) }
         .sheet(item: $desk.handoffNotice) { handoff in
-            VStack(alignment: .leading, spacing: 18) {
-                Text(handoff.title).font(.title2.weight(.semibold))
-                Text("已經幫你複製好一段指令，貼給你的 AI 助理（例如 Codex、Claude、Cursor）就會開始處理。處理完回到這裡就能看到結果。")
-                    .fixedSize(horizontal: false, vertical: true)
-                HStack {
-                    Button("打開工作資料夾") {
-                        NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: handoff.path)])
-                    }
-                    Spacer()
-                    Button("再複製一次") { desk.copyHandoffInstruction(handoff.instruction) }
-                    Button("知道了") { desk.handoffNotice = nil }.keyboardShortcut(.defaultAction)
-                }
-            }.padding(24).frame(width: 520)
+            HandoffSheet(desk: desk, handoff: handoff)
         }
         .alert("操作未完成", isPresented: Binding(get: { desk.error != nil }, set: { if !$0 { desk.error = nil } })) {
             Button("知道了", role: .cancel) { desk.error = nil }
