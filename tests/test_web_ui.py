@@ -70,6 +70,24 @@ class WebUITests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.server.upload_audio(io.BytesIO(b'x'), 1, filename)
 
+    def test_duplicate_import_response_points_to_existing_meeting(self):
+        audio = Path(self.temp.name) / 'sample.wav'
+        audio.write_bytes(b'original audio')
+        request = {'action': 'import', 'path': str(audio), 'title': '示範會議',
+                   'meeting_time': '2026-05-06 14:30'}
+        status, raw = self.request('POST', '/api/action', request, self.server.token)
+        self.assertEqual(status, 200)
+        meeting = json.loads(raw)['meeting']
+        saved_audio = next(Path(meeting['id']).glob('*.wav'))
+        before = saved_audio.read_bytes()
+        status, raw = self.request('POST', '/api/action', request, self.server.token)
+        result = json.loads(raw)
+        self.assertEqual(status, 400)
+        self.assertEqual(result['existing_meeting'], {'id': meeting['id'], 'title': meeting['title']})
+        self.assertIn('不會覆蓋原本的檔案', result['error'])
+        self.assertNotIn(meeting['id'], result['error'])
+        self.assertEqual(saved_audio.read_bytes(), before)
+
     def test_upload_date_name_takes_priority_over_missing_metadata_and_modified_time(self):
         path = self.server.upload_audio(io.BytesIO(b'audio'), 5, '2026-05-06_1430_討論.wav',
                                         1_700_000_000_000)

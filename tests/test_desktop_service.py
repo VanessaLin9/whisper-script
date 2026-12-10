@@ -14,7 +14,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from src.common.cancellation import CancellationController, OperationCancelled
-from src.desktop.service import ACTION_REGISTRY, HANDLERS, DesktopService, digest, dispatch, meeting_lock, read_json
+from src.desktop.service import ACTION_REGISTRY, HANDLERS, DesktopService, DuplicateImportError, digest, dispatch, meeting_lock, public_error, read_json
 from src.output_manager import SourceKind
 from src.output_manager.types import WorkspaceError, WorkspaceStage
 from src.platform_support import find_executable as real_find_executable
@@ -407,6 +407,17 @@ class DesktopTests(unittest.TestCase):
         with patch('src.desktop.service.create_workspace', side_effect=failure):
             with self.assertRaisesRegex(ValueError, '會議資料夾空間不足'):
                 self.service.import_audio(str(self.audio), 'sample', '2026-05-06 14:30')
+
+    def test_duplicate_import_identifies_existing_meeting_without_overwrite(self):
+        folder = self.add()
+        before = {path.relative_to(folder): path.read_bytes() for path in folder.rglob('*') if path.is_file()}
+        with self.assertRaises(DuplicateImportError) as caught:
+            self.add()
+        payload = public_error(caught.exception)
+        self.assertEqual(payload['existing_meeting'], {'id': str(folder), 'title': '中文 AI 會議'})
+        self.assertIn('不會覆蓋原本的檔案', payload['error'])
+        self.assertNotIn(str(folder), payload['error'])
+        self.assertEqual(before, {path.relative_to(folder): path.read_bytes() for path in folder.rglob('*') if path.is_file()})
 
     def test_row_files_are_existing_paths_only(self):
         folder = self.add()

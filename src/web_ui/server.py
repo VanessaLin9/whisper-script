@@ -19,7 +19,7 @@ from urllib.parse import unquote
 
 from src.common.cancellation import CancellationController, OperationCancelled
 from src.common.error_log import exception_log_summary
-from src.desktop.service import AUDIO_EXTENSIONS, DesktopService, dispatch, transcription_error_message
+from src.desktop.service import AUDIO_EXTENSIONS, DesktopService, dispatch, public_error, transcription_error_message
 from src.platform_support import data_dir, documents_dir, show_in_folder, is_frozen, is_windows
 from src.model_download import ModelDownloader, dependencies, model_path, model_folder, verified_model, verification_path
 from src.cuda_accelerator import CudaDownloader, detect_nvidia, package_status, recommended_model
@@ -495,9 +495,9 @@ class RequestHandler(BaseHTTPRequestHandler):
             else:
                 self._json(404, {"ok": False, "error": "找不到頁面。"})
         except (ValueError, TypeError, json.JSONDecodeError) as exc:
-            self._json(400, {"type": "result", "ok": False, "error": str(exc)})
+            self._json(400, {"type": "result", "ok": False, **public_error(exc)})
         except Exception as exc:
             if is_frozen():
                 logging.getLogger("meeting_desk.launch").error("請求失敗：%s", exception_log_summary(exc))
             self._json(500, {"type": "result", "ok": False,
-                             "cancelled": isinstance(exc, OperationCancelled), "error": str(exc)})
+                             "cancelled": isinstance(exc, OperationCancelled), **public_error(exc)})

@@ -68,6 +68,8 @@ final class Desk: ObservableObject {
     @Published var progress = ""
     @Published var notice = ""
     @Published var error: String?
+    @Published var errorDetails = ""
+    @Published var showErrorDetails = false
     @Published var settings: [String: Any] = [:]
     @Published var checks: [[String: Any]] = []
     @Published var profiles: [[String: Any]] = []
@@ -89,6 +91,16 @@ final class Desk: ObservableObject {
     var meeting: Meeting? { meetings.first { $0.id == selected } }
     var repo: String { Bundle.main.object(forInfoDictionaryKey: "MeetingRepo") as? String ?? FileManager.default.currentDirectoryPath }
     var python: String { Bundle.main.object(forInfoDictionaryKey: "MeetingPython") as? String ?? "/usr/bin/python3" }
+
+    func reportFailure(_ message: String, action: String) {
+        if message.contains("/Users/") || message.contains("C:\\") || message.range(of: "[A-Za-z]{4,} ", options: .regularExpression) != nil {
+            errorDetails = message
+            error = action == "import" ? "音檔匯入失敗。請檢查音檔、會議資料夾及可用空間。" : "轉錄或匯入未完成。請檢查音檔、模型及可用空間。"
+        } else {
+            errorDetails = ""
+            error = message
+        }
+    }
 
     func call(_ request: [String: Any], failed: ((String) -> Void)? = nil, done: @escaping ([String: Any]) -> Void) {
         guard !busy else { return }
@@ -154,7 +166,13 @@ final class Desk: ObservableObject {
                         self.notice = "已取消，音檔已保留。可以稍後繼續。"
                     } else {
                         let message = final?["error"] as? String ?? "背景程式未完成（\(process.terminationStatus)）。請重新開啟工具，或檢查 Python 路徑。"
-                        if let failed = failed { failed(message) } else { self.error = message }
+                        if let existing = final?["existing_meeting"] as? [String: String], let folder = existing["id"] {
+                            self.selected = folder
+                            self.refresh()
+                        }
+                        if let failed = failed { failed(message) }
+                        else if final?["existing_meeting"] != nil { self.errorDetails = ""; self.error = message }
+                        else { self.reportFailure(message, action: request["action"] as? String ?? "") }
                     }
                     if request["action"] as? String == "process" { self.refresh() }
                 }
@@ -396,7 +414,15 @@ struct ContentView: View {
         .sheet(item: $desk.renameDraft) { draft in RenameMeetingView(desk: desk, draft: draft) }
         .alert("操作未完成", isPresented: Binding(get: { desk.error != nil }, set: { if !$0 { desk.error = nil } })) {
             Button("知道了", role: .cancel) { desk.error = nil }
+            if !desk.errorDetails.isEmpty { Button("詳細資訊…") { desk.showErrorDetails = true } }
         } message: { Text(desk.error ?? "") }
+        .sheet(isPresented: $desk.showErrorDetails) {
+            VStack(alignment: .leading, spacing: 16) {
+                Text("錯誤詳細資訊").font(.headline)
+                ScrollView { Text(desk.errorDetails).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }
+                Button("關閉") { desk.showErrorDetails = false }
+            }.padding(24).frame(minWidth: 450, minHeight: 250)
+        }
         .alert("確認清洗稿內容", isPresented: $desk.showReview) {
             Button("已對照確認") { desk.approve() }
             Button("繼續檢查", role: .cancel) {}
@@ -839,9 +865,13 @@ private struct NextActionHighlight: ViewModifier {
     @State private var pulsing = false
     func body(content: Content) -> some View {
         content.overlay {
-            if active { RoundedRectangle(cornerRadius: 8).stroke(Color.orange, lineWidth: pulsing ? 4 : 2)
-                .padding(-4).allowsHitTesting(false) }
+            if active {
+                RoundedRectangle(cornerRadius: 10)
+                    .stroke(Color.orange.opacity(pulsing ? 1 : 0.45), lineWidth: 3)
+                    .padding(-3)
+                    .allowsHitTesting(false)
+                    .animation(.easeInOut(duration: 0.9).repeatForever(autoreverses: true), value: pulsing)
+            }
         }.onAppear { pulsing = true }
-            .animation(.easeInOut(duration: 0.9).repeatForever(autoreverses: true), value: pulsing)
     }
 }

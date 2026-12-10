@@ -25,4 +25,5 @@
 .audio-drop{border:2px dashed #9daea8;border-radius:12px;padding:20px;text-align:center;margin:14px 0}.audio-drop.dragging{background:#e8f5ef;border-color:#238265}.audio-drop p{overflow-wrap:anywhere}.path-box p{overflow-wrap:anywhere}
 
 .next-highlight{outline:4px solid #e5a526;outline-offset:4px;animation:reveal-pulse 1s ease-in-out infinite alternate}
+.notice details{margin-top:6px}.notice pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:180px;overflow:auto;font-size:11px}
 @media(prefers-reduced-motion:reduce){.next-highlight{animation:none}}

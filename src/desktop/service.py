@@ -43,7 +43,7 @@ from src.desktop.jobs import (
 from src.desktop.segments import SegmentationError, write_job_segments
 from src.common.error_log import exception_log_summary
 from src.output_manager import SourceDescriptor, SourceKind, create_workspace, plan_workspace
-from src.output_manager.types import WorkspaceError
+from src.output_manager.types import WorkspaceError, WorkspaceStage
 from src.platform_support import default_meeting_root, default_whisper_threads, file_lock, find_executable, config_dir, data_dir, is_frozen, is_windows, subprocess_window_flags, open_directory, taipei_timezone
 from src.output_manager.workspace import exclusive_write_text
 from src.postprocessing.preparer import prepare_file
@@ -89,6 +89,19 @@ def transcription_error_message(exc: Exception) -> str:
                      and str(exc.cause) and str(exc.cause) in message)):
         return message
     return _GENERIC_TRANSCRIPTION_ERROR
+
+
+class DuplicateImportError(ValueError):
+    def __init__(self, meeting: dict):
+        self.meeting = {"id": meeting["id"], "title": meeting["title"]}
+        super().__init__(f"這個錄音已經匯入過了（會議：{meeting['title']}），不會覆蓋原本的檔案。")
+
+
+def public_error(exc: Exception) -> dict:
+    result = {"error": str(exc)}
+    if isinstance(exc, DuplicateImportError):
+        result["existing_meeting"] = exc.meeting
+    return result
 
 
 def _cleanup_warning(message: str, exc: OSError) -> None:
@@ -630,6 +643,13 @@ class DesktopService:
         except WorkspaceError as exc:
             if isinstance(exc.cause, OSError) and exc.cause.errno == errno.ENOSPC:
                 raise ValueError("會議資料夾空間不足，請清出空間後重試。") from exc
+            if exc.stage == WorkspaceStage.CHECK_CONFLICTS and plan.workspace_dir.is_dir():
+                logger.warning("匯入遇到既有產物：%s", exc)
+                try:
+                    meeting = self.row(plan.workspace_dir)
+                except (OSError, ValueError, KeyError, TypeError, json.JSONDecodeError):
+                    meeting = {"id": str(plan.workspace_dir), "title": plan.workspace_dir.name}
+                raise DuplicateImportError(meeting) from exc
             raise
         atomic_json(workspace.workspace_dir / STATE_NAME, {
             "schema_version": 1, "title": title.strip(), "status": "imported", "attempts": [],

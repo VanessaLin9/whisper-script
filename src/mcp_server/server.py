@@ -8,7 +8,7 @@ import sys
 from .transcription import AudioPathError, TranscriptionManager, safe_error_summary
 from src.web_ui.ui_control import open_settings
 
-from src.desktop.service import DesktopService, dispatch
+from src.desktop.service import DesktopService, DuplicateImportError, dispatch, public_error
 from src.prompt_profiles import BUILTIN_PROFILE_KEY
 from .registry import ALLOWED_ACTIONS, action_tool_specs, transcription_tool_specs, open_settings_tool_spec, validate_arguments
 
@@ -214,6 +214,12 @@ def create_server():
                     result = {**result, "mcp_transcription_tools": TRANSCRIPTION_HELP, "mcp_ui_tools": UI_HELP}
                 result = _guide_result(params.name, result)
         except Exception as exc:
+            if isinstance(exc, DuplicateImportError):
+                detail = {**public_error(exc), "next_step": "這場會議已在工作台；請選取既有會議繼續處理。"}
+                return types.CallToolResult(
+                    content=[types.TextContent(type="text", text=json.dumps(detail, ensure_ascii=False))],
+                    structuredContent=detail, isError=True,
+                )
             if isinstance(exc, AudioPathError):
                 detail = {"error": str(exc), "next_step": PATH_ERROR_NEXT_STEP}
                 return types.CallToolResult(

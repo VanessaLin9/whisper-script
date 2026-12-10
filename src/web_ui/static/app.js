@@ -57,11 +57,17 @@ window.meetingDeskConfirmClose = async () => {
   }
 };
 function el(tag, value, className) { const node=document.createElement(tag); node.textContent=value == null ? '' : String(value); if(className) node.className=className; return node; }
-function notify(message, type='info') { $('noticeText').textContent=message; $('notice').dataset.type=type; $('notice').hidden=!message; if($('promptsDialog').open) { $('promptsMessage').textContent=message; $('promptsMessage').hidden=!message; } }
+function notify(message, type='info', detail='') { $('noticeText').textContent=message; $('notice').dataset.type=type; $('notice').hidden=!message; $('noticeDetails').hidden=!detail; $('noticeDetails').open=false; $('noticeDetailText').textContent=detail; if($('promptsDialog').open) { $('promptsMessage').textContent=message; $('promptsMessage').hidden=!message; } }
+function readableError(error) {
+  const message=error.message||'操作失敗。';
+  if(/\/Users\/|[A-Z]:\\|Workspace outputs|\[check_conflicts\]/.test(message)||(/[A-Za-z]{4,} /.test(message)&&!/[\u3400-\u9fff]/.test(message)))
+    return {message:'音檔匯入或轉錄未完成。請檢查音檔、模型及可用空間。',detail:message};
+  return {message,detail:''};
+}
 async function api(path, body) {
   const response=await fetch(path,{method:body===undefined?'GET':'POST',headers:{'X-Meeting-Desk-Token':token,...(body===undefined?{}:{'Content-Type':'application/json'})},body:body===undefined?undefined:JSON.stringify(body),cache:'no-store'});
   const data=await response.json();
-  if(!response.ok||!data.ok) throw new Error(data.error||'操作失敗。');
+  if(!response.ok||!data.ok) { const error=new Error(data.error||'操作失敗。'); error.existingMeeting=data.existing_meeting; throw error; }
   return data;
 }
 const action=(name,fields={})=>api('/api/action',{action:name,...fields});
@@ -73,7 +79,7 @@ function syncBusy() {
   $('cancelProcess').disabled=busy||!processId;
   if(!busy&&!processId) { updateActions(); $('applyPrompts').disabled=!promptPreview||!promptPreview.planned_count; }
 }
-async function run(fn) { if(busy||processId) return; busy=true; syncBusy(); try { await fn(); } catch(e) { notify(e.message,'error'); } finally { busy=false; syncBusy(); } }
+async function run(fn) { if(busy||processId) return; busy=true; syncBusy(); try { await fn(); } catch(e) { if(e.existingMeeting?.id){if($('importDialog').open)closeDialog('importDialog');$('meetingSearch').value='';await loadMeetings(e.existingMeeting.id).catch(()=>{});} const shown=readableError(e);notify(shown.message,'error',shown.detail); } finally { busy=false; syncBusy(); } }
 function openDialog(id) { $(id).showModal(); const first=$(id).querySelector('input:not([disabled]),button:not(.dialog-close)'); first?.focus(); }
 function closeDialog(id) { $(id).close(); }
 function ask(title,message,{danger=false,yes='確認'}={}) {
@@ -314,7 +320,7 @@ async function pollProcess() {
       ($('profile').value?$('handoffClean'):$('profile')).focus();
       $('handoffClean').scrollIntoView({behavior:'smooth',block:'center'});
     }
-  } catch(e) { processId=null; $('progressBar').hidden=true; syncBusy(); notify(e.message,'error'); await loadMeetings().catch(()=>{}); }
+  } catch(e) { processId=null; $('progressBar').hidden=true; syncBusy(); const shown=readableError(e);notify(shown.message,'error',shown.detail); await loadMeetings().catch(()=>{}); }
 }
 function bind(id,fn) { $(id).addEventListener('click',()=>run(fn)); }
 $('closeNotice').addEventListener('click',()=>$('notice').hidden=true);

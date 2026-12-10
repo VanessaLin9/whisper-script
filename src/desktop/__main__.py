@@ -6,7 +6,7 @@ import sys
 from src.platform_support import safe_console
 
 from src.common.cancellation import CancellationController, OperationCancelled
-from .service import DesktopService, dispatch
+from .service import DesktopService, dispatch, public_error
 
 
 def emit(value):
@@ -25,7 +25,7 @@ def main():
         emit({"type": "result", "ok": True, **result})
         return 0
     except Exception as exc:
-        emit({"type": "result", "ok": False, "cancelled": isinstance(exc, OperationCancelled), "error": str(exc)})
+        emit({"type": "result", "ok": False, "cancelled": isinstance(exc, OperationCancelled), **public_error(exc)})
         return 130 if isinstance(exc, OperationCancelled) else 1
 
 
