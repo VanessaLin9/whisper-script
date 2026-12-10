@@ -62,6 +62,8 @@ _STALE_SECONDS = 24 * 60 * 60
 _GENERIC_TRANSCRIPTION_ERROR = "處理未完成。請檢查音檔、模型與磁碟空間後重試。"
 LANGUAGES = {"auto", "zh", "en", "ja", "ko"}
 SETTINGS_VERSION = 2
+LEGACY_MISSING_NOTES_PROFILE = "找不到建立會議記錄工作所需的提示詞 profile"
+OPTIONAL_NOTES_NEXT_STEP = "清洗稿已確認，已完成。會議記錄為選用；需要時請先選擇或建立自訂提示詞，再按「準備會議記錄交接」。"
 
 
 def transcription_language(folder: Path, stem: str, configured: str) -> str:
@@ -337,9 +339,16 @@ class DesktopService:
             fallback_title = folder.name[16:]
         except ValueError:
             display_date, fallback_title = "時間未確認", folder.name
+        error = state.get("error", "")
+        optional_notes = status == "清洗已確認" and state.get("profile") in {None, "", BUILTIN_PROFILE_KEY}
+        if (optional_notes and state.get("status") == "reviewed" and isinstance(error, str)
+                and error.startswith("內容已確認，但自動建立會議記錄工作失敗：")
+                and LEGACY_MISSING_NOTES_PROFILE in error):
+            error = ""
         return {"id": str(folder), "title": state.get("title", fallback_title),
                 "date": display_date, "status": status,
-                "error": state.get("error", ""), "warnings": state.get("warnings", []),
+                "error": error, "warnings": state.get("warnings", []),
+                "next_step": OPTIONAL_NOTES_NEXT_STEP if optional_notes else "",
                 "profile": state.get("profile", ""),
                 "raw": paths["raw"].exists(), "prepared": paths["prepared"].exists(),
                 "corrected": paths["corrected"].exists(),
@@ -752,6 +761,7 @@ class DesktopService:
                 if not self.row(folder)["reviewed"]:
                     raise ValueError("請先匯入清洗稿並完成內容檢查。")
                 result = self._create_notes_job(folder, state, paths, profile, note)
+                state["error"] = ""
                 atomic_json(folder / STATE_NAME, state)
                 return {**result, "meeting": self.row(folder)}
             inbox, outbox = self._job_dirs()
@@ -777,6 +787,8 @@ class DesktopService:
                 "job_id": job_id, "status": "queued", "job_path": str(job_path),
                 "contract_sha256": contract_digest(document),
             }
+            if state.get("status") not in {"failed", "cancelled", "running"}:
+                state["error"] = ""
             atomic_json(folder / STATE_NAME, state)
             files = [str(job_path), str(body), segments["manifest_path"]]
             if paths["srt"].is_file():
@@ -1058,6 +1070,7 @@ class DesktopService:
             else:
                 exclusive_write_text(paths["cleaned"], text)
         state.update(status="review", quality=self.quality_result(self.effective(folder, state), state))
+        state["error"] = ""
 
     def import_job(self, value: str) -> dict:
         folder = self.folder(value)
@@ -1202,6 +1215,7 @@ class DesktopService:
             imported = self._stage_record(state, "notes")
             if imported:
                 imported.update(coverage_path=str(coverage_dest), draft_path=str(draft_dest))
+            state["error"] = ""
             atomic_json(folder / STATE_NAME, state)
         return {"meeting": self.row(folder), "coverage_path": str(coverage_dest), "draft_path": str(draft_dest)}
 
@@ -1241,7 +1255,7 @@ class DesktopService:
             if notes_job_skipped:
                 notes_result = {"job_id": "", "path": "", "deduplicated": False}
                 state["error"] = ""
-                next_step = "清洗稿已確認，已完成。會議記錄為選用；需要時請先選擇或建立自訂提示詞，再按「準備會議記錄交接」。"
+                next_step = OPTIONAL_NOTES_NEXT_STEP
             else:
                 try:
                     notes_result = self._create_notes_job(folder, state, paths)

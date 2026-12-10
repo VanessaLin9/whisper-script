@@ -104,6 +104,61 @@ class DesktopTests(unittest.TestCase):
         self.assertFalse(read_json(folder / "desktop_state.json").get("error"))
         self.assertFalse(read_json(folder / "desktop_state.json").get("handoffs", {}).get("notes"))
 
+    def test_legacy_reviewed_builtin_error_is_hidden_without_rewriting_state(self):
+        folder = self.prepared()
+        packet = self.service.handoff(str(folder), "builtin-proofread")
+        body = self.service.paths(folder)["prepared"].read_text(encoding="utf-8")
+        self.write_outbox(packet, body)
+        self.service.import_job(str(folder))
+        self.service.review(str(folder))
+        state_path = folder / "desktop_state.json"
+        state = read_json(state_path)
+        legacy_error = ("內容已確認，但自動建立會議記錄工作失敗："
+                        "找不到建立會議記錄工作所需的提示詞 profile；請先建立清洗工作。")
+        state["error"] = legacy_error
+        state_path.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
+        before = state_path.read_bytes()
+
+        for meeting in (self.service.row(folder), dispatch(self.service, {"action": "list"})["meetings"][0]):
+            self.assertTrue(meeting["reviewed"])
+            self.assertEqual(meeting["error"], "")
+            self.assertIn("清洗稿已確認，已完成", meeting["next_step"])
+        self.assertEqual(state_path.read_bytes(), before)
+
+        state["profile"] = ""
+        state_path.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
+        self.assertEqual(self.service.row(folder)["error"], "")
+        state["profile"] = "test"
+        state_path.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
+        self.assertEqual(self.service.row(folder)["error"], legacy_error)
+
+    def test_successful_handoff_and_cleaned_import_clear_prior_error(self):
+        folder = self.prepared()
+        state_path = folder / "desktop_state.json"
+        state = read_json(state_path)
+        state["error"] = "舊階段錯誤"
+        state_path.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
+        packet = self.service.handoff(str(folder), "builtin-proofread")
+        self.assertEqual(packet["meeting"]["error"], "")
+        self.assertEqual(read_json(state_path)["error"], "")
+
+        state = read_json(state_path)
+        state["error"] = "舊階段錯誤"
+        state_path.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
+        body = self.service.paths(folder)["prepared"].read_text(encoding="utf-8")
+        self.write_outbox(packet, body)
+        self.assertEqual(self.service.import_job(str(folder))["meeting"]["error"], "")
+        self.assertEqual(read_json(state_path)["error"], "")
+
+    def test_clean_handoff_keeps_active_process_failure(self):
+        folder = self.prepared()
+        state_path = folder / "desktop_state.json"
+        state = read_json(state_path)
+        state.update(status="failed", error="轉錄處理失敗")
+        state_path.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
+        result = self.service.handoff(str(folder), "builtin-proofread")
+        self.assertEqual(result["meeting"]["error"], "轉錄處理失敗")
+
     def test_manual_cleaned_without_handoff_can_be_checked_and_reviewed(self):
         for note in self.notes.glob("*.md"):
             note.unlink()
@@ -662,6 +717,11 @@ class DesktopTests(unittest.TestCase):
         self.assertIn("自動建立會議記錄工作失敗", result["notes_job_error"])
         self.assertIn("自動建立會議記錄工作失敗", result["meeting"]["error"])
         self.assertEqual(list((self.root / ".llm_jobs" / "inbox").glob("notes-*.json")), [])
+        (self.repo / "docs" / "meeting-summary-spec.md").write_text("# 會議記錄規格\ncoverage rules\n", encoding="utf-8")
+        retried = self.service.handoff(str(folder), "test", summary=True)
+        self.assertTrue(retried["job_id"])
+        self.assertEqual(retried["meeting"]["error"], "")
+        self.assertEqual(read_json(folder / "desktop_state.json")["error"], "")
 
     def test_review_uses_manual_cleaned_revision_as_notes_input(self):
         folder = self.prepared()

@@ -8,6 +8,7 @@ struct Meeting: Identifiable {
     let date: String
     let status: String
     let error: String
+    let nextStep: String
     let profile: String
     let raw: Bool
     let prepared: Bool
@@ -21,6 +22,7 @@ struct Meeting: Identifiable {
         date = value["date"] as? String ?? ""
         status = value["status"] as? String ?? ""
         error = value["error"] as? String ?? ""
+        nextStep = value["next_step"] as? String ?? ""
         profile = value["profile"] as? String ?? ""
         raw = value["raw"] as? Bool ?? false
         prepared = value["prepared"] as? Bool ?? false
@@ -512,7 +514,7 @@ struct ContentView: View {
                 step("03", "LLM 清洗", meeting.cleaned)
                 step("04", "內容確認", meeting.reviewed)
             }.padding(15).background(Color(nsColor: .controlBackgroundColor)).cornerRadius(12)
-            nextAction(!meeting.prepared ? "轉錄並整理，產生 TXT／SRT" : meeting.cleaned && !meeting.reviewed ? "對照清洗稿並確認" : meeting.reviewed ? (desk.profile.isEmpty || desk.profile == "builtin-proofread" ? "清洗稿已確認，已完成。會議記錄為選用；需要時請先選擇或建立自訂提示詞。" : "可交給 AI 助理做筆記") : meeting.cleanHandoff ? "把清洗工作交給 AI 助理，完成後匯入清洗稿" : "按清洗交給 AI 助理；也可直接使用 TXT／SRT")
+            nextAction(!meeting.prepared ? "轉錄並整理，產生 TXT／SRT" : meeting.cleaned && !meeting.reviewed ? "對照清洗稿並確認" : meeting.reviewed ? (desk.profile.isEmpty || desk.profile == "builtin-proofread" ? (meeting.nextStep.isEmpty ? "清洗稿已確認，已完成。會議記錄為選用；需要時請先選擇或建立自訂提示詞。" : meeting.nextStep) : "可交給 AI 助理做筆記") : meeting.cleanHandoff ? "把清洗工作交給 AI 助理，完成後匯入清洗稿" : "按清洗交給 AI 助理；也可直接使用 TXT／SRT")
             if !meeting.error.isEmpty { Text(meeting.error).font(.system(size: 12)).foregroundStyle(.red).textSelection(.enabled) }
             HStack(spacing: 10) {
                 if !meeting.prepared {
