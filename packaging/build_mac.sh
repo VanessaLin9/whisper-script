@@ -14,6 +14,7 @@ done
 if ! iconutil -c icns "$ICONSET" -o "$OUT/MeetingDesk.icns"; then
   python3 "$ROOT/packaging/make_icns.py" "$ICONSET" "$OUT/MeetingDesk.icns"
 fi
+"$ROOT/.local/build-venv/bin/python" -m pip install -r requirements-mcp.txt
 "$ROOT/.local/build-venv/bin/python" -m PyInstaller --noconfirm --clean \
   --workpath "$OUT/build" --distpath "$OUT/dist" \
   "$ROOT/packaging/meeting_desk.spec"
