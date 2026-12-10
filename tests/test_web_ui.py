@@ -255,6 +255,17 @@ class WebUITests(unittest.TestCase):
         self.assertIn('id="settingsRevealHint"', html)
         self.assertIn('.reveal-highlight', css)
 
+    def test_next_highlight_only_animates_outline_opacity(self):
+        css = (Path(__file__).resolve().parents[1] / 'src' / 'web_ui' / 'static' / 'style.css').read_text(encoding='utf-8')
+        self.assertIn('.next-highlight{position:relative}', css)
+        self.assertIn('.next-highlight::after{content:"";position:absolute;inset:-4px;', css)
+        self.assertIn('.next-highlight::after', css)
+        self.assertIn('animation:next-highlight-blink', css)
+        self.assertIn('@keyframes next-highlight-blink{to{opacity:1}}', css)
+        self.assertIn('.reveal-highlight{', css)
+        self.assertIn('animation:reveal-pulse', css)
+        self.assertNotIn('animation:reveal-pulse', css.split('.next-highlight{', 1)[1])
+
     def test_advanced_language_setting_is_loaded_and_saved(self):
         static = Path(__file__).resolve().parents[1] / 'src' / 'web_ui' / 'static'
         js = (static / 'app.js').read_text(encoding='utf-8')

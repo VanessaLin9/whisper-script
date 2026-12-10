@@ -477,8 +477,8 @@ struct ContentView: View {
             Text("把錄音拖進來，從這裡開始。").font(.system(size: 24, weight: .medium))
             Text("語音備忘錄的 m4a 可直接匯入。\n不用先搬到 Transcripts，也不用記指令。")
                 .multilineTextAlignment(.center).font(.system(size: 14)).foregroundStyle(.secondary).lineSpacing(6)
-            Button("選擇音訊檔案", action: desk.chooseAudio).buttonStyle(.borderedProminent).tint(accent).controlSize(.large).disabled(desk.busy)
-                .modifier(NextActionHighlight())
+            Button("選擇音訊檔案", action: desk.chooseAudio).controlSize(.large).disabled(desk.busy)
+                .modifier(NextActionHighlight(prominent: true, fill: accent))
             HStack(spacing: 28) {
                 Label("保留原始錄音", systemImage: "doc.on.doc")
                 Label("中斷後可續跑", systemImage: "arrow.clockwise")
@@ -516,8 +516,8 @@ struct ContentView: View {
             if !meeting.error.isEmpty { Text(meeting.error).font(.system(size: 12)).foregroundStyle(.red).textSelection(.enabled) }
             HStack(spacing: 10) {
                 if !meeting.prepared {
-                    Button(meeting.raw ? "整理逐字稿" : "轉錄並整理", action: desk.run).buttonStyle(.borderedProminent).tint(accent)
-                        .modifier(NextActionHighlight())
+                    Button(meeting.raw ? "整理逐字稿" : "轉錄並整理", action: desk.run)
+                        .modifier(NextActionHighlight(prominent: true, fill: accent))
                 }
                 Picker("清洗選項", selection: $desk.profile) {
                     Text(desk.profiles.isEmpty ? "尚未設定提示詞" : "選擇提示詞").tag("")
@@ -534,8 +534,8 @@ struct ContentView: View {
             if meeting.cleaned {
                 HStack {
                     if !meeting.reviewed {
-                        Button("已檢查，確認清洗稿") { desk.showReview = true }.buttonStyle(.borderedProminent).tint(accent)
-                            .modifier(NextActionHighlight())
+                        Button("已檢查，確認清洗稿") { desk.showReview = true }
+                            .modifier(NextActionHighlight(prominent: true, fill: accent))
                     } else {
                         Label("內容已由你確認", systemImage: "checkmark.seal.fill").foregroundStyle(accent)
                         Spacer()
@@ -862,16 +862,51 @@ struct MeetingDeskApp: App {
 
 private struct NextActionHighlight: ViewModifier {
     var active = true
-    @State private var pulsing = false
+    var prominent = false
+    var fill = Color(nsColor: .controlColor)
     func body(content: Content) -> some View {
-        content.overlay {
-            if active {
-                RoundedRectangle(cornerRadius: 10)
-                    .stroke(Color.orange.opacity(pulsing ? 1 : 0.45), lineWidth: 3)
-                    .padding(-3)
-                    .allowsHitTesting(false)
-                    .animation(.easeInOut(duration: 0.9).repeatForever(autoreverses: true), value: pulsing)
+        content
+            .buttonStyle(NextActionButtonStyle(active: active, prominent: prominent, fill: fill))
+    }
+}
+
+private struct NextActionButtonStyle: ButtonStyle {
+    var active: Bool
+    var prominent: Bool
+    var fill: Color
+    @Environment(\.controlSize) private var controlSize
+    @Environment(\.isEnabled) private var isEnabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .foregroundStyle(prominent ? Color.white : Color.primary)
+            .padding(.horizontal, controlSize == .large ? 12 : 10)
+            .padding(.vertical, controlSize == .large ? 6 : 4)
+            .background {
+                ActionButtonBackground(active: active && isEnabled, fill: fill,
+                                       cornerRadius: controlSize == .large ? 10 : 8)
             }
-        }.onAppear { pulsing = true }
+            .opacity(isEnabled ? (configuration.isPressed ? 0.78 : 1) : 0.5)
+    }
+}
+
+private struct ActionButtonBackground: View {
+    var active: Bool
+    var fill: Color
+    var cornerRadius: CGFloat
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius)
+        shape.fill(fill)
+            .overlay {
+                if active {
+                    TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { timeline in
+                        let phase = timeline.date.timeIntervalSinceReferenceDate * (.pi / 0.9)
+                        let opacity = 0.675 + 0.325 * sin(phase)
+                        shape.stroke(Color.orange, lineWidth: 3)
+                            .opacity(opacity)
+                    }
+                    .allowsHitTesting(false)
+                }
+            }
     }
 }

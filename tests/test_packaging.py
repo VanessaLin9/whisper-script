@@ -28,6 +28,26 @@ check_spec.loader.exec_module(check_bundle)
 
 
 class PackagingTests(unittest.TestCase):
+    def test_mac_next_action_outline_has_fixed_geometry(self):
+        source = (Path(__file__).resolve().parents[1] / 'desktop' / 'MeetingDesk.swift').read_text(encoding='utf-8')
+        highlight = source.split('private struct NextActionHighlight:', 1)[1]
+        self.assertEqual(source.count('.modifier(NextActionHighlight('), 6)
+        self.assertEqual(source.count('NextActionHighlight(prominent: true, fill: accent)'), 3)
+        self.assertIn('.buttonStyle(NextActionButtonStyle(', highlight)
+        self.assertIn('shape.fill(fill)', highlight)
+        self.assertIn('shape.stroke(Color.orange, lineWidth: 3)', highlight)
+        self.assertIn('TimelineView(.animation(minimumInterval: 1.0 / 30.0))', highlight)
+        self.assertIn('let opacity = 0.675 + 0.325 * sin(phase)', highlight)
+        self.assertIn('.opacity(opacity)', highlight)
+        self.assertIn('if active {', highlight)
+        self.assertIn('configuration.isPressed ? 0.78 : 1', highlight)
+        self.assertNotIn('.repeatForever(', highlight)
+        self.assertNotIn('.onAppear', highlight)
+        self.assertIn('controlSize == .large ? 6 : 4', highlight)
+        self.assertIn('cornerRadius: controlSize == .large ? 10 : 8', highlight)
+        self.assertNotIn('.buttonBorderShape(', highlight)
+        self.assertNotIn('.scaleEffect(', highlight)
+
     def test_development_paths_and_env_remain_unchanged(self):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
