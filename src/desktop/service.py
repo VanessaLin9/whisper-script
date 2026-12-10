@@ -47,7 +47,7 @@ from src.output_manager.types import WorkspaceError
 from src.platform_support import default_meeting_root, default_whisper_threads, file_lock, find_executable, config_dir, data_dir, is_frozen, is_windows, subprocess_window_flags, open_directory, taipei_timezone
 from src.output_manager.workspace import exclusive_write_text
 from src.postprocessing.preparer import prepare_file
-from src.prompt_profiles import default_prompt_notes_dir, load_prompt_profiles
+from src.prompt_profiles import BUILTIN_PROFILE_KEY, default_prompt_notes_dir, load_prompt_profiles
 from src.transcription.core import transcribe
 from src.transcription.types import ArtifactKind, TranscribeRequest, TranscriptionError
 from src.cuda_accelerator import detect_nvidia, package_folder, package_status, recommended_model, selected_backend, transcriptions_active
@@ -331,6 +331,7 @@ class DesktopService:
                 "raw": paths["raw"].exists(), "prepared": paths["prepared"].exists(),
                 "corrected": paths["corrected"].exists(),
                 "cleaned": paths["cleaned"].exists(), "reviewed": status == "清洗已確認",
+                "clean_handoff": state.get("handoffs", {}).get("clean", {}).get("status") in {"queued", "running", "done"},
                 "files": {key: str(paths[key]) for key in ("raw", "srt") if paths[key].is_file()}}
 
     def effective(self, folder: Path, state: dict | None = None) -> dict[str, Path]:
@@ -708,12 +709,14 @@ class DesktopService:
                 "language": attempt.get("result_language", language),
                 "files": {key: str(paths[key]) for key in ("raw", "srt") if paths[key].is_file()}}
 
-    def handoff(self, value: str, profile: str, summary: bool = False) -> dict:
+    def handoff(self, value: str, profile: str | None = None, summary: bool = False) -> dict:
         folder = self.folder(value)
         with meeting_lock(folder):
             self.prepare(folder)
             paths = self.effective(folder)
             profiles = load_prompt_profiles()
+            if not profile:
+                profile = BUILTIN_PROFILE_KEY if not summary else self.row(folder).get("profile") or BUILTIN_PROFILE_KEY
             if profile not in profiles or profile == "new":
                 raise ValueError("尚未設定或選擇提示詞；請先在本機提示詞目錄新增筆記。")
             selected = profiles[profile]
@@ -760,7 +763,8 @@ class DesktopService:
             if vocab:
                 files.append(vocab["path"])
             return {"text": str(job_path), "path": str(job_path), "files": files,
-                    "job_id": job_id, "meeting": self.row(folder)}
+                    "job_id": job_id, "profile": profile, "builtin_default": profile == BUILTIN_PROFILE_KEY,
+                    "meeting": self.row(folder)}
 
     def _create_notes_job(self, folder: Path, state: dict, paths: dict[str, Path],
                           profile_key: str | None = None, profile_path: Path | None = None) -> dict:
@@ -1284,8 +1288,8 @@ ACTION_REGISTRY = [
      "required": {"folder": "string"}, "optional": {}, "returns": ["meeting", "backend", "files"],
      "read_only": False, "long_running": True, "cancellable": True, "handler": "process"},
     {"name": "handoff", "summary": "建立清洗或會議記錄的 LLM 工作。",
-     "required": {"folder": "string", "profile": "string"}, "optional": {"summary": {"type": "boolean", "default": False}},
-     "returns": ["path", "text", "meeting", "job_id", "deduplicated"], "read_only": False,
+     "required": {"folder": "string"}, "optional": {"profile": {"type": "string"}, "summary": {"type": "boolean", "default": False}},
+     "returns": ["path", "text", "meeting", "job_id", "profile", "builtin_default", "deduplicated"], "read_only": False,
      "long_running": False, "cancellable": False, "handler": "handoff"},
     {"name": "import_cleaned", "summary": "匯入 LLM 清洗稿並等待人工確認。",
      "required": {"folder": "string", "path": "string"}, "optional": {}, "returns": ["meeting"],
@@ -1336,7 +1340,7 @@ HANDLERS = {
     "process": lambda service, request, cancellation, progress: service.process(
         request["folder"], cancellation, progress),
     "handoff": lambda service, request, cancellation, progress: service.handoff(
-        request["folder"], request["profile"], request.get("summary", False)),
+        request["folder"], request.get("profile"), request.get("summary", False)),
     "import_cleaned": lambda service, request, cancellation, progress: service.import_cleaned(
         request["folder"], request["path"]),
     "import_job": lambda service, request, cancellation, progress: service.import_job(request["folder"]),

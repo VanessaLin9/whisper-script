@@ -73,6 +73,33 @@ class DesktopTests(unittest.TestCase):
         result = self.service.import_audio(str(self.audio), "中文 AI 會議", "2026-09-07 09:30")
         return Path(result["meeting"]["id"])
 
+    def test_builtin_handoff_without_custom_notes_and_optional_mcp_profile(self):
+        for note in self.notes.glob("*.md"):
+            note.unlink()
+        folder = self.add()
+        self.service.process(str(folder))
+        profiles = self.service.environment()["profiles"]
+        self.assertEqual([item["key"] for item in profiles], ["builtin-proofread"])
+        result = dispatch(self.service, {"action": "handoff", "folder": str(folder)})
+        self.assertTrue(result["builtin_default"])
+        self.assertTrue(result["meeting"]["clean_handoff"])
+        self.assertEqual(result["profile"], "builtin-proofread")
+        job = read_json(Path(result["path"]))
+        self.assertEqual(job["profile"]["key"], "builtin-proofread")
+        self.assertTrue(Path(job["profile"]["path"]).is_file())
+
+    def test_builtin_remains_selectable_with_custom_profiles(self):
+        folder = self.add()
+        self.service.process(str(folder))
+        keys = [item["key"] for item in self.service.environment()["profiles"]]
+        self.assertIn("builtin-proofread", keys)
+        self.assertIn("test", keys)
+        custom = self.service.handoff(str(folder), "test")
+        self.assertFalse(custom["builtin_default"])
+        self.assertEqual(custom["profile"], "test")
+        builtin = self.service.handoff(str(folder), "builtin-proofread")
+        self.assertTrue(builtin["builtin_default"])
+
     def test_transcription_warning_persists_in_meeting_status(self):
         folder = self.add()
         warning = {"code": "repetition", "start_line": 128, "start_ms": 433000,
@@ -124,7 +151,7 @@ class DesktopTests(unittest.TestCase):
         result = dispatch(self.service, {"action": "import_prompts", "source": str(destination), "on_conflict": "rename",
                                          "dry_run": False, "preview_token": preview["preview_token"]})
         self.assertEqual(len(result["imported"]), 3)
-        self.assertEqual(len(self.service.environment()["profiles"]), 6)
+        self.assertEqual(len(self.service.environment()["profiles"]), 7)
         for action, field in (("export_prompts", "destination"), ("import_prompts", "source")):
             with self.assertRaisesRegex(ValueError, "絕對路徑"):
                 dispatch(self.service, {"action": action, field: "relative"})
@@ -173,7 +200,7 @@ class DesktopTests(unittest.TestCase):
             dispatch(self.service, {"action": "not_real"})
 
     def test_dispatch_errors_name_missing_parameters(self):
-        with self.assertRaisesRegex(ValueError, "缺少必要參數：folder、profile"):
+        with self.assertRaisesRegex(ValueError, "缺少必要參數：folder"):
             dispatch(self.service, {"action": "handoff"})
 
     def prepared(self):
@@ -181,16 +208,15 @@ class DesktopTests(unittest.TestCase):
         self.service.process(str(folder))
         return folder
 
-    def test_empty_prompt_directory_disables_handoff(self):
+    def test_empty_prompt_directory_uses_builtin_handoff(self):
         empty = self.home / "empty-notes"
         empty.mkdir()
         with patch.dict(os.environ, {"PROMPT_NOTES_DIR": str(empty)}):
-            self.assertEqual(self.service.environment()["profiles"], [])
+            self.assertEqual([item["key"] for item in self.service.environment()["profiles"]], ["builtin-proofread"])
             folder = self.add()
             self.service.process(str(folder))
             self.assertTrue(self.service.preview(str(folder), "prepared")["text"])
-            with self.assertRaisesRegex(ValueError, "尚未設定或選擇提示詞"):
-                self.service.handoff(str(folder), "")
+            self.assertTrue(self.service.handoff(str(folder), "")["builtin_default"])
 
     def test_recommended_default_and_settings_persist(self):
         self.assertEqual(self.service.settings["model"], self.service.environment()["recommended_model"])

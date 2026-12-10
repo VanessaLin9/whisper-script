@@ -14,7 +14,7 @@ from datetime import datetime, timezone
 from pathlib import Path, PureWindowsPath
 
 from src.platform_support import file_lock
-from src.prompt_profiles import _front_matter, load_prompt_profiles
+from src.prompt_profiles import DEFAULT_PROMPT_PROFILES, _front_matter, load_prompt_profiles
 
 MAX_FILES = 200
 MAX_FILE_SIZE = 256 * 1024
@@ -415,7 +415,7 @@ def import_prompts(directory: Path, source: str | Path, *, dry_run=True, on_conf
 def prompts_info(directory: Path) -> dict:
     if directory.exists() and not directory.is_dir():
         raise ValueError("提示詞目錄不是資料夾，請檢查設定後重試。")
-    return {"path": str(directory), "count": len(load_prompt_profiles(directory)) - 1}
+    return {"path": str(directory), "count": len(load_prompt_profiles(directory)) - len(DEFAULT_PROMPT_PROFILES)}
 
 
 @_friendly_io

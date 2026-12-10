@@ -191,8 +191,8 @@ class MCPRegistryTests(unittest.TestCase):
             validate_arguments(schema, {"include_archive": "yes"})
 
         required = {spec["name"]: spec for spec in action_tool_specs()}["handoff"]["inputSchema"]
-        with self.assertRaises(ValueError):
-            validate_arguments(required, {"folder": "/tmp/meeting"})
+        validate_arguments(required, {"folder": "/tmp/meeting"})
+        self.assertEqual(required["required"], ["folder"])
         with self.assertRaises(ValueError):
             validate_arguments(required, {"folder": 123, "profile": "test"})
         with self.assertRaises(ValueError):

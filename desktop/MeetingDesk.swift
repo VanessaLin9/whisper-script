@@ -13,6 +13,7 @@ struct Meeting: Identifiable {
     let prepared: Bool
     let corrected: Bool
     let cleaned: Bool
+    let cleanHandoff: Bool
     let reviewed: Bool
     init(_ value: [String: Any]) {
         id = value["id"] as? String ?? ""
@@ -25,6 +26,7 @@ struct Meeting: Identifiable {
         prepared = value["prepared"] as? Bool ?? false
         corrected = value["corrected"] as? Bool ?? false
         cleaned = value["cleaned"] as? Bool ?? false
+        cleanHandoff = value["clean_handoff"] as? Bool ?? false
         reviewed = value["reviewed"] as? Bool ?? false
     }
 }
@@ -235,7 +237,7 @@ final class Desk: ObservableObject {
         progress = "保存音檔"
         call(["action": "import", "path": draft["path"] ?? "", "title": draft["title"] ?? "", "meeting_time": draft["meeting_time"] ?? ""]) { value in
             if let meeting = value["meeting"] as? [String: Any] { self.selected = meeting["id"] as? String }
-            self.notice = "音檔已保存，按「轉錄並整理」開始。"
+            self.notice = "音檔已保存。下一步：按「轉錄並整理」，產生 TXT／SRT。"
             self.refresh()
         }
     }
@@ -246,7 +248,7 @@ final class Desk: ObservableObject {
         notice = ""
         call(["action": "process", "folder": selected]) { result in
             let files = result["files"] as? [String: String] ?? [:]
-            self.notice = "轉錄完成。TXT：\(files["raw"] ?? "")　SRT：\(files["srt"] ?? "")。可按資料夾開啟；要接著清洗嗎？"
+            self.notice = "轉錄完成。TXT：\(files["raw"] ?? "")　SRT：\(files["srt"] ?? "")。可按資料夾開啟。下一步：按「清洗」交給 AI 助理；不清洗、直接使用 TXT／SRT 也可以。"
             self.previewKind = "prepared"
             self.refresh()
         }
@@ -271,7 +273,7 @@ final class Desk: ObservableObject {
         if meeting?.cleaned != true {
             call(["action": "import_job", "folder": selected]) { _ in
                 self.previewKind = "cleaned"
-                self.notice = "長度檢查通過。請對照預清洗稿，確認內容保真。"
+                self.notice = "清洗稿已匯入。下一步：對照預清洗稿，再按「已檢查，確認清洗稿」。"
                 self.refresh()
             }
             return
@@ -282,7 +284,7 @@ final class Desk: ObservableObject {
         if panel.runModal() == .OK, let url = panel.url {
             call(["action": "import_cleaned", "folder": selected, "path": url.path]) { _ in
                 self.previewKind = "cleaned"
-                self.notice = "長度檢查通過。請對照預清洗稿，確認內容保真。"
+                self.notice = "清洗稿已匯入。下一步：對照預清洗稿，再按「已檢查，確認清洗稿」。"
                 self.refresh()
             }
         }
@@ -299,7 +301,7 @@ final class Desk: ObservableObject {
         call(["action": "review", "folder": selected]) { value in
             let jobError = value["notes_job_error"] as? String ?? ""
             if jobError.isEmpty {
-                self.notice = "清洗稿已確認，會議記錄工作已自動建立。"
+                self.notice = "清洗稿已確認。下一步：可交給 AI 助理做筆記，完成後按「匯入會議記錄」。"
             } else {
                 self.error = jobError
                 self.notice = "清洗稿已確認，但會議記錄工作未建立。"
@@ -380,6 +382,9 @@ struct ContentView: View {
         .onAppear { desk.load() }
         .onChange(of: desk.selected) {
             desk.profile = desk.meeting?.profile ?? ""
+            if desk.profile.isEmpty && !desk.profiles.contains(where: { ($0["key"] as? String) != "builtin-proofread" && ($0["available"] as? Bool) == true }) {
+                desk.profile = "builtin-proofread"
+            }
             if desk.meeting?.corrected == true { desk.previewKind = "corrected" }
             else if desk.previewKind == "corrected" { desk.previewKind = "prepared" }
             desk.readPreview()
@@ -449,6 +454,7 @@ struct ContentView: View {
             Text("語音備忘錄的 m4a 可直接匯入。\n不用先搬到 Transcripts，也不用記指令。")
                 .multilineTextAlignment(.center).font(.system(size: 14)).foregroundStyle(.secondary).lineSpacing(6)
             Button("選擇音訊檔案", action: desk.chooseAudio).buttonStyle(.borderedProminent).tint(accent).controlSize(.large).disabled(desk.busy)
+                .modifier(NextActionHighlight())
             HStack(spacing: 28) {
                 Label("保留原始錄音", systemImage: "doc.on.doc")
                 Label("中斷後可續跑", systemImage: "arrow.clockwise")
@@ -456,6 +462,10 @@ struct ContentView: View {
             }.font(.system(size: 11)).foregroundStyle(.secondary).padding(.top, 18)
             Spacer()
         }.frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+    @ViewBuilder func nextAction(_ title: String) -> some View {
+        Label("下一步：\(title)", systemImage: "arrow.down.circle.fill")
+            .font(.system(size: 12, weight: .semibold)).foregroundStyle(accent)
     }
     func detail(_ meeting: Meeting) -> some View {
         VStack(alignment: .leading, spacing: 18) {
@@ -478,29 +488,35 @@ struct ContentView: View {
                 step("03", "LLM 清洗", meeting.cleaned)
                 step("04", "內容確認", meeting.reviewed)
             }.padding(15).background(Color(nsColor: .controlBackgroundColor)).cornerRadius(12)
+            nextAction(!meeting.prepared ? "轉錄並整理，產生 TXT／SRT" : meeting.cleaned && !meeting.reviewed ? "對照清洗稿並確認" : meeting.reviewed ? "可交給 AI 助理做筆記" : meeting.cleanHandoff ? "把清洗工作交給 AI 助理，完成後匯入清洗稿" : "按清洗交給 AI 助理；也可直接使用 TXT／SRT")
             if !meeting.error.isEmpty { Text(meeting.error).font(.system(size: 12)).foregroundStyle(.red).textSelection(.enabled) }
             HStack(spacing: 10) {
                 if !meeting.prepared {
                     Button(meeting.raw ? "整理逐字稿" : "轉錄並整理", action: desk.run).buttonStyle(.borderedProminent).tint(accent)
+                        .modifier(NextActionHighlight())
                 }
-                Picker("提示詞", selection: $desk.profile) {
+                Picker("清洗選項", selection: $desk.profile) {
                     Text(desk.profiles.isEmpty ? "尚未設定提示詞" : "選擇提示詞").tag("")
                     ForEach(desk.profiles.indices, id: \.self) { i in
                         Text(desk.profiles[i]["label"] as? String ?? "").tag(desk.profiles[i]["key"] as? String ?? "")
                     }
                 }.frame(maxWidth: 260)
                 Button("清洗") { desk.handoff() }.disabled(!meeting.prepared || desk.profile.isEmpty)
+                    .modifier(NextActionHighlight(active: meeting.prepared && !meeting.cleaned && !meeting.cleanHandoff))
                 Button(meeting.cleaned ? "重新檢查清洗稿" : "匯入清洗稿", action: desk.importCleaned).disabled(!meeting.prepared)
+                    .modifier(NextActionHighlight(active: meeting.cleanHandoff && !meeting.cleaned))
                 Spacer(minLength: 0)
             }.disabled(desk.busy)
             if meeting.cleaned {
                 HStack {
                     if !meeting.reviewed {
                         Button("已檢查，確認清洗稿") { desk.showReview = true }.buttonStyle(.borderedProminent).tint(accent)
+                            .modifier(NextActionHighlight())
                     } else {
                         Label("內容已由你確認", systemImage: "checkmark.seal.fill").foregroundStyle(accent)
                         Spacer()
                         Button("準備會議記錄交接") { desk.handoff(summary: true) }.disabled(desk.profile.isEmpty)
+                            .modifier(NextActionHighlight())
                         Button("匯入會議記錄") { desk.importNotes() }
                     }
                 }.font(.system(size: 12)).disabled(desk.busy)
@@ -817,3 +833,15 @@ struct MeetingDeskApp: App {
     }
 }
 #endif
+
+private struct NextActionHighlight: ViewModifier {
+    var active = true
+    @State private var pulsing = false
+    func body(content: Content) -> some View {
+        content.overlay {
+            if active { RoundedRectangle(cornerRadius: 8).stroke(Color.orange, lineWidth: pulsing ? 4 : 2)
+                .padding(-4).allowsHitTesting(false) }
+        }.onAppear { pulsing = true }
+            .animation(.easeInOut(duration: 0.9).repeatForever(autoreverses: true), value: pulsing)
+    }
+}

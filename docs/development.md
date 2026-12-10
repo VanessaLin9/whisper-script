@@ -22,8 +22,8 @@ Windows 與 Mac 瀏覽器也可從 repo 根目錄執行 `python3 -m src.web_ui`�
 
 1. 從語音備忘錄拖出音檔，再拖進 App（或按「匯入音檔」選檔）。不必先放到 `Transcripts`。
 2. 確認會議名稱與錄音時間。工具保存原始音檔副本，來源不移動、不刪除；同名會議不覆寫。
-3. 按「轉錄並整理」。預設 `medium` + `zh`，輸出 TXT / SRT / JSON，再做 deterministic 預清洗。繁體校正留到 LLM 清洗，不改寫 raw ASR。
-4. 選提示詞，按「清洗」。工具在會議資料根目錄的 `.llm_jobs/inbox` 建立小份 job JSON（路徑與 hash），並依 SRT 把長會議切成約 10 分鐘的核心區段。剪貼簿只放 job 路徑。沒有可解析的 SRT 會停止，不會把整份逐字稿貼進聊天。
+3. 按「轉錄並整理」。Meeting Desk 預設依硬體建議模型 + `auto` 自動偵測語言，輸出 TXT / SRT / JSON，再做 deterministic 預清洗。繁體校正留到 LLM 清洗，不改寫 raw ASR。
+4. 選「不用提示詞／只順一次（內建校字）」或自訂提示詞，按「清洗」。沒有自訂提示詞時會自動選內建選項。工具在會議資料根目錄的 `.llm_jobs/inbox` 建立小份 job JSON（路徑與 hash），並依 SRT 把長會議切成約 10 分鐘的核心區段。剪貼簿只放 job 路徑。沒有可解析的 SRT 會停止，不會把整份逐字稿貼進聊天。
 5. Agent 把清洗稿與 result JSON 寫入 `.llm_jobs/outbox` 後，按「匯入清洗稿」。工具核對 job、來源 hash 與輸出 hash。縮短超過 20% 會擋下，不會覆寫既有稿件。
 6. 切換原始／預清洗／清洗稿檢查內容，再按「已檢查，確認清洗稿」。之後可建立會議記錄工作。匯入的是 coverage map 與草稿，不會改寫清洗稿，也不會發布 Notion。
 
@@ -31,7 +31,7 @@ Windows 與 Mac 瀏覽器也可從 repo 根目錄執行 `python3 -m src.web_ui`�
 
 **人工訂正與改名：** 點會議名稱旁的鉛筆即可改名。各逐字稿分頁的「編輯文字」可修正內容，原始／預清洗稿的修改會另存為「人工訂正」分頁，後續 LLM 使用最新訂正版。清洗稿修改後需重新確認。每次儲存保留舊版；取消或退出時會提醒未儲存的修改。時間軸以逐段字幕編輯，**序號與時間碼固定，只有文字可修改**；字幕與 TXT 分開保存，不自動互相改寫。新交接包包含訂正 TXT 與時間軸參考。
 
-設定頁可調整會議資料夾、whisper.cpp 路徑、模型與執行緒，保存至 gitignored `.local/desktop_settings.json`。預設沿用 `.env` 的資料根目錄，但 GUI 模型獨立預設為 `medium`。模型須已存在於 `whisper.cpp/models/ggml-medium.bin`。切換模型只影響之後的新轉錄；切換資料根目錄只切換清單，不移動舊資料。
+設定頁可調整會議資料夾、whisper.cpp 路徑、模型、語言與執行緒，保存至 gitignored `.local/desktop_settings.json`。預設沿用 `.env` 的資料根目錄；Meeting Desk 模型依硬體推薦（Mac 為 medium），語言預設 `auto`。所選模型須已存在於 whisper.cpp 的 models 資料夾。切換模型只影響之後的新轉錄；切換資料根目錄只切換清單，不移動舊資料。
 
 編譯結果位於 `.local/Meeting Desk.app`，可將它拖到 Dock 保留。這是綁定本機 repo / Python 路徑的 App，不是可攜式安裝包；搬移 repo 後重新執行 `bash scripts/build-desktop.sh`。
 
@@ -156,7 +156,7 @@ PREFERRED_MODEL="small"
 模型名稱與語言是兩個不同設定：
 
 - `PREFERRED_MODEL="small"` 對應 `ggml-small.bin` 多語言模型
-- `DEFAULT_LANGUAGE="zh"` 告訴 Whisper 會議主要是中文
+- `DEFAULT_LANGUAGE="zh"` 只用於命令列轉寫／錄音流程，告訴 Whisper 會議主要是中文；Meeting Desk 使用獨立設定，新安裝預設 `auto`
 - 不要寫成 `small.zh`，whisper.cpp 沒有這個模型
 - 不要使用 `small.en`，它是英文專用模型
 
@@ -377,7 +377,7 @@ export NOTION_TOKEN='***'
 PYTHONPATH=. python3 scripts/sync_prompt_notes.py
 ```
 
-同步結果位於 gitignored 的 `.local/prompt_notes/`。下次啟動 meeting pipeline 時，提示詞選單會使用本機 Markdown front matter 的 `title` 顯示；若尚未設定，Desk 的提示詞選單為空，清洗交接會停用；其他編輯與預覽功能仍可使用。完整 prompt 檔案不可提交到 GitHub。
+同步結果位於 gitignored 的 `.local/prompt_notes/`。下次啟動 meeting pipeline 時，提示詞選單會使用本機 Markdown front matter 的 `title` 顯示；即使沒有自訂筆記，Desk 仍提供內建校字選項並可清洗交接；自訂提示詞同步後也仍可切換使用。完整 prompt 檔案不可提交到 GitHub。
 
 從舊版升級時，先在自己的 Mac 上確認筆記目錄，再執行一次性遷移；工具會先備份筆記，只建立缺少的本機清單，並只補上缺少的 `key`、`title` 欄位。可重複執行，不會覆寫已有清單：
 

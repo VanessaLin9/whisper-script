@@ -41,6 +41,8 @@ Desk 建立 inbox request、分段檔與 desktop state；agent 只讀 request �
 
 `contract_digest()` 會對除了 `status` 以外的所有欄位做 canonical JSON SHA-256。Desk 匯入時會拒絕被改寫的 request；agent 只能在自己的 outbox 產生結果。`status` 的正常流程是 request `queued`，agent 結果 `done`，Desk 匯入後將 job 封存並記為 `imported`；來源變更時 Desk 會標成 `stale`。
 
+清洗交接未指定 `profile` 時使用內建校字選項，回傳 `builtin_default: true`；自訂 profile 仍可明確指定。內建提示詞同樣以唯讀檔案路徑和 SHA-256 放在 request 的 `profile` 欄位，不在 job JSON 放內文。
+
 ## clean job
 
 `inputs` 至少包含：

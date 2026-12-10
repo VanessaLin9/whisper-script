@@ -102,7 +102,7 @@ function renderMeetings() {
 }
 function updateActions() {
   if(!selected) return;
-  const m=selected, ready=!!$('profile').value, hasProfiles=(environment?.profiles||[]).some(profile=>profile.available);
+  const m=selected, ready=!!$('profile').value;
   $('process').hidden=!!m.prepared;
   $('process').textContent=m.raw?'整理逐字稿':'轉錄並整理';
   $('cleanActions').hidden=!m.prepared;
@@ -115,7 +115,10 @@ function updateActions() {
   $('handoffNotes').hidden=!m.reviewed;
   $('handoffNotes').disabled=!ready;
   $('importNotes').hidden=!m.reviewed;
-  $('actionHint').textContent=!m.prepared?'先完成轉錄與預清洗，再進行清洗交接。':!ready?(hasProfiles?'請先選擇可用的提示詞，才能建立 LLM 工作。':'尚未設定提示詞；請用上方範例開始、從舊電腦匯入，或自己在資料夾新增清洗指示。'):m.cleaned&&!m.reviewed?'請對照原始稿與清洗稿，再確認內容。':m.reviewed?'清洗稿已確認，可以準備或匯入會議記錄工作。':'清洗工作完成後，從 outbox 匯入結果。';
+  $('actionHint').textContent=!m.prepared?'下一步：按「轉錄並整理」，產生 TXT／SRT。':m.cleaned&&!m.reviewed?'下一步：對照原始稿與清洗稿，按「已檢查，確認清洗稿」。':m.reviewed?'下一步：可準備或匯入會議記錄工作。':m.clean_handoff?'下一步：把清洗工作交給 AI 助理，完成後按「匯入清洗稿」。':!ready?'下一步：先選清洗選項，再按「清洗」交給 AI 助理。不清洗、直接使用 TXT／SRT 也可以。':'下一步：按「清洗」交給 AI 助理；完成後按「匯入清洗稿」。不清洗、直接使用 TXT／SRT 也可以。';
+  document.querySelectorAll('.next-highlight').forEach(node=>node.classList.remove('next-highlight'));
+  const nextId=!m.prepared?'process':m.cleaned&&!m.reviewed?'review':m.reviewed?'handoffNotes':m.clean_handoff?'importJob':'handoffClean';
+  if(!$(nextId).disabled) $(nextId).classList.add('next-highlight');
   if(m.prepared&&!m.cleaned) $('actionHint').textContent+=' 清洗和筆記需要你自己的 AI 助理接手；本程式沒有金鑰，也不會自行呼叫 AI。請依「接上 AI 助理」的說明連接 Cursor 或 Codex，或讓助理直接處理工作檔。';
   for(const [id,done] of [['step1',true],['step2',m.prepared],['step3',m.cleaned],['step4',m.reviewed]]) $(id).classList.toggle('done',!!done);
   for(const button of $('kinds').querySelectorAll('button')) {
@@ -135,6 +138,7 @@ function updateActions() {
 async function choose(id) {
   selected=meetings.find(m=>m.id===id)||null; preview=null; previewKind=null;
   $('welcome').hidden=!!selected; $('detail').hidden=!selected;
+  $('welcomeImport').classList.toggle('next-highlight',!selected);
   renderMeetings();
   if(!selected) return;
   $('meetingTitle').textContent=selected.title;
@@ -174,8 +178,9 @@ async function loadEnvironment() {
   $('checks').replaceChildren(...(environment.checks||[]).map(c=>el('p',(c.ok?'✓ ':'✕ ')+c.name,c.ok?'check-ok':'check-error')));
   const previous=$('profile').value; $('profile').replaceChildren(); const empty=el('option',(environment.profiles||[]).some(profile=>profile.available)?'選擇提示詞':'尚未設定提示詞'); empty.value=''; $('profile').append(empty);
   for(const profile of environment.profiles||[]) { const option=el('option',profile.label); option.value=profile.key; option.disabled=!profile.available; $('profile').append(option); }
-  $('profile').value=[...$('profile').options].some(o=>o.value===previous&&!o.disabled)?previous:'';
-  $('promptGuide').hidden=(environment.profiles||[]).some(profile=>profile.available);
+  const own=(environment.profiles||[]).filter(p=>p.available&&p.key!=='builtin-proofread');
+  $('profile').value=[...$('profile').options].some(o=>o.value===previous&&!o.disabled)?previous:(own.length?'':'builtin-proofread');
+  $('promptGuide').hidden=own.length>0;
   updateActions();
 }
 async function refreshPrompts() {
@@ -253,7 +258,7 @@ async function loadJobs() {
   $('jobCount').textContent=String((data.jobs||[]).length);
   if($('jobsPanel').hidden) return;
   $('jobs').replaceChildren();
-  if(!data.jobs?.length&&!data.invalid?.length) { $('jobs').append(el('p','目前沒有 LLM 工作。完成預清洗並選擇提示詞後，可在會議詳情建立清洗工作。','empty-list')); return; }
+  if(!data.jobs?.length&&!data.invalid?.length) { $('jobs').append(el('p','目前沒有 LLM 工作。完成預清洗後，可在會議詳情選內建校字或自訂提示詞建立清洗工作。','empty-list')); return; }
   for(const job of data.jobs||[]) {
     const card=el('article',null,'job'); card.append(el('strong',(jobStage[job.stage]||job.stage||'工作')+' · '+(jobStatus[job.status]||job.status||'待處理')));
     for(const [key,label] of [['job_id','工作 ID'],['location','位置'],['meeting_title','會議'],['job_path','工作檔']]) if(job[key]) card.append(el('p',label+'：'+(key==='location'?(jobLocation[job[key]]||job[key]):job[key])));
@@ -302,11 +307,12 @@ async function pollProcess() {
     processId=null; $('progressBar').hidden=true; syncBusy();
     if(!data.result.ok) throw new Error(data.result.error||'處理未完成。請檢查音檔、模型與磁碟空間後重試。');
     await loadMeetings(); if(selected?.prepared) await loadPreview('prepared');
-    const done='轉錄與預清洗完成（'+(data.result.backend||'CPU')+'）。選擇提示詞，即可準備 LLM 交接。';
+    const done='轉錄與預清洗完成（'+(data.result.backend||'CPU')+'）。下一步：按「清洗」交給 AI 助理；不清洗、直接使用 TXT／SRT 也可以。';
     notify(selected?.warnings?.length?selected.warnings.map(w=>w.message).join(' ')+' '+done:done,selected?.warnings?.length?'info':'success');
-    if(selected?.prepared&&!(environment?.profiles||[]).some(profile=>profile.available)) {
-      if(await ask('轉錄完成','要接著清洗嗎？目前沒有提示詞，可以先用範例開始、從舊電腦匯入，或自己新增。',{yes:'建立提示詞'})) await managePrompts();
-    } else if(selected?.prepared&&await ask('轉錄完成','要接著清洗嗎？請先選一個提示詞，再按「清洗」把工作交給你的 AI 助理。',{yes:'選擇提示詞'})) $('profile').focus();
+    if(selected?.prepared&&await ask('轉錄完成','要接著清洗嗎？可用內建校字或自訂提示詞交給 AI 助理；不清洗、直接使用 TXT／SRT 也可以。',{yes:'接著清洗'})) {
+      ($('profile').value?$('handoffClean'):$('profile')).focus();
+      $('handoffClean').scrollIntoView({behavior:'smooth',block:'center'});
+    }
   } catch(e) { processId=null; $('progressBar').hidden=true; syncBusy(); notify(e.message,'error'); await loadMeetings().catch(()=>{}); }
 }
 function bind(id,fn) { $(id).addEventListener('click',()=>run(fn)); }

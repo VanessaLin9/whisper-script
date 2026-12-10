@@ -434,7 +434,7 @@ class WebUITests(unittest.TestCase):
         self.assertEqual(info['count'], 0)
         self.assertFalse(Path(info['path']).exists())
         call('create_prompt_template')
-        self.assertEqual(call('environment')['profiles'][0]['key'], 'my-prompt')
+        self.assertIn('my-prompt', [item['key'] for item in call('environment')['profiles']])
         destination = Path(self.temp.name) / 'prompts.zip'
         export_preview = call('export_prompts', destination=str(destination))
         self.assertFalse(destination.exists())
@@ -445,7 +445,7 @@ class WebUITests(unittest.TestCase):
         self.assertEqual(call('prompts_info')['count'], 1)
         call('import_prompts', source=str(destination), on_conflict='rename', dry_run=False,
              preview_token=preview['preview_token'])
-        self.assertEqual(len(call('environment')['profiles']), 2)
+        self.assertEqual(len(call('environment')['profiles']), 3)
         with patch('src.desktop.service.open_directory') as opener:
             call('open_prompts_dir')
         opener.assert_called_once_with(Path(info['path']))
@@ -490,13 +490,13 @@ class WebUITests(unittest.TestCase):
         self.assertIn('if(!wizardModelChosen){', refresh)
         self.assertIn('wizardModel=preferred;', refresh.split('if(!wizardModelChosen){', 1)[1].split('}', 1)[0])
 
-    def test_prompt_hint_distinguishes_unselected_from_unavailable(self):
+    def test_builtin_prompt_is_available_and_next_action_highlighted(self):
         source = (Path(__file__).resolve().parents[1] / 'src' / 'web_ui' / 'static' / 'app.js').read_text(encoding='utf-8')
         update_actions = source.split('function updateActions() {', 1)[1].split('async function choose(id) {', 1)[0]
-        self.assertIn("hasProfiles=(environment?.profiles||[]).some(profile=>profile.available)", update_actions)
-        self.assertNotIn('environment.profiles', update_actions)
-        self.assertIn("!ready?(hasProfiles?'請先選擇可用的提示詞，才能建立 LLM 工作。':'尚未設定提示詞", source)
-        self.assertIn("(environment.profiles||[]).some(profile=>profile.available)?'選擇提示詞':'尚未設定提示詞'", source)
+        self.assertIn("const nextId=!m.prepared?'process'", update_actions)
+        self.assertIn("$('handoffClean').disabled=!ready", update_actions)
+        self.assertIn("own.length?'':'builtin-proofread'", source)
+        self.assertIn('不清洗、直接使用 TXT／SRT 也可以', source)
 
     def test_close_confirmation_uses_local_api(self):
         source = (Path(__file__).resolve().parents[1] / 'src' / 'web_ui' / 'static' / 'app.js').read_text(encoding='utf-8')

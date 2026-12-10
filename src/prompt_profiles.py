@@ -13,7 +13,15 @@ from pathlib import Path
 from src.platform_support import data_dir, is_frozen
 
 
+BUILTIN_PROFILE_KEY = "builtin-proofread"
+BUILTIN_PROFILE_PATH = Path(__file__).with_name("builtin_proofread.md")
+
 DEFAULT_PROMPT_PROFILES: dict[str, dict[str, str]] = {
+    BUILTIN_PROFILE_KEY: {
+        "label": "不用提示詞／只順一次（內建校字）",
+        "source": "builtin",
+        "local_path": str(BUILTIN_PROFILE_PATH),
+    },
     "new": {
         "label": "尚未建立（只產生待補提示詞的 state）",
         "source": "not-registered",
@@ -73,6 +81,8 @@ def load_prompt_profiles(notes_dir: Path | None = None) -> dict[str, dict[str, s
             continue
         label = metadata.get("title") or metadata.get("label") or key
         source = metadata.get("source") or metadata.get("page_id") or "local"
+        if key in DEFAULT_PROMPT_PROFILES:
+            continue
         profiles[key] = {
             "label": label,
             "title": label,

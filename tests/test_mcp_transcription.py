@@ -385,7 +385,7 @@ class ElicitationTests(unittest.IsolatedAsyncioTestCase):
     async def test_no_profiles_guides_setup(self):
         result = await self.check('accept', profiles=[])
         self.assertEqual(self.calls, [])
-        self.assertIn('建立本機清洗提示詞', result['next_step'])
+        self.assertIn('內建校字提示詞', result['next_step'])
 
 
 if __name__ == '__main__':

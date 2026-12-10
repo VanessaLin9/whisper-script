@@ -18,7 +18,7 @@ WORKFLOW_GUIDE = ("每完成一步，請用白話說明剛完成什麼、下一�
                   "透過 MCP 處理錄音時，預設從轉錄一路協助到清洗完成：用 transcribe_start 開始，"
                   "用 transcribe_status 查進度；轉錄一完成就主動問『要接著清洗嗎？』並讓使用者選提示詞。"
                   "支援確認按鈕的用戶端會收到詢問；其他情況請依 next_step 用文字詢問。"
-                  "沒有提示詞就先引導建立。清洗完成後請使用者對照原稿確認，再問要不要做筆記。"
+                  "沒有自訂提示詞時可使用內建校字選項，不必先建立提示詞。清洗完成後請使用者對照原稿確認，再問要不要做筆記。"
                   "不接 MCP 也可依工作檔契約讀 inbox、寫 outbox。")
 
 PATH_ERROR_NEXT_STEP = ("MCP 只能讀這台電腦的檔案。若附件有本機絕對路徑，還原外層引號或 shell 跳脫後重試；"
@@ -36,9 +36,9 @@ UI_HELP = [{"name": open_settings_tool_spec()["name"], "summary": open_settings_
 
 def _completion_step(profiles):
     if not profiles:
-        return "轉錄和預清洗已完成。目前沒有可用提示詞。請先帶使用者建立本機清洗提示詞，因為 AI 需要它才知道如何整理逐字稿；完成後可清洗，或先檢查原稿。"
+        return "轉錄和預清洗已完成。下一步可用內建校字提示詞建立清洗交接；不清洗、直接使用 TXT／SRT 也可以。"
     choices = "、".join(item["label"] for item in profiles)
-    return f"轉錄和預清洗已完成。請現在主動問使用者『要接著清洗嗎？』，並請他從 {choices} 選一個提示詞；提示詞會告訴 AI 如何整理逐字稿。也可先檢查原稿或暫不清洗。"
+    return f"轉錄和預清洗已完成。請現在主動問使用者『要接著清洗嗎？』，並請他從 {choices} 選一個提示詞；提示詞會告訴 AI 如何整理逐字稿。不清洗、直接使用 TXT／SRT 也可以。"
 
 
 def _failure_step(result):

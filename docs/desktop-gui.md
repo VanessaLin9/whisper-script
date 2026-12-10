@@ -58,7 +58,7 @@ GUI 清單可以讀取 legacy raw workspace；單一資料夾損壞／多份 raw
 2. 轉錄成功後先保存 raw，再產生 prepared + manifest。已有 raw 時不重跑 Whisper；已有 prepared 必須與 manifest 的 source/output SHA-256 一致才重用。原始產物不覆寫。
 3. 取消傳到現有 core；core 負責終止／回收子程序、清掉本次 partial artifacts。音檔副本保留。失敗／取消保存 attempt 結果，可回同一會議重試。
 4. 強制關閉後，`running` 不代表成功；重啟顯示可續跑。已有來源／輸出衝突時 fail closed，不能為了續跑刪除不明產物。
-5. 清洗 job 必須選定有本機 note 的 profile，並記錄目前有效逐字稿、SRT 與 profile 的路徑和 hash。缺本機 note 時停止，沿用 README 的 prompt 同步入口。profile 或輸入變更會把 job 標成 stale。
+5. 清洗 job 可選內建校字 profile 或本機 note 的 profile，並記錄目前有效逐字稿、SRT 與 profile 的路徑和 hash。沒有自訂 note 時使用內建校字。profile 或輸入變更會把 job 標成 stale。
 6. 匯入讀取該 job 約定的 outbox 檔，核對 job ID、來源 hash、輸出 hash 與檔案位置。清洗稿需非空、縮短不超過 20%；以人工訂正稿（沒有才用 prepared）字元數為主要長度基準。檢查通過後仍是 `pending_review`，不是語意保真的自動證明。舊的選檔匯入仍可用於重新檢查既有清洗稿。
 7. 使用者對照檢查後才設為 `passed`，保存 reviewer/time；展示與 summary 交接重新檢查 raw/prepared/cleaned hashes。檔案外部修改會失去已確認狀態。
 8. 已存在的 cleaned 不覆寫。可選取同一個 cleaned 檔做重新驗證／採納 legacy 產物；若匯入不同檔案，會另存人工版本目錄並更新目前路徑，舊版仍保留。
