@@ -44,6 +44,7 @@ PYTHONPATH="$ROOT" python3 tests/test_mcp_server.py -v
 PYTHONPATH="$ROOT" python3 tests/test_mcp_transcription.py -v
 PYTHONPATH="$ROOT" python3 tests/test_web_ui.py -v
 PYTHONPATH="$ROOT" python3 tests/test_model_download.py -v
+PYTHONPATH="$ROOT" python3 tests/test_install_mac.py -v
 PYTHONPATH="$ROOT" python3 tests/test_cuda_accelerator.py -v
 bash tests/test_recorder_audio.sh
 bash tests/test_shell_workflows.sh
