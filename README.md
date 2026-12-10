@@ -2,6 +2,8 @@
 
 匯入音檔，在自己的電腦完成轉錄、訂正與會議整理。
 
+Mac 使用者可直接貼給 AI 助理：「請幫我安裝 Meeting Desk：https://github.com/VanessaLin9/whisper-script ，照 repo 的 docs/agent-guide.md〈Mac 安裝（由 agent 執行）〉做；需要我操作系統視窗時先告訴我。」詳見[Mac 安裝說明](docs/agent-guide.md#mac-安裝由-agent-執行)。
+
 ## 下載
 
 - [下載 Windows 安裝檔](https://github.com/VanessaLin9/whisper-script/releases/latest/download/MeetingDesk-Setup-win64.exe)
@@ -19,7 +21,7 @@ Meeting Desk 可匯入本機音檔，以 whisper.cpp 在本機轉錄，產生逐
 
 ## 系統需求
 
-Windows 10／11 64 位元。建議至少 8 GB 記憶體與 4 GB 可用硬碟空間；偵測到 NVIDIA 顯卡時建議 medium 模型，否則建議 small。首次開啟需要網路下載模型。Mac 目前請依[開發者說明](docs/development.md)安裝。
+Windows 10／11 64 位元。建議至少 8 GB 記憶體與 4 GB 可用硬碟空間；偵測到 NVIDIA 顯卡時建議 medium 模型，否則建議 small。首次開啟需要網路下載模型。Mac 可請 AI 助理依[Mac 安裝說明](docs/agent-guide.md#mac-安裝由-agent-執行)安裝。
 
 Windows 有 NVIDIA 顯卡但 GPU 套件未安裝、下載中或損毀時，助理會呼叫 `open_settings(section=gpu)`，再請你按畫面亮起來的地方；套件已安裝就直接開始轉錄，不用打開設定頁。沒有 NVIDIA 時直接選 small，Mac 選 medium 並自動使用 Metal，也不用打開 GPU 設定頁。套件從 [whisper.cpp 官方 GitHub release](https://github.com/ggml-org/whisper.cpp)直接下載，Meeting Desk 不重新包裝或散布。套件含 NVIDIA CUDA runtime、cuBLAS、NVRTC 的 `cudart64_12.dll`、`cublas64_12.dll`、`cublasLt64_12.dll`、`nvrtc64_120_0.dll`、`nvrtc-builtins64_124.dll`，均屬 [NVIDIA CUDA Toolkit EULA](https://docs.nvidia.com/cuda/eula/index.html) Attachment A 可再散布元件。需要 NVIDIA 驅動 551.61 以上，不需安裝 CUDA Toolkit。未下載或 GPU 執行失敗時會用安裝檔內建的 CPU 版轉錄。
 
