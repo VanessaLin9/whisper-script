@@ -13,6 +13,8 @@ struct Meeting: Identifiable {
     let error: String
     let nextStep: String
     let profile: String
+    let notesFormat: String
+    let notesProfile: String
     let raw: Bool
     let prepared: Bool
     let corrected: Bool
@@ -30,6 +32,8 @@ struct Meeting: Identifiable {
         error = value["error"] as? String ?? ""
         nextStep = value["next_step"] as? String ?? ""
         profile = value["profile"] as? String ?? ""
+        notesFormat = value["notes_format"] as? String ?? "auto"
+        notesProfile = value["notes_profile"] as? String ?? ""
         raw = value["raw"] as? Bool ?? false
         prepared = value["prepared"] as? Bool ?? false
         corrected = value["corrected"] as? Bool ?? false
@@ -89,6 +93,9 @@ final class Desk: ObservableObject {
     @Published var checks: [[String: Any]] = []
     @Published var profiles: [[String: Any]] = []
     @Published var profile = ""
+    @Published var notesFormats: [[String: Any]] = []
+    @Published var notesFormat = "auto"
+    @Published var notesProfile = ""
     @Published var preview = ""
     @Published var previewPath = ""
     @Published var previewKind = "prepared"
@@ -203,6 +210,7 @@ final class Desk: ObservableObject {
             self.settings = value["settings"] as? [String: Any] ?? [:]
             self.checks = value["checks"] as? [[String: Any]] ?? []
             self.profiles = value["profiles"] as? [[String: Any]] ?? []
+            self.loadNotesFormats()
             self.loadAgentConnection(showWizard: true)
         }
     }
@@ -314,10 +322,63 @@ final class Desk: ObservableObject {
     }
     func handoff(summary: Bool = false) {
         guard let selected = selected else { return }
-        call(["action": "handoff", "folder": selected, "profile": profile, "summary": summary]) { value in
+        call(["action": "handoff", "folder": selected, "profile": summary ? notesProfile : profile,
+              "summary": summary, "notes_format": summary ? notesFormat : "auto"]) { value in
             self.presentHandoff(value, summary: summary)
             self.refresh()
         }
+    }
+    func loadNotesFormats() {
+        call(["action": "list_notes_formats"]) { value in
+            self.notesFormats = value["formats"] as? [[String: Any]] ?? []
+        }
+    }
+    func editNotesFormat() {
+        let current = notesFormats.first { ($0["key"] as? String) == notesFormat }
+        let editable = current?["built_in"] as? Bool == false
+        let alert = NSAlert()
+        alert.messageText = editable ? "編輯會議記錄格式" : "新增會議記錄格式"
+        alert.addButton(withTitle: "儲存")
+        alert.addButton(withTitle: "取消")
+        let key = NSTextField(string: editable ? (current?["key"] as? String ?? "") : "")
+        key.placeholderString = "代號：小寫英文、數字、連字號"
+        let label = NSTextField(string: editable ? (current?["label"] as? String ?? "") : "")
+        label.placeholderString = "格式名稱"
+        let details = NSTextView(frame: NSRect(x: 0, y: 0, width: 350, height: 110))
+        details.string = editable ? (current?["description"] as? String ?? "") : ""
+        details.isVerticallyResizable = true
+        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 350, height: 110))
+        scroll.documentView = details
+        scroll.hasVerticalScroller = true
+        let stack = NSStackView(views: [key, label, scroll])
+        stack.orientation = .vertical
+        stack.spacing = 8
+        stack.frame = NSRect(x: 0, y: 0, width: 350, height: 180)
+        alert.accessoryView = stack
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        call(["action": "save_notes_format", "key": key.stringValue, "label": label.stringValue,
+              "description": details.string]) { value in
+            self.notesFormat = (value["format"] as? [String: Any])?["key"] as? String ?? "auto"
+            self.loadNotesFormats()
+        }
+    }
+    func deleteNotesFormat() {
+        guard let current = notesFormats.first(where: { ($0["key"] as? String) == notesFormat }),
+              current["built_in"] as? Bool == false else { return }
+        let alert = NSAlert()
+        alert.messageText = "刪除這份自訂格式？"
+        alert.addButton(withTitle: "刪除")
+        alert.addButton(withTitle: "取消")
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        call(["action": "delete_notes_format", "key": notesFormat]) { _ in
+            self.notesFormat = "auto"
+            self.loadNotesFormats()
+        }
+    }
+    func rememberNotesOptions() {
+        guard let selected = selected else { return }
+        call(["action": "select_notes_options", "folder": selected, "notes_format": notesFormat,
+              "profile": notesProfile]) { _ in self.refresh() }
     }
     func presentHandoff(_ value: [String: Any], summary: Bool) {
         guard let instruction = value["agent_instruction"] as? String,
@@ -505,6 +566,8 @@ struct ContentView: View {
         .onAppear { desk.load() }
         .onChange(of: desk.selected) {
             desk.profile = desk.meeting?.profile ?? ""
+            desk.notesFormat = desk.meeting?.notesFormat ?? "auto"
+            desk.notesProfile = desk.meeting?.notesProfile ?? ""
             if desk.profile.isEmpty && !desk.profiles.contains(where: { ($0["key"] as? String) != "builtin-proofread" && ($0["available"] as? Bool) == true }) {
                 desk.profile = "builtin-proofread"
             }
@@ -512,6 +575,8 @@ struct ContentView: View {
             else if desk.previewKind == "corrected" { desk.previewKind = "prepared" }
             desk.readPreview()
         }
+        .onChange(of: desk.notesFormat) { desk.rememberNotesOptions() }
+        .onChange(of: desk.notesProfile) { desk.rememberNotesOptions() }
         .onChange(of: desk.previewKind) { desk.readPreview() }
         .sheet(isPresented: Binding(get: { desk.importDraft != nil }, set: { if !$0 { desk.importDraft = nil } })) {
             ImportView(desk: desk, draft: desk.importDraft ?? [:])
@@ -651,7 +716,7 @@ struct ContentView: View {
                 step("03", "LLM 清洗", meeting.cleaned)
                 step("04", "內容確認", meeting.reviewed)
             }.padding(15).background(Color(nsColor: .controlBackgroundColor)).cornerRadius(12)
-            nextAction(!meeting.prepared ? "轉錄並整理，產生 TXT／SRT" : meeting.cleaned && !meeting.reviewed ? "對照清洗稿並確認" : meeting.reviewed ? (desk.profile.isEmpty || desk.profile == "builtin-proofread" ? (meeting.nextStep.isEmpty ? "清洗稿已確認，已完成。會議記錄為選用；需要時請先選擇或建立自訂提示詞。" : meeting.nextStep) : "可交給 AI 助理做筆記") : desk.agentConnection["status"] as? String != "已接上" ? "先到「接上 AI 助理」設定，才能請助理清洗" : meeting.cleanHandoff ? "把剪貼簿裡的指令貼給你的 AI 助理，完成後匯入清洗稿" : "按清洗交給 AI 助理；也可直接使用 TXT／SRT")
+            nextAction(!meeting.prepared ? "轉錄並整理，產生 TXT／SRT" : meeting.cleaned && !meeting.reviewed ? "對照清洗稿並確認" : meeting.reviewed ? "清洗稿已確認；選格式後可準備會議記錄交接" : desk.agentConnection["status"] as? String != "已接上" ? "先到「接上 AI 助理」設定，才能請助理清洗" : meeting.cleanHandoff ? "把剪貼簿裡的指令貼給你的 AI 助理，完成後匯入清洗稿" : "按清洗交給 AI 助理；也可直接使用 TXT／SRT")
             if !meeting.error.isEmpty { Text(meeting.error).font(.system(size: 12)).foregroundStyle(.red).textSelection(.enabled) }
             HStack(spacing: 10) {
                 if !meeting.prepared {
@@ -678,13 +743,37 @@ struct ContentView: View {
                     } else {
                         Label("內容已由你確認", systemImage: "checkmark.seal.fill").foregroundStyle(accent)
                         Spacer()
-                        Button("準備會議記錄交接") { desk.handoff(summary: true) }
-                            .disabled(desk.profile.isEmpty || desk.profile == "builtin-proofread")
-                            .help("會議記錄需要先選擇或建立自訂提示詞。")
-                            .modifier(NextActionHighlight(active: !desk.profile.isEmpty && desk.profile != "builtin-proofread"))
-                        Button("匯入會議記錄") { desk.importNotes() }
                     }
                 }.font(.system(size: 12)).disabled(desk.busy)
+                if meeting.reviewed {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            Picker("會議記錄格式", selection: $desk.notesFormat) {
+                                ForEach(desk.notesFormats.indices, id: \.self) { i in
+                                    Text(desk.notesFormats[i]["label"] as? String ?? "").tag(desk.notesFormats[i]["key"] as? String ?? "")
+                                }
+                            }.frame(maxWidth: 310)
+                            Button("新增／編輯") { desk.editNotesFormat() }
+                            Button("刪除自訂") { desk.deleteNotesFormat() }
+                                .disabled(desk.notesFormats.first(where: { ($0["key"] as? String) == desk.notesFormat })?["built_in"] as? Bool != false)
+                            Spacer(minLength: 0)
+                        }
+                        HStack {
+                            Picker("背景提示詞（選用）", selection: $desk.notesProfile) {
+                                Text("不使用").tag("")
+                                ForEach(desk.profiles.indices, id: \.self) { i in
+                                    if (desk.profiles[i]["key"] as? String) != "builtin-proofread" && (desk.profiles[i]["available"] as? Bool) == true {
+                                        Text(desk.profiles[i]["label"] as? String ?? "").tag(desk.profiles[i]["key"] as? String ?? "")
+                                    }
+                                }
+                            }.frame(maxWidth: 310)
+                            Button("準備會議記錄交接") { desk.handoff(summary: true) }
+                                .modifier(NextActionHighlight(active: true))
+                            Button("匯入會議記錄") { desk.importNotes() }
+                            Spacer(minLength: 0)
+                        }
+                    }.font(.system(size: 12)).disabled(desk.busy)
+                }
             }
             HStack {
                 Picker("預覽", selection: $desk.previewKind) {

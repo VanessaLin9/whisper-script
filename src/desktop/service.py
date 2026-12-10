@@ -22,6 +22,7 @@ from pathlib import Path
 from env_loader import load_env
 from env_loader import validate_model_language
 from src import prompt_transfer
+from src import notes_formats
 from src.common.cancellation import OperationCancelled
 from src.desktop.editing import edit_token, effective_paths, file_hash, parse_srt, revise_srt, store_revision
 from src.desktop.jobs import (
@@ -64,7 +65,7 @@ _GENERIC_TRANSCRIPTION_ERROR = "處理未完成。請檢查音檔、模型與磁
 LANGUAGES = {"auto", "zh", "en", "ja", "ko"}
 SETTINGS_VERSION = 2
 LEGACY_MISSING_NOTES_PROFILE = "找不到建立會議記錄工作所需的提示詞 profile"
-OPTIONAL_NOTES_NEXT_STEP = "清洗稿已確認，已完成。會議記錄為選用；需要時請先選擇或建立自訂提示詞，再按「準備會議記錄交接」。"
+OPTIONAL_NOTES_NEXT_STEP = "清洗稿已確認。會議記錄為選用；選擇格式（預設已選好），再按「準備會議記錄交接」。"
 
 
 def agent_instruction(title: str, job_id: str, job_path: str, summary: bool = False) -> str:
@@ -251,6 +252,27 @@ class DesktopService:
     def prompts_info(self) -> dict:
         return prompt_transfer.prompts_info(default_prompt_notes_dir())
 
+    def list_notes_formats(self) -> dict:
+        return {"formats": notes_formats.list_formats()}
+
+    def save_notes_format(self, key: str, label: str, description: str) -> dict:
+        return {"format": notes_formats.save_format(key, label, description)}
+
+    def delete_notes_format(self, key: str) -> dict:
+        return notes_formats.delete_format(key)
+
+    def select_notes_options(self, value: str, notes_format: str, profile: str = "") -> dict:
+        folder = self.folder(value)
+        selected = notes_formats.resolve_format(notes_format)
+        if profile and (profile == BUILTIN_PROFILE_KEY or profile == "new" or
+                        profile not in load_prompt_profiles()):
+            raise ValueError("找不到背景提示詞，請重新選擇。")
+        with meeting_lock(folder):
+            state = read_json(folder / STATE_NAME)
+            state.update(notes_format=selected["key"], notes_profile=profile or "")
+            atomic_json(folder / STATE_NAME, state)
+        return {"meeting": self.row(folder)}
+
     def export_prompts(self, destination: str, *, dry_run=True, on_warning="all", preview_token=None) -> dict:
         return prompt_transfer.export_prompts(default_prompt_notes_dir(), destination, dry_run=dry_run,
                                               on_warning=on_warning, preview_token=preview_token)
@@ -353,7 +375,7 @@ class DesktopService:
             return {"id": str(folder), "title": state.get("title", fallback_title), "date": display_date,
                     "status": "需要整理", "needs_organization": True, "organization_message": message,
                     "raw_candidates": candidates, "error": "", "warnings": [], "next_step": message,
-                    "profile": "", "raw": False, "prepared": False, "corrected": False,
+                    "profile": "", "notes_profile": "", "notes_format": "auto", "raw": False, "prepared": False, "corrected": False,
                     "cleaned": False, "reviewed": False, "clean_handoff": False, "files": {}}
         status = "待轉錄"
         if paths["raw"].exists():
@@ -394,6 +416,9 @@ class DesktopService:
                 "next_step": OPTIONAL_NOTES_NEXT_STEP if optional_notes else
                              "先到「接上 AI 助理」設定，才能請助理清洗。" if paths["prepared"].exists() and not paths["cleaned"].exists() and not recent_seen(self.repo) else "",
                 "profile": state.get("profile", ""),
+                "notes_profile": (state.get("notes_profile", state.get("profile"))
+                                  if state.get("notes_profile", state.get("profile")) not in {None, BUILTIN_PROFILE_KEY} else ""),
+                "notes_format": state.get("notes_format") or "auto",
                 "raw": paths["raw"].exists(), "prepared": paths["prepared"].exists(),
                 "corrected": paths["corrected"].exists(),
                 "cleaned": paths["cleaned"].exists(), "reviewed": status == "清洗已確認",
@@ -569,7 +594,7 @@ class DesktopService:
         if not isinstance(job, dict):
             raise ValueError("工作 JSON 必須是物件。")
         required = ("job_id", "stage", "status", "created_at", "meeting_dir", "meeting_title",
-                    "profile", "inputs", "expected_output")
+                    "inputs", "expected_output")
         missing = [key for key in required if key not in job]
         if missing:
             raise ValueError("工作缺少欄位：" + "、".join(missing) + "。")
@@ -589,10 +614,15 @@ class DesktopService:
             raise ValueError("created_at 不是有效的 ISO 時間字串。") from exc
         if not isinstance(job["meeting_dir"], str) or not isinstance(job["meeting_title"], str):
             raise ValueError("meeting_dir 與 meeting_title 必須是字串。")
-        profile = job["profile"]
-        if (not isinstance(profile, dict) or not isinstance(profile.get("key"), str)
-                or not isinstance(profile.get("path"), str) or not isinstance(profile.get("sha256"), str)):
+        profile = job.get("profile")
+        if ((job["stage"] == "clean" or profile is not None) and
+                (not isinstance(profile, dict) or not isinstance(profile.get("key"), str)
+                 or not isinstance(profile.get("path"), str) or not isinstance(profile.get("sha256"), str))):
             raise ValueError("profile 必須含有 key、path 與 sha256。")
+        fmt = job.get("notes_format")
+        if fmt is not None and (not isinstance(fmt, dict) or any(not isinstance(fmt.get(key), str)
+                                                                    for key in ("key", "label", "path", "sha256"))):
+            raise ValueError("notes_format 必須含有 key、label、path 與 sha256。")
         inputs = job["inputs"]
         if not isinstance(inputs, dict):
             raise ValueError("inputs 必須是物件。")
@@ -622,7 +652,9 @@ class DesktopService:
             "job_id": job["job_id"], "stage": job["stage"], "status": job["status"],
             "job_path": str(path), "location": location, "meeting_dir": job["meeting_dir"],
             "meeting_title": job["meeting_title"],
-            "profile": {"key": job["profile"]["key"], "sha256": job["profile"]["sha256"]},
+            "profile": ({"key": job["profile"]["key"], "sha256": job["profile"]["sha256"]}
+                        if job.get("profile") else None),
+            "notes_format": job.get("notes_format") or {"key": "auto"},
             "input": {"path": main_input["path"], "sha256": main_input["sha256"]},
             "input_path": main_input["path"], "input_sha256": main_input["sha256"],
             "expected_output": job["expected_output"], "result_ready": result_path.is_file(),
@@ -643,8 +675,9 @@ class DesktopService:
         try:
             state = read_json(folder / STATE_NAME)
             paths = self.effective(folder, state)
-            profile_path = Path(job["profile"].get("path", ""))
-            profile_sha = self._list_file_hash(profile_path)
+            profile = job.get("profile") or {}
+            profile_path = Path(profile.get("path", ""))
+            profile_sha = self._list_file_hash(profile_path) if profile else ""
             if job["stage"] == "clean":
                 reasons.extend(stale_reasons(
                     job, transcript_sha256=self._list_file_hash(paths["input"]),
@@ -658,8 +691,20 @@ class DesktopService:
                 recorded = job["inputs"]["cleaned"].get("sha256")
                 if current != recorded:
                     reasons.append("cleaned")
-            if profile_sha != job["profile"].get("sha256") or not profile_path.is_file():
+            if profile and (profile_sha != profile.get("sha256") or not profile_path.is_file()):
                 reasons.append("profile")
+            if job["stage"] == "notes" and "notes_profile" in state and (state["notes_profile"] or "") != profile.get("key", ""):
+                reasons.append("profile")
+            if job["stage"] == "notes" and isinstance(job.get("notes_format"), dict):
+                fmt = job["notes_format"]
+                try:
+                    current_format = notes_formats.resolve_format(fmt.get("key"))
+                except (OSError, ValueError):
+                    current_format = None
+                if (current_format is None or current_format["sha256"] != fmt.get("sha256") or
+                        current_format["path"] != fmt.get("path") or
+                        (state.get("notes_format") or "auto") != fmt.get("key")):
+                    reasons.append("notes_format")
         except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
             reasons.append("meeting_files")
             stale_detail = str(exc) or exc.__class__.__name__
@@ -795,34 +840,36 @@ class DesktopService:
                 "language": attempt.get("result_language", language),
                 "files": {key: str(paths[key]) for key in ("raw", "srt") if paths[key].is_file()}}
 
-    def handoff(self, value: str, profile: str | None = None, summary: bool = False) -> dict:
+    def handoff(self, value: str, profile: str | None = None, summary: bool = False,
+                notes_format: str | None = None) -> dict:
         folder = self.folder(value)
         with meeting_lock(folder):
             self.prepare(folder)
             paths = self.effective(folder)
             profiles = load_prompt_profiles()
-            if not profile:
-                profile = BUILTIN_PROFILE_KEY if not summary else self.row(folder).get("profile") or BUILTIN_PROFILE_KEY
-            if profile not in profiles or profile == "new":
-                raise ValueError("尚未設定或選擇提示詞；請先在本機提示詞目錄新增筆記。")
+            if not profile and not summary:
+                profile = BUILTIN_PROFILE_KEY
             if summary and profile == BUILTIN_PROFILE_KEY:
-                raise ValueError("內建校字提示詞只適用於清洗；會議記錄需要先選擇或建立自訂提示詞。")
-            selected = profiles[profile]
-            note_path = selected.get("local_path")
-            if not note_path or not Path(note_path).is_file():
+                profile = ""
+            if profile and (profile not in profiles or profile == "new"):
+                raise ValueError("尚未設定或選擇提示詞；請先在本機提示詞目錄新增筆記。")
+            selected = profiles.get(profile) if profile else None
+            note_path = selected.get("local_path") if selected else None
+            if profile and (not note_path or not Path(note_path).is_file()):
                 raise ValueError("此提示詞尚未同步到本機，請先同步提示詞筆記。")
             state = read_json(folder / STATE_NAME)
-            note = Path(note_path)
-            state.update(profile=profile, prompt_hash=digest(note))
+            note = Path(note_path) if note_path else None
             if summary:
                 if not self.row(folder)["reviewed"]:
                     raise ValueError("請先匯入清洗稿並完成內容檢查。")
-                result = self._create_notes_job(folder, state, paths, profile, note)
+                result = self._create_notes_job(folder, state, paths, profile, note, notes_format)
                 state["error"] = ""
                 atomic_json(folder / STATE_NAME, state)
                 meeting = self.row(folder)
                 return {**result, "meeting": meeting,
-                        "agent_instruction": agent_instruction(meeting["title"], result["job_id"], result["path"], True)}
+                        "agent_instruction": self._notes_agent_instruction(meeting["title"], result)}
+            state.update(profile=profile, prompt_hash=digest(note))
+            state.setdefault("notes_profile", "")
             inbox, outbox = self._job_dirs()
             job_id = new_clean_job_id()
             try:
@@ -862,43 +909,38 @@ class DesktopService:
                     "agent_instruction": agent_instruction(meeting["title"], job_id, str(job_path))}
 
     def _create_notes_job(self, folder: Path, state: dict, paths: dict[str, Path],
-                          profile_key: str | None = None, profile_path: Path | None = None) -> dict:
+                          profile_key: str | None = None, profile_path: Path | None = None,
+                          format_key: str | None = None) -> dict:
         """建立或重用目前有效清洗稿的 notes job；呼叫者負責持久化 state。"""
         cleaned = paths["cleaned"]
         if not cleaned.is_file():
             raise ValueError("找不到目前生效的清洗稿。")
         cleaned_hash = file_sha256(cleaned)
-        profile_key = profile_key or state.get("profile")
-        clean = self._clean_record(state)
-        if clean and clean.get("job_path"):
-            try:
-                clean_job = read_json(Path(clean["job_path"]))
-            except (OSError, json.JSONDecodeError):
-                clean_job = {}
-            profile = clean_job.get("profile") if isinstance(clean_job, dict) else None
-            if isinstance(profile, dict):
-                profile_key = profile_key or profile.get("key")
-                if not profile_path and isinstance(profile.get("path"), str):
-                    profile_path = Path(profile["path"])
+        format_info = notes_formats.resolve_format(format_key or state.get("notes_format") or "auto")
+        profile_key = profile_key if profile_key is not None else state.get("notes_profile", state.get("profile"))
         if profile_key == BUILTIN_PROFILE_KEY:
-            raise ValueError("內建校字提示詞只適用於清洗；會議記錄需要自訂提示詞。")
+            profile_key = None
         if not profile_key:
-            raise ValueError("找不到建立會議記錄工作所需的提示詞 profile；請先建立清洗工作。")
+            profile_key = None
         profiles = load_prompt_profiles()
-        selected = profiles.get(profile_key)
-        if not isinstance(selected, dict):
-            raise ValueError("找不到建立會議記錄工作所需的提示詞 profile；請重新選擇提示詞。")
-        note = profile_path or Path(selected.get("local_path", ""))
-        if not note.is_file():
+        selected = profiles.get(profile_key) if profile_key else None
+        if profile_key and not isinstance(selected, dict):
+            raise ValueError("找不到背景提示詞，請重新選擇。")
+        note = profile_path or (Path(selected.get("local_path", "")) if selected else None)
+        if profile_key and (note is None or not note.is_file()):
             raise ValueError("此提示詞尚未同步到本機，無法建立會議記錄工作。")
-        profile_sha256 = file_sha256(note)
+        profile_sha256 = file_sha256(note) if note else None
 
         candidates = self._find_notes_jobs(folder, cleaned_hash)
         for job, job_path in candidates:
             job_profile = job.get("profile") if isinstance(job.get("profile"), dict) else {}
             same_profile = (job_profile.get("key") == profile_key
                             and job_profile.get("sha256") == profile_sha256)
-            if same_profile:
+            job_format = job.get("notes_format") or {"key": "auto"}
+            same_format = (job_format.get("key") == format_info["key"] and
+                           (job_format.get("sha256") == format_info["sha256"] if job.get("notes_format") else True))
+            if same_profile and same_format:
+                state.update(notes_format=format_info["key"], notes_profile=profile_key)
                 state.setdefault("handoffs", {})["notes"] = {
                     "job_id": job["job_id"], "status": job.get("status", "queued"),
                     "job_path": str(job_path), "contract_sha256": contract_digest(job),
@@ -906,20 +948,21 @@ class DesktopService:
                 return {"text": str(job_path), "path": str(job_path), "files": [str(job_path), str(cleaned)],
                         "job_id": job["job_id"], "deduplicated": True}
             if job.get("status") == "running":
-                raise ValueError("目前清洗稿已有不同提示詞的會議記錄工作正在執行，請等待完成後再切換提示詞。")
+                raise ValueError("目前清洗稿已有不同格式或背景提示詞的會議記錄工作正在執行，請等待完成後再切換。")
             if job.get("status") == "queued":
                 self._archive_notes_candidate(state, job_path, "stale")
 
         specification = self.repo / "docs" / "meeting-summary-spec.md"
         if not specification.is_file():
             raise ValueError("找不到會議記錄規格。")
-        state.update(profile=profile_key, prompt_hash=profile_sha256)
+        state.update(notes_format=format_info["key"], notes_profile=profile_key)
         self._retire_previous_notes_job(state)
         inbox, outbox = self._job_dirs()
         job_id = new_notes_job_id()
         document = build_notes_job(
             job_id=job_id, meeting_dir=folder, meeting_title=self.row(folder)["title"],
             profile_key=profile_key, profile_path=note, cleaned_path=cleaned,
+            notes_format=format_info,
             specification_path=specification, outbox_dir=outbox,
             created_at=created_timestamp(datetime.now(TZ)), vocab_path=folder / "meeting_vocab.md",
         )
@@ -931,7 +974,16 @@ class DesktopService:
         }
         return {"text": str(job_path), "path": str(job_path), "files": [
             str(job_path), str(cleaned), str(specification),
+            format_info["path"],
         ], "job_id": job_id, "deduplicated": False}
+
+    def _notes_agent_instruction(self, title: str, result: dict) -> str:
+        job = read_json(Path(result["path"]))
+        fmt = job.get("notes_format") or notes_formats.resolve_format("auto")
+        profile = job.get("profile")
+        background = f"背景提示詞：{profile['path']}" if profile else "背景提示詞：不使用"
+        return (agent_instruction(title, result["job_id"], result["path"], True) +
+                f"\n會議記錄格式：{fmt['label']}，說明見 {fmt['path']}\n{background}")
 
     def _find_notes_jobs(self, folder: Path, cleaned_hash: str) -> list[tuple[dict, Path]]:
         """找出同一會議、同一清洗稿 hash 且仍可處理的 notes jobs。"""
@@ -1234,8 +1286,20 @@ class DesktopService:
                 reasons.append("cleaned")
             if not specification.is_file() or file_sha256(specification) != (job.get("inputs", {}).get("specification") or {}).get("sha256"):
                 reasons.append("specification")
-            if not note.is_file() or file_sha256(note) != (job.get("profile") or {}).get("sha256"):
+            if profile and (not note.is_file() or file_sha256(note) != profile.get("sha256")):
                 reasons.append("profile")
+            if "notes_profile" in state and (state["notes_profile"] or "") != profile.get("key", ""):
+                reasons.append("profile")
+            fmt = job.get("notes_format")
+            if fmt:
+                try:
+                    current_format = notes_formats.resolve_format(fmt.get("key"))
+                    if (current_format["sha256"] != fmt.get("sha256") or
+                            current_format["path"] != fmt.get("path") or
+                            (state.get("notes_format") or "auto") != fmt.get("key")):
+                        reasons.append("notes_format")
+                except (OSError, ValueError):
+                    reasons.append("notes_format")
             if reasons:
                 self._write_job_status(record, "stale")
                 atomic_json(folder / STATE_NAME, state)
@@ -1243,6 +1307,8 @@ class DesktopService:
                     raise ValueError("清洗稿已變更或尚未確認，請重新建立會議記錄工作。")
                 if "specification" in reasons:
                     raise ValueError("會議記錄規格已變更，請重新建立會議記錄工作。")
+                if "notes_format" in reasons:
+                    raise ValueError("會議記錄格式已變更，請重新建立會議記錄工作。")
                 raise ValueError("提示詞已變更，請重新建立會議記錄工作。")
             _, outbox = self._job_dirs()
             result_path = outbox / f"{job['job_id']}.json"
@@ -1252,6 +1318,9 @@ class DesktopService:
                 result = read_json(result_path)
             except json.JSONDecodeError as exc:
                 raise ValueError("結果格式無法辨識。") from exc
+            if job.get("notes_format") and isinstance(result.get("notes_format"), dict):
+                if any(result["notes_format"].get(key) != job["notes_format"].get(key) for key in ("key", "sha256")):
+                    raise ValueError("結果的會議記錄格式與工作不符。")
             cleaned_before = cleaned.read_bytes()
             # notes 匯入不得改寫清洗稿，也不改 clean 的 handoff 狀態（PR #13）。
             try:
@@ -1309,30 +1378,20 @@ class DesktopService:
             quality.update(status="passed", reviewed_at=datetime.now(TZ).isoformat(), reviewer="user")
             state["status"] = "reviewed"
             notes_job_error = ""
-            profiles = load_prompt_profiles()
-            profile_key = state.get("profile")
-            notes_job_skipped = (profile_key == BUILTIN_PROFILE_KEY or profile_key not in profiles
-                                 or profile_key == "new")
-            if notes_job_skipped:
-                notes_result = {"job_id": "", "path": "", "deduplicated": False}
+            notes_job_skipped = False
+            try:
+                notes_result = self._create_notes_job(folder, state, paths)
                 state["error"] = ""
-                next_step = OPTIONAL_NOTES_NEXT_STEP
-            else:
-                try:
-                    notes_result = self._create_notes_job(folder, state, paths)
-                    state["error"] = ""
-                    next_step = "清洗稿已確認，會議記錄工作已建立。完成後可匯入會議記錄草稿。"
-                except Exception as exc:
-                    # 人工確認是獨立且不可回滾的動作；job 失敗必須明確回傳並留在 Desk。
-                    notes_result = {"job_id": "", "path": "", "deduplicated": False}
-                    notes_job_error = f"內容已確認，但自動建立會議記錄工作失敗：{exc}"
-                    state["error"] = notes_job_error
-                    next_step = "清洗稿已確認。請檢查會議記錄工作建立失敗的原因後重試。"
+                next_step = "清洗稿已確認，會議記錄工作已建立。完成後可匯入會議記錄草稿。"
+            except Exception as exc:
+                notes_result = {"job_id": "", "path": "", "deduplicated": False}
+                notes_job_error = f"內容已確認，但自動建立會議記錄工作失敗：{exc}"
+                state["error"] = notes_job_error
+                next_step = "清洗稿已確認。請檢查會議記錄工作建立失敗的原因後重試。"
             atomic_json(folder / STATE_NAME, state)
         meeting = self.row(folder)
         if notes_result["job_id"]:
-            notes_result = {**notes_result, "agent_instruction": agent_instruction(
-                meeting["title"], notes_result["job_id"], notes_result["path"], True)}
+            notes_result = {**notes_result, "agent_instruction": self._notes_agent_instruction(meeting["title"], notes_result)}
         return {"meeting": meeting, "notes_job_error": notes_job_error,
                 "notes_job": notes_result, "notes_job_skipped": notes_job_skipped,
                 "next_step": next_step}
@@ -1371,6 +1430,19 @@ ACTION_REGISTRY = [
     {"name": "prompts_info", "summary": "取得本機提示詞目錄與可用提示詞數量（不透過 MCP）。",
      "required": {}, "optional": {}, "returns": ["path", "count"],
      "read_only": True, "long_running": False, "cancellable": False, "handler": "prompts_info"},
+    {"name": "list_notes_formats", "summary": "列出內建與自訂會議記錄格式。",
+     "required": {}, "optional": {}, "returns": ["formats"],
+     "read_only": True, "long_running": False, "cancellable": False, "handler": "list_notes_formats"},
+    {"name": "save_notes_format", "summary": "新增或更新本機自訂會議記錄格式。",
+     "required": {"key": "string", "label": "string", "description": "string"}, "optional": {}, "returns": ["format"],
+     "read_only": False, "long_running": False, "cancellable": False, "handler": "save_notes_format"},
+    {"name": "delete_notes_format", "summary": "刪除本機自訂會議記錄格式。",
+     "required": {"key": "string"}, "optional": {}, "returns": ["key", "deleted"],
+     "read_only": False, "long_running": False, "cancellable": False, "handler": "delete_notes_format"},
+    {"name": "select_notes_options", "summary": "記住這場會議的格式與選用背景提示詞。",
+     "required": {"folder": "string", "notes_format": "string"}, "optional": {"profile": {"type": "string", "default": ""}},
+     "returns": ["meeting"], "read_only": False, "long_running": False, "cancellable": False,
+     "handler": "select_notes_options"},
     {"name": "export_prompts", "summary": "預覽提示詞風險後匯出 zip；套用須帶 preview_token，可選全部或排除有警告的提示詞。不覆蓋、不透過 MCP。",
      "required": {"destination": "string"}, "optional": {"dry_run": {"type": "boolean", "default": True},
          "on_warning": {"type": "string", "default": "all"}, "preview_token": {"type": "string", "default": None}},
@@ -1413,8 +1485,8 @@ ACTION_REGISTRY = [
      "required": {"folder": "string"}, "optional": {}, "returns": ["meeting", "backend", "files"],
      "read_only": False, "long_running": True, "cancellable": True, "handler": "process"},
     {"name": "handoff", "summary": "建立清洗或會議記錄的 LLM 工作。",
-     "required": {"folder": "string"}, "optional": {"profile": {"type": "string"}, "summary": {"type": "boolean", "default": False}},
-     "returns": ["path", "text", "meeting", "job_id", "profile", "builtin_default", "deduplicated", "agent_instruction"], "read_only": False,
+     "required": {"folder": "string"}, "optional": {"profile": {"type": "string"}, "summary": {"type": "boolean", "default": False}, "notes_format": {"type": "string", "default": "auto"}},
+     "returns": ["path", "text", "meeting", "job_id", "profile", "notes_format", "builtin_default", "deduplicated", "agent_instruction"], "read_only": False,
      "long_running": False, "cancellable": False, "handler": "handoff"},
     {"name": "import_cleaned", "summary": "匯入 LLM 清洗稿並等待人工確認。",
      "required": {"folder": "string", "path": "string"}, "optional": {}, "returns": ["meeting"],
@@ -1425,7 +1497,7 @@ ACTION_REGISTRY = [
     {"name": "import_notes", "summary": "匯入會議記錄工作產生的 coverage 與草稿。",
      "required": {"folder": "string"}, "optional": {}, "returns": ["meeting", "coverage_path", "draft_path"],
      "read_only": False, "long_running": False, "cancellable": False, "handler": "import_notes"},
-    {"name": "review", "summary": "人工確認清洗稿；自訂提示詞可自動建立會議記錄工作。",
+    {"name": "review", "summary": "人工確認清洗稿；依選定格式自動建立會議記錄工作。",
      "required": {"folder": "string"}, "optional": {}, "returns": ["meeting", "notes_job_error", "notes_job", "notes_job_skipped", "next_step"],
      "read_only": False, "long_running": False, "cancellable": False, "handler": "review"},
     {"name": "preview", "summary": "讀取會議某個階段的稿件預覽與編輯 token。",
@@ -1444,6 +1516,12 @@ ACTION_REGISTRY = [
 
 
 HANDLERS = {
+    "list_notes_formats": lambda service, request, cancellation, progress: service.list_notes_formats(),
+    "save_notes_format": lambda service, request, cancellation, progress: service.save_notes_format(
+        request["key"], request["label"], request["description"]),
+    "delete_notes_format": lambda service, request, cancellation, progress: service.delete_notes_format(request["key"]),
+    "select_notes_options": lambda service, request, cancellation, progress: service.select_notes_options(
+        request["folder"], request["notes_format"], request.get("profile", "")),
     "agent_connection": lambda service, request, cancellation, progress: service.agent_connection(),
     "prompts_info": lambda service, request, cancellation, progress: service.prompts_info(),
     "export_prompts": lambda service, request, cancellation, progress: service.export_prompts(
@@ -1468,7 +1546,7 @@ HANDLERS = {
     "process": lambda service, request, cancellation, progress: service.process(
         request["folder"], cancellation, progress),
     "handoff": lambda service, request, cancellation, progress: service.handoff(
-        request["folder"], request.get("profile"), request.get("summary", False)),
+        request["folder"], request.get("profile"), request.get("summary", False), request.get("notes_format")),
     "import_cleaned": lambda service, request, cancellation, progress: service.import_cleaned(
         request["folder"], request["path"]),
     "import_job": lambda service, request, cancellation, progress: service.import_job(request["folder"]),

@@ -13,6 +13,7 @@ a = Analysis(
     pathex=[str(root)],
     binaries=[],
     datas=[(str(root / 'src' / 'web_ui' / 'static'), 'src/web_ui/static'),
+           (str(root / 'src' / 'notes_formats'), 'src/notes_formats'),
            (str(root / 'src' / 'builtin_proofread.md'), 'src'),
            (str(root / 'packaging' / 'dependencies.json'), 'packaging'),
            (str(root / 'docs' / 'meeting-summary-spec.md'), 'docs')],

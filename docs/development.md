@@ -25,7 +25,7 @@ Windows 與 Mac 瀏覽器也可從 repo 根目錄執行 `python3 -m src.web_ui`�
 3. 按「轉錄並整理」。Meeting Desk 預設依硬體建議模型 + `auto` 自動偵測語言，輸出 TXT / SRT / JSON，再做 deterministic 預清洗。繁體校正留到 LLM 清洗，不改寫 raw ASR。
 4. 選「不用提示詞／只順一次（內建校字）」或自訂提示詞，按「清洗」。沒有自訂提示詞時會自動選內建選項。工具在會議資料根目錄的 `.llm_jobs/inbox` 建立小份 job JSON（路徑與 hash），並依 SRT 把長會議切成約 10 分鐘的核心區段。剪貼簿只放 job 路徑。沒有可解析的 SRT 會停止，不會把整份逐字稿貼進聊天。
 5. Agent 把清洗稿與 result JSON 寫入 `.llm_jobs/outbox` 後，按「匯入清洗稿」。工具核對 job、來源 hash 與輸出 hash。縮短超過 20% 會擋下，不會覆寫既有稿件。
-6. 切換原始／預清洗／清洗稿檢查內容，再按「已檢查，確認清洗稿」。之後可建立會議記錄工作。匯入的是 coverage map 與草稿，不會改寫清洗稿，也不會發布 Notion。
+6. 切換原始／預清洗／清洗稿檢查內容，再按「已檢查，確認清洗稿」。之後可選會議記錄格式（預設由 agent 依內容整理）與選用的背景提示詞，建立會議記錄工作。內建格式位於 `src/notes_formats/`；自訂格式位於設定目錄的 `notes_formats/`，使用 `WHISPER_SCRIPT_CONFIG_DIR` 可指定測試位置。匯入的是 coverage map 與草稿，不會改寫清洗稿，也不會發布 Notion。
 
 左側會列出既有會議；失敗與取消後可回同一場會議續跑。舊 cleaned 檔不會自動算完成：先建立交接、按「重新檢查清洗稿」選擇既有 cleaned TXT，再做內容確認；不會重寫檔案。
 
