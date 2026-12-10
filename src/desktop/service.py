@@ -719,6 +719,8 @@ class DesktopService:
                 profile = BUILTIN_PROFILE_KEY if not summary else self.row(folder).get("profile") or BUILTIN_PROFILE_KEY
             if profile not in profiles or profile == "new":
                 raise ValueError("尚未設定或選擇提示詞；請先在本機提示詞目錄新增筆記。")
+            if summary and profile == BUILTIN_PROFILE_KEY:
+                raise ValueError("內建校字提示詞只適用於清洗；會議記錄需要先選擇或建立自訂提示詞。")
             selected = profiles[profile]
             note_path = selected.get("local_path")
             if not note_path or not Path(note_path).is_file():
@@ -785,6 +787,8 @@ class DesktopService:
                 profile_key = profile_key or profile.get("key")
                 if not profile_path and isinstance(profile.get("path"), str):
                     profile_path = Path(profile["path"])
+        if profile_key == BUILTIN_PROFILE_KEY:
+            raise ValueError("內建校字提示詞只適用於清洗；會議記錄需要自訂提示詞。")
         if not profile_key:
             raise ValueError("找不到建立會議記錄工作所需的提示詞 profile；請先建立清洗工作。")
         profiles = load_prompt_profiles()
@@ -1001,6 +1005,8 @@ class DesktopService:
         self._archive_job(state, "stale", "notes")
 
     def _reject_if_handoff_stale(self, folder: Path, state: dict, paths: dict[str, Path]) -> None:
+        if not state.get("handoff") and not self._clean_record(state):
+            return
         handoff = state.get("handoff", {})
         profile_key = handoff.get("profile") or state.get("profile")
         note = load_prompt_profiles().get(profile_key, {}).get("local_path", "") if profile_key else ""
@@ -1190,6 +1196,8 @@ class DesktopService:
             state = read_json(folder / STATE_NAME)
             self._reject_if_handoff_stale(folder, state, paths)
             self._store_cleaned(folder, state, paths, text, revalidate=revalidate)
+            if not state.get("handoff") and not self._clean_record(state):
+                state["cleaned_source"] = "manual"
             atomic_json(folder / STATE_NAME, state)
         return {"meeting": self.row(folder)}
 
@@ -1206,17 +1214,29 @@ class DesktopService:
             quality.update(status="passed", reviewed_at=datetime.now(TZ).isoformat(), reviewer="user")
             state["status"] = "reviewed"
             notes_job_error = ""
-            try:
-                notes_result = self._create_notes_job(folder, state, paths)
-                state["error"] = ""
-            except Exception as exc:
-                # 人工確認是獨立且不可回滾的動作；job 失敗必須明確回傳並留在 Desk。
+            profiles = load_prompt_profiles()
+            profile_key = state.get("profile")
+            notes_job_skipped = (profile_key == BUILTIN_PROFILE_KEY or profile_key not in profiles
+                                 or profile_key == "new")
+            if notes_job_skipped:
                 notes_result = {"job_id": "", "path": "", "deduplicated": False}
-                notes_job_error = f"內容已確認，但自動建立會議記錄工作失敗：{exc}"
-                state["error"] = notes_job_error
+                state["error"] = ""
+                next_step = "清洗稿已確認，已完成。會議記錄為選用；需要時請先選擇或建立自訂提示詞，再按「準備會議記錄交接」。"
+            else:
+                try:
+                    notes_result = self._create_notes_job(folder, state, paths)
+                    state["error"] = ""
+                    next_step = "清洗稿已確認，會議記錄工作已建立。完成後可匯入會議記錄草稿。"
+                except Exception as exc:
+                    # 人工確認是獨立且不可回滾的動作；job 失敗必須明確回傳並留在 Desk。
+                    notes_result = {"job_id": "", "path": "", "deduplicated": False}
+                    notes_job_error = f"內容已確認，但自動建立會議記錄工作失敗：{exc}"
+                    state["error"] = notes_job_error
+                    next_step = "清洗稿已確認。請檢查會議記錄工作建立失敗的原因後重試。"
             atomic_json(folder / STATE_NAME, state)
         return {"meeting": self.row(folder), "notes_job_error": notes_job_error,
-                "notes_job": notes_result}
+                "notes_job": notes_result, "notes_job_skipped": notes_job_skipped,
+                "next_step": next_step}
 
     def preview(self, value: str, kind: str) -> dict:
         if kind not in {"raw", "prepared", "corrected", "cleaned", "srt"}:
@@ -1300,8 +1320,8 @@ ACTION_REGISTRY = [
     {"name": "import_notes", "summary": "匯入會議記錄工作產生的 coverage 與草稿。",
      "required": {"folder": "string"}, "optional": {}, "returns": ["meeting", "coverage_path", "draft_path"],
      "read_only": False, "long_running": False, "cancellable": False, "handler": "import_notes"},
-    {"name": "review", "summary": "人工確認清洗稿並自動建立會議記錄工作。",
-     "required": {"folder": "string"}, "optional": {}, "returns": ["meeting", "notes_job_error", "notes_job"],
+    {"name": "review", "summary": "人工確認清洗稿；自訂提示詞可自動建立會議記錄工作。",
+     "required": {"folder": "string"}, "optional": {}, "returns": ["meeting", "notes_job_error", "notes_job", "notes_job_skipped", "next_step"],
      "read_only": False, "long_running": False, "cancellable": False, "handler": "review"},
     {"name": "preview", "summary": "讀取會議某個階段的稿件預覽與編輯 token。",
      "required": {"folder": "string", "kind": "string"}, "optional": {},

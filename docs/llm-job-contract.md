@@ -43,6 +43,8 @@ Desk 建立 inbox request、分段檔與 desktop state；agent 只讀 request �
 
 清洗交接未指定 `profile` 時使用內建校字選項，回傳 `builtin_default: true`；自訂 profile 仍可明確指定。內建提示詞同樣以唯讀檔案路徑和 SHA-256 放在 request 的 `profile` 欄位，不在 job JSON 放內文。
 
+內建校字僅供清洗，不可建立會議記錄工作。確認清洗稿時若使用內建校字或沒有自訂提示詞，`review` 會略過 notes job，回傳 `notes_job_skipped` 與 `next_step`；需要會議記錄時再選自訂提示詞建立。從未建立清洗交接的外部清洗稿可經 `import_cleaned` 檢查後人工確認；有交接時仍依原有過期檢查與 job hash 驗證處理。
+
 ## clean job
 
 `inputs` 至少包含：

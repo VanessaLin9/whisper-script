@@ -102,7 +102,7 @@ function renderMeetings() {
 }
 function updateActions() {
   if(!selected) return;
-  const m=selected, ready=!!$('profile').value;
+  const m=selected, ready=!!$('profile').value, notesReady=ready&&$('profile').value!=='builtin-proofread';
   $('process').hidden=!!m.prepared;
   $('process').textContent=m.raw?'整理逐字稿':'轉錄並整理';
   $('cleanActions').hidden=!m.prepared;
@@ -113,12 +113,13 @@ function updateActions() {
   $('review').hidden=!m.cleaned||!!m.reviewed;
   $('reviewedBadge').hidden=!m.reviewed;
   $('handoffNotes').hidden=!m.reviewed;
-  $('handoffNotes').disabled=!ready;
+  $('handoffNotes').disabled=!notesReady;
+  $('handoffNotes').title=notesReady?'':'會議記錄需要先選擇或建立自訂提示詞。';
   $('importNotes').hidden=!m.reviewed;
-  $('actionHint').textContent=!m.prepared?'下一步：按「轉錄並整理」，產生 TXT／SRT。':m.cleaned&&!m.reviewed?'下一步：對照原始稿與清洗稿，按「已檢查，確認清洗稿」。':m.reviewed?'下一步：可準備或匯入會議記錄工作。':m.clean_handoff?'下一步：把清洗工作交給 AI 助理，完成後按「匯入清洗稿」。':!ready?'下一步：先選清洗選項，再按「清洗」交給 AI 助理。不清洗、直接使用 TXT／SRT 也可以。':'下一步：按「清洗」交給 AI 助理；完成後按「匯入清洗稿」。不清洗、直接使用 TXT／SRT 也可以。';
+  $('actionHint').textContent=!m.prepared?'下一步：按「轉錄並整理」，產生 TXT／SRT。':m.cleaned&&!m.reviewed?'下一步：對照原始稿與清洗稿，按「已檢查，確認清洗稿」。':m.reviewed?(notesReady?'清洗稿已確認。會議記錄為選用；可準備或匯入會議記錄工作。':'清洗稿已確認，已完成。會議記錄為選用；需要時請先選擇或建立自訂提示詞。'):m.clean_handoff?'下一步：把清洗工作交給 AI 助理，完成後按「匯入清洗稿」。':!ready?'下一步：先選清洗選項，再按「清洗」交給 AI 助理。不清洗、直接使用 TXT／SRT 也可以。':'下一步：按「清洗」交給 AI 助理；完成後按「匯入清洗稿」。不清洗、直接使用 TXT／SRT 也可以。';
   document.querySelectorAll('.next-highlight').forEach(node=>node.classList.remove('next-highlight'));
-  const nextId=!m.prepared?'process':m.cleaned&&!m.reviewed?'review':m.reviewed?'handoffNotes':m.clean_handoff?'importJob':'handoffClean';
-  if(!$(nextId).disabled) $(nextId).classList.add('next-highlight');
+  const nextId=!m.prepared?'process':m.cleaned&&!m.reviewed?'review':m.reviewed?(notesReady?'handoffNotes':null):m.clean_handoff?'importJob':'handoffClean';
+  if(nextId&&!$(nextId).disabled) $(nextId).classList.add('next-highlight');
   if(m.prepared&&!m.cleaned) $('actionHint').textContent+=' 清洗和筆記需要你自己的 AI 助理接手；本程式沒有金鑰，也不會自行呼叫 AI。請依「接上 AI 助理」的說明連接 Cursor 或 Codex，或讓助理直接處理工作檔。';
   for(const [id,done] of [['step1',true],['step2',m.prepared],['step3',m.cleaned],['step4',m.reviewed]]) $(id).classList.toggle('done',!!done);
   for(const button of $('kinds').querySelectorAll('button')) {
@@ -271,7 +272,7 @@ async function mutate(name,fields,success,{title='確認操作',message='確定�
   const data=await action(name,fields);
   if(refresh) await loadMeetings(data.meeting?.id||selected?.id);
   if(['handoff','import_job','import_cleaned','import_notes','review'].includes(name)) await loadJobs().catch(()=>{});
-  notify(data.notes_job_error?'清洗稿已確認，但會議記錄工作未建立：'+data.notes_job_error:success,data.notes_job_error?'info':'success');
+  notify(data.notes_job_error?data.notes_job_error:(name==='review'?data.next_step:success),data.notes_job_error?'info':'success');
   return data;
 }
 function updateWordCount() { const value=[...$('editFields').querySelectorAll('textarea')].map(e=>e.value).join(''); $('wordCount').textContent=value.replace(/\s/g,'').length+' 字'; }
@@ -385,7 +386,7 @@ bind('process',startProcess);
 $('cancelProcess').addEventListener('click',async()=>{if(!processId)return;if(await ask('取消轉錄','目前的轉錄會停止。確認取消？',{danger:true,yes:'取消轉錄'})) { await api('/api/process/'+processId+'/cancel',{});$('progress').textContent='正在取消轉錄…'; }});
 bind('handoffClean',()=>selected&&mutate('handoff',{folder:selected.id,profile:$('profile').value,summary:false},'清洗工作已建立，請依交接路徑完成 outbox 結果。',{title:'建立清洗工作',message:'確認建立 LLM 清洗工作？'}));
 bind('importJob',()=>selected&&mutate('import_job',{folder:selected.id},'清洗稿已匯入。請對照預清洗稿，確認內容保真。',{title:'匯入清洗稿',message:'確認匯入 outbox 清洗工作結果？'}));
-bind('importCleaned',()=>openDialog('cleanedDialog'));
+bind('importCleaned',async()=>{if(!selected)return;const cleaned=await action('preview',{folder:selected.id,kind:'cleaned'});$('cleanedPath').value=cleaned.path||'';openDialog('cleanedDialog');});
 bind('submitCleaned',async()=>{if(!selected)return;const data=await mutate('import_cleaned',{folder:selected.id,path:$('cleanedPath').value.trim()},'清洗稿已匯入。請重新對照預清洗稿確認內容。',{title:'重新匯入清洗稿',message:'匯入後需要重新確認內容。確定繼續嗎？'});if(data)closeDialog('cleanedDialog');});
 bind('review',()=>selected&&mutate('review',{folder:selected.id},'清洗稿已確認，會議記錄工作已自動建立。',{title:'確認清洗稿內容',message:'請先對照原始／預清洗稿：開頭與結尾、議題、實質問答、數字和技術細節仍完整，未新增摘要或捏造內容，不確定的詞彙有標示。長度檢查本身不能代替內容檢查。'}));
 bind('handoffNotes',()=>selected&&mutate('handoff',{folder:selected.id,profile:$('profile').value,summary:true},'會議記錄交接工作已建立。',{title:'準備會議記錄交接',message:'確認建立會議記錄工作？'}));

@@ -9,6 +9,7 @@ from .transcription import AudioPathError, TranscriptionManager, safe_error_summ
 from src.web_ui.ui_control import open_settings
 
 from src.desktop.service import DesktopService, dispatch
+from src.prompt_profiles import BUILTIN_PROFILE_KEY
 from .registry import ALLOWED_ACTIONS, action_tool_specs, transcription_tool_specs, open_settings_tool_spec, validate_arguments
 
 WORKFLOW_GUIDE = ("每完成一步，請用白話說明剛完成什麼、下一步是什麼、為什麼需要，並主動給使用者選項。"
@@ -18,7 +19,8 @@ WORKFLOW_GUIDE = ("每完成一步，請用白話說明剛完成什麼、下一�
                   "透過 MCP 處理錄音時，預設從轉錄一路協助到清洗完成：用 transcribe_start 開始，"
                   "用 transcribe_status 查進度；轉錄一完成就主動問『要接著清洗嗎？』並讓使用者選提示詞。"
                   "支援確認按鈕的用戶端會收到詢問；其他情況請依 next_step 用文字詢問。"
-                  "沒有自訂提示詞時可使用內建校字選項，不必先建立提示詞。清洗完成後請使用者對照原稿確認，再問要不要做筆記。"
+                  "沒有自訂提示詞時可直接使用內建校字選項；有自訂提示詞時也可選內建校字。清洗完成後請使用者對照原稿確認。"
+                  "會議記錄為選用；使用內建校字清洗時，若想做會議記錄須先選擇或建立自訂提示詞。"
                   "不接 MCP 也可依工作檔契約讀 inbox、寫 outbox。")
 
 PATH_ERROR_NEXT_STEP = ("MCP 只能讀這台電腦的檔案。若附件有本機絕對路徑，還原外層引號或 shell 跳脫後重試；"
@@ -35,10 +37,11 @@ UI_HELP = [{"name": open_settings_tool_spec()["name"], "summary": open_settings_
 
 
 def _completion_step(profiles):
-    if not profiles:
-        return "轉錄和預清洗已完成。下一步可用內建校字提示詞建立清洗交接；不清洗、直接使用 TXT／SRT 也可以。"
-    choices = "、".join(item["label"] for item in profiles)
-    return f"轉錄和預清洗已完成。請現在主動問使用者『要接著清洗嗎？』，並請他從 {choices} 選一個提示詞；提示詞會告訴 AI 如何整理逐字稿。不清洗、直接使用 TXT／SRT 也可以。"
+    custom = [item for item in profiles if item["key"] != BUILTIN_PROFILE_KEY]
+    if not custom:
+        return "轉錄和預清洗已完成。請現在主動問使用者『要接著清洗嗎？』；可直接選內建校字清洗，也可不清洗、直接使用 TXT／SRT。"
+    choices = "、".join(item["label"] for item in custom)
+    return f"轉錄和預清洗已完成。請現在主動問使用者『要接著清洗嗎？』；自訂提示詞可選 {choices}，也可選內建校字清洗。不清洗、直接使用 TXT／SRT 也可以。"
 
 
 def _failure_step(result):

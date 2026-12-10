@@ -382,10 +382,36 @@ class ElicitationTests(unittest.IsolatedAsyncioTestCase):
                                              {'meeting': self.meeting, 'status': 'completed'})
         self.assertIn('要接著清洗嗎', result['next_step'])
 
-    async def test_no_profiles_guides_setup(self):
-        result = await self.check('accept', profiles=[])
-        self.assertEqual(self.calls, [])
-        self.assertIn('內建校字提示詞', result['next_step'])
+    async def test_builtin_only_offers_cleaning_and_elicitation(self):
+        builtin = [{'key': 'builtin-proofread', 'label': '內建校字', 'available': True}]
+        result = await self.check('decline', profiles=builtin)
+        self.assertEqual(self.calls, ['elicit'])
+        self.assertIn('可直接選內建校字清洗', result['next_step'])
+        self.assertIn('直接使用 TXT／SRT', result['next_step'])
+
+    async def test_builtin_only_accept_creates_handoff(self):
+        builtin = [{'key': 'builtin-proofread', 'label': '內建校字', 'available': True}]
+        session = SimpleNamespace(client_capabilities=SimpleNamespace(elicitation=True))
+        async def elicit(_message, schema):
+            self.assertEqual(schema['properties']['profile']['enum'], ['builtin-proofread'])
+            return SimpleNamespace(action='accept', content={'profile': 'builtin-proofread'})
+        session.elicit = elicit
+        requests = []
+        def dispatch(_service, request):
+            requests.append(request)
+            return {'job_id': 'clean-job'}
+        with patch('src.mcp_server.server.DesktopService') as service, patch('src.mcp_server.server.dispatch', dispatch):
+            service.return_value.environment.return_value = {'profiles': builtin}
+            result = await _completed_status(self.manager, self.job_id, SimpleNamespace(session=session),
+                                             {'meeting': self.meeting, 'status': 'completed'})
+        self.assertEqual(requests[0]['profile'], 'builtin-proofread')
+        self.assertIn('handoff', result)
+
+    async def test_custom_profiles_still_offer_builtin(self):
+        profiles = [{'key': 'builtin-proofread', 'label': '內建校字', 'available': True}, *self.profiles]
+        result = await self.check('decline', profiles=profiles)
+        self.assertIn('自訂提示詞可選 示範提示詞', result['next_step'])
+        self.assertIn('也可選內建校字', result['next_step'])
 
 
 if __name__ == '__main__':

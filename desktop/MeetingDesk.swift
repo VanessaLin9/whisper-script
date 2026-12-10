@@ -300,11 +300,9 @@ final class Desk: ObservableObject {
         guard let selected = selected else { return }
         call(["action": "review", "folder": selected]) { value in
             let jobError = value["notes_job_error"] as? String ?? ""
-            if jobError.isEmpty {
-                self.notice = "清洗稿已確認。下一步：可交給 AI 助理做筆記，完成後按「匯入會議記錄」。"
-            } else {
+            self.notice = value["next_step"] as? String ?? "清洗稿已確認。"
+            if !jobError.isEmpty {
                 self.error = jobError
-                self.notice = "清洗稿已確認，但會議記錄工作未建立。"
             }
             self.refresh()
         }
@@ -488,7 +486,7 @@ struct ContentView: View {
                 step("03", "LLM 清洗", meeting.cleaned)
                 step("04", "內容確認", meeting.reviewed)
             }.padding(15).background(Color(nsColor: .controlBackgroundColor)).cornerRadius(12)
-            nextAction(!meeting.prepared ? "轉錄並整理，產生 TXT／SRT" : meeting.cleaned && !meeting.reviewed ? "對照清洗稿並確認" : meeting.reviewed ? "可交給 AI 助理做筆記" : meeting.cleanHandoff ? "把清洗工作交給 AI 助理，完成後匯入清洗稿" : "按清洗交給 AI 助理；也可直接使用 TXT／SRT")
+            nextAction(!meeting.prepared ? "轉錄並整理，產生 TXT／SRT" : meeting.cleaned && !meeting.reviewed ? "對照清洗稿並確認" : meeting.reviewed ? (desk.profile.isEmpty || desk.profile == "builtin-proofread" ? "清洗稿已確認，已完成。會議記錄為選用；需要時請先選擇或建立自訂提示詞。" : "可交給 AI 助理做筆記") : meeting.cleanHandoff ? "把清洗工作交給 AI 助理，完成後匯入清洗稿" : "按清洗交給 AI 助理；也可直接使用 TXT／SRT")
             if !meeting.error.isEmpty { Text(meeting.error).font(.system(size: 12)).foregroundStyle(.red).textSelection(.enabled) }
             HStack(spacing: 10) {
                 if !meeting.prepared {
@@ -515,8 +513,10 @@ struct ContentView: View {
                     } else {
                         Label("內容已由你確認", systemImage: "checkmark.seal.fill").foregroundStyle(accent)
                         Spacer()
-                        Button("準備會議記錄交接") { desk.handoff(summary: true) }.disabled(desk.profile.isEmpty)
-                            .modifier(NextActionHighlight())
+                        Button("準備會議記錄交接") { desk.handoff(summary: true) }
+                            .disabled(desk.profile.isEmpty || desk.profile == "builtin-proofread")
+                            .help("會議記錄需要先選擇或建立自訂提示詞。")
+                            .modifier(NextActionHighlight(active: !desk.profile.isEmpty && desk.profile != "builtin-proofread"))
                         Button("匯入會議記錄") { desk.importNotes() }
                     }
                 }.font(.system(size: 12)).disabled(desk.busy)

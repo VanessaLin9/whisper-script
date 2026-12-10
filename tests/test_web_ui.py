@@ -498,6 +498,14 @@ class WebUITests(unittest.TestCase):
         self.assertIn("own.length?'':'builtin-proofread'", source)
         self.assertIn('不清洗、直接使用 TXT／SRT 也可以', source)
 
+    def test_builtin_review_does_not_highlight_notes_button(self):
+        source = (Path(__file__).resolve().parents[1] / 'src' / 'web_ui' / 'static' / 'app.js').read_text(encoding='utf-8')
+        actions = source.split('function updateActions() {', 1)[1].split('async function choose(id) {', 1)[0]
+        self.assertIn("notesReady=ready&&$('profile').value!=='builtin-proofread'", actions)
+        self.assertIn("m.reviewed?(notesReady?'handoffNotes':null)", actions)
+        self.assertIn("$('handoffNotes').disabled=!notesReady", actions)
+        self.assertIn("name==='review'?data.next_step:success", source)
+
     def test_close_confirmation_uses_local_api(self):
         source = (Path(__file__).resolve().parents[1] / 'src' / 'web_ui' / 'static' / 'app.js').read_text(encoding='utf-8')
         self.assertNotIn('pywebview.api', source)

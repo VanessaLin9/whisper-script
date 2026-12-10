@@ -88,6 +88,72 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual(job["profile"]["key"], "builtin-proofread")
         self.assertTrue(Path(job["profile"]["path"]).is_file())
 
+    def test_builtin_clean_job_import_and_review_finishes_without_notes(self):
+        for note in self.notes.glob("*.md"):
+            note.unlink()
+        folder = self.prepared()
+        packet = self.service.handoff(str(folder))
+        body = self.service.paths(folder)["prepared"].read_text(encoding="utf-8")
+        self.write_outbox(packet, body)
+        self.service.import_job(str(folder))
+        result = self.service.review(str(folder))
+        self.assertTrue(result["meeting"]["reviewed"])
+        self.assertTrue(result["notes_job_skipped"])
+        self.assertFalse(result["notes_job_error"])
+        self.assertIn("已完成", result["next_step"])
+        self.assertFalse(read_json(folder / "desktop_state.json").get("error"))
+        self.assertFalse(read_json(folder / "desktop_state.json").get("handoffs", {}).get("notes"))
+
+    def test_manual_cleaned_without_handoff_can_be_checked_and_reviewed(self):
+        for note in self.notes.glob("*.md"):
+            note.unlink()
+        folder = self.prepared()
+        cleaned = self.service.paths(folder)["cleaned"]
+        cleaned.write_text(self.service.paths(folder)["prepared"].read_text(encoding="utf-8"), encoding="utf-8")
+        first = self.service.import_cleaned(str(folder), str(cleaned))
+        self.assertFalse(first["meeting"]["reviewed"])
+        self.service.import_cleaned(str(folder), str(cleaned))
+        state = read_json(folder / "desktop_state.json")
+        self.assertEqual(state["cleaned_source"], "manual")
+        self.assertEqual(state["quality"]["status"], "pending_review")
+        self.assertTrue(self.service.review(str(folder))["meeting"]["reviewed"])
+
+    def test_manual_cleaned_still_checks_blank_and_short_content(self):
+        folder = self.prepared()
+        cleaned = self.service.paths(folder)["cleaned"]
+        for text, message in (("   ", "空白"), ("短", "20%")):
+            cleaned.write_text(text, encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, message):
+                self.service.import_cleaned(str(folder), str(cleaned))
+        self.assertFalse(read_json(folder / "desktop_state.json").get("cleaned_source"))
+
+    def test_manual_cleaned_does_not_guess_an_available_notes_profile(self):
+        folder = self.prepared()
+        source = self.home / "clean.txt"
+        source.write_text(self.service.paths(folder)["prepared"].read_text(encoding="utf-8"), encoding="utf-8")
+        self.service.import_cleaned(str(folder), str(source))
+        result = self.service.review(str(folder))
+        self.assertTrue(result["notes_job_skipped"])
+        self.assertFalse(result["notes_job_error"])
+        self.assertTrue(result["meeting"]["reviewed"])
+        self.assertFalse(read_json(folder / "desktop_state.json").get("handoffs", {}).get("notes"))
+        self.assertTrue(self.service.handoff(str(folder), "test", summary=True)["job_id"])
+
+    def test_builtin_cannot_create_notes_job_even_with_custom_profiles(self):
+        folder = self.prepared()
+        packet = self.service.handoff(str(folder), "builtin-proofread")
+        body = self.service.paths(folder)["prepared"].read_text(encoding="utf-8")
+        self.write_outbox(packet, body)
+        self.service.import_job(str(folder))
+        result = self.service.review(str(folder))
+        self.assertTrue(result["notes_job_skipped"])
+        with self.assertRaisesRegex(ValueError, "自訂提示詞"):
+            self.service.handoff(str(folder), "builtin-proofread", summary=True)
+        with self.assertRaisesRegex(ValueError, "自訂提示詞"):
+            self.service.handoff(str(folder), summary=True)
+        self.assertFalse(read_json(folder / "desktop_state.json").get("handoffs", {}).get("notes"))
+        self.assertTrue(self.service.handoff(str(folder), "test", summary=True)["job_id"])
+
     def test_builtin_remains_selectable_with_custom_profiles(self):
         folder = self.add()
         self.service.process(str(folder))
@@ -501,6 +567,7 @@ class DesktopTests(unittest.TestCase):
         result = self.service.review(str(folder))
 
         self.assertFalse(result["notes_job_error"])
+        self.assertFalse(result["notes_job_skipped"])
         notes_files = list((self.root / ".llm_jobs" / "inbox").glob("notes-*.json"))
         self.assertEqual(len(notes_files), 1)
         job = json.loads(notes_files[0].read_text(encoding="utf-8"))
