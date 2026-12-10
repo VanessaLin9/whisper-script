@@ -205,7 +205,7 @@ class MCPRegistryTests(unittest.TestCase):
 
     def test_cli_help_remains_complete(self):
         expected = [action["name"] for action in ACTION_REGISTRY]
-        self.assertEqual(len(expected), 21)
+        self.assertEqual(len(expected), 22)
         self.assertEqual([action["name"] for action in action_help()["actions"]], expected)
         self.assertEqual(
             [action["name"] for action in dispatch(object(), {"action": "help"})["actions"]],

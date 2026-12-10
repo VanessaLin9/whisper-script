@@ -249,7 +249,7 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual(listed, [item["name"] for item in ACTION_REGISTRY])
         self.assertEqual(set(listed), {"help", "environment", "settings", "list", "list_jobs", "inspect",
                                        "import", "process", "handoff", "import_cleaned", "import_job",
-                                       "import_notes", "review", "preview", "rename", "save_edit", "prompts_info",
+                                       "import_notes", "review", "preview", "rename", "save_edit", "select_raw", "prompts_info",
                                        "export_prompts", "import_prompts", "create_prompt_template", "open_prompts_dir"})
 
     def test_prompt_actions_and_immediate_profile_reload(self):
@@ -778,8 +778,57 @@ class DesktopTests(unittest.TestCase):
         bad.mkdir()
         (bad / "source_meta.json").write_text("broken", encoding="utf-8")
         listing = self.service.meetings()
-        self.assertEqual(len(listing["warnings"]), 1)
-        self.assertTrue(os.path.samefile(listing["meetings"][0]["id"], good))
+        self.assertEqual(listing["warnings"], [])
+        self.assertEqual(len(listing["meetings"]), 2)
+        self.assertTrue(any(os.path.samefile(row["id"], good) for row in listing["meetings"]))
+        self.assertEqual(next(row for row in listing["meetings"] if os.path.samefile(row["id"], bad))["status"], "需要整理")
+
+    def test_legacy_multiple_raws_can_be_selected_and_processed(self):
+        good = self.add()
+        legacy = self.root / "2026-09-07_1100_虛構例會"
+        legacy.mkdir()
+        for name in ("alpha", "beta"):
+            (legacy / f"{name}_transcription.txt").write_text("虛構測試文字。\n", encoding="utf-8")
+            (legacy / f"{name}_transcription.srt").write_text(
+                "1\n00:00:00,000 --> 00:00:02,000\n虛構測試文字。\n", encoding="utf-8")
+        before = dispatch(self.service, {"action": "list"})
+        self.assertEqual(before["warnings"], [])
+        self.assertEqual(len(before["meetings"]), 2)
+        self.assertTrue(any(os.path.samefile(row["id"], good) for row in before["meetings"]))
+        troubled = next(row for row in before["meetings"] if os.path.samefile(row["id"], legacy))
+        self.assertEqual(troubled["status"], "需要整理")
+        self.assertTrue(troubled["needs_organization"])
+        self.assertIn("2 份", troubled["organization_message"])
+        self.assertEqual(len(troubled["raw_candidates"]), 2)
+        self.assertFalse((legacy / "desktop_state.json").exists())
+        with self.assertRaises(ValueError):
+            self.service.select_raw(str(legacy), "missing_transcription.txt")
+        chosen = dispatch(self.service, {"action": "select_raw", "folder": str(legacy),
+                                         "filename": "beta_transcription.txt"})["meeting"]
+        self.assertFalse(chosen["needs_organization"])
+        self.assertTrue(chosen["raw"])
+        restarted = DesktopService(self.repo, self.service.settings)
+        self.assertEqual(restarted.paths(legacy)["raw"].name, "beta_transcription.txt")
+        self.assertEqual(restarted.preview(str(legacy), "raw")["text"], "虛構測試文字。\n")
+        restarted.process(str(legacy))
+        self.assertTrue(restarted.row(legacy)["prepared"])
+        self.assertTrue(restarted.handoff(str(legacy))["job_id"])
+        self.assertTrue((legacy / "alpha_transcription.txt").exists())
+        (legacy / "beta_transcription.txt").unlink()
+        missing = restarted.row(legacy)
+        self.assertTrue(missing["needs_organization"])
+        self.assertIn("已不存在", missing["organization_message"])
+
+    def test_missing_source_is_local_meeting_issue(self):
+        good = self.add()
+        missing = self.root / "2026-09-07_1200_虛構空來源"
+        missing.mkdir()
+        (missing / "source_meta.json").write_text("{}", encoding="utf-8")
+        listing = self.service.meetings()
+        self.assertEqual(listing["warnings"], [])
+        self.assertEqual(len(listing["meetings"]), 2)
+        self.assertTrue(any(os.path.samefile(row["id"], good) for row in listing["meetings"]))
+        self.assertEqual(next(row for row in listing["meetings"] if os.path.samefile(row["id"], missing))["status"], "需要整理")
 
     def test_missing_model_preserves_import_for_later(self):
         folder = self.add()

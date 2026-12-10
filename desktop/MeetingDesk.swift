@@ -7,6 +7,9 @@ struct Meeting: Identifiable {
     let title: String
     let date: String
     let status: String
+    let needsOrganization: Bool
+    let organizationMessage: String
+    let rawCandidates: [String]
     let error: String
     let nextStep: String
     let profile: String
@@ -21,6 +24,9 @@ struct Meeting: Identifiable {
         title = value["title"] as? String ?? ""
         date = value["date"] as? String ?? ""
         status = value["status"] as? String ?? ""
+        needsOrganization = value["needs_organization"] as? Bool ?? false
+        organizationMessage = value["organization_message"] as? String ?? ""
+        rawCandidates = value["raw_candidates"] as? [String] ?? []
         error = value["error"] as? String ?? ""
         nextStep = value["next_step"] as? String ?? ""
         profile = value["profile"] as? String ?? ""
@@ -203,7 +209,7 @@ final class Desk: ObservableObject {
         previewToken = ""
         previewCues = []
         previewEditError = ""
-        guard let meeting = meeting else { preview = ""; previewPath = ""; return }
+        guard let meeting = meeting, !meeting.needsOrganization else { preview = ""; previewPath = ""; return }
         call(["action": "preview", "folder": meeting.id, "kind": previewKind]) { value in
             self.preview = value["text"] as? String ?? ""
             self.previewPath = value["path"] as? String ?? ""
@@ -217,6 +223,13 @@ final class Desk: ObservableObject {
         guard !busy, let meeting = meeting, previewEditable, !previewToken.isEmpty else { return }
         editor = EditDraft(folder: meeting.id, title: meeting.title, kind: previewKind,
                            token: previewToken, text: preview, cues: previewCues)
+    }
+    func selectRaw(_ filename: String) {
+        guard let meeting = meeting else { return }
+        call(["action": "select_raw", "folder": meeting.id, "filename": filename]) { _ in
+            self.notice = "已選擇逐字稿。現在可以整理這場會議；其他檔案仍留在原資料夾。"
+            self.refresh()
+        }
     }
     func saveEdit(_ draft: EditDraft, text: String, cues: [SubtitleCue], failed: @escaping (String) -> Void) {
         var request: [String: Any] = ["action": "save_edit", "folder": draft.folder, "kind": draft.kind, "token": draft.token]
@@ -508,6 +521,23 @@ struct ContentView: View {
                 Spacer()
                 Button(action: desk.reveal) { Label("資料夾", systemImage: "folder") }
             }
+            if meeting.needsOrganization {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text(meeting.organizationMessage).font(.system(size: 14)).textSelection(.enabled)
+                    ForEach(meeting.rawCandidates, id: \.self) { filename in
+                        Button("處理「\(filename)」") { desk.selectRaw(filename) }.disabled(desk.busy)
+                    }
+                    if meeting.rawCandidates.count > 1 {
+                        Text("拆成兩場：請在 Finder 建立另一個會議資料夾，把另一份逐字稿及同名的字幕、音訊移入。請先確認每份檔案的對應關係；Meeting Desk 不會自動搬移或刪除檔案。")
+                            .font(.caption).foregroundStyle(.secondary)
+                    } else if meeting.rawCandidates.isEmpty {
+                        Text("請檢查資料夾裡的來源設定與錄音檔案。Meeting Desk 不會自動搬移或刪除檔案。")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }.frame(maxWidth: .infinity, alignment: .leading).padding(18)
+                    .background(Color(nsColor: .controlBackgroundColor)).cornerRadius(12)
+                Spacer()
+            } else {
             HStack(spacing: 0) {
                 step("01", "保存音檔", true)
                 step("02", "轉錄與預清洗", meeting.prepared)
@@ -577,6 +607,7 @@ struct ContentView: View {
                 .background(Color(nsColor: .textBackgroundColor)).cornerRadius(10)
             Text("清洗與摘要分開處理 · 原始逐字稿保留 · Notion 尚未自動發布")
                 .font(.system(size: 10)).foregroundStyle(.secondary)
+            }
         }.padding(26)
     }
     func step(_ number: String, _ label: String, _ complete: Bool) -> some View {

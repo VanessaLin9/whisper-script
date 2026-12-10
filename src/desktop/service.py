@@ -299,10 +299,21 @@ class DesktopService:
 
     def paths(self, folder: Path) -> dict[str, Path]:
         meta = read_json(folder / "source_meta.json")
+        if not isinstance(meta, dict):
+            raise ValueError("這場會議的來源設定格式有誤，請檢查資料夾。")
         raw = sorted(folder.glob("*_transcription.txt"))
-        if len(raw) > 1:
-            raise ValueError("有多份原始逐字稿，請先確認要處理的檔案。")
-        stem = raw[0].name.removesuffix("_transcription.txt") if raw else meta.get("safe_stem")
+        state = read_json(folder / STATE_NAME)
+        if not isinstance(state, dict):
+            raise ValueError("這場會議的處理狀態格式有誤，請檢查資料夾。")
+        chosen = state.get("selected_raw")
+        if chosen is not None:
+            if not isinstance(chosen, str) or chosen not in {path.name for path in raw}:
+                raise ValueError("先前選擇的原始逐字稿已不存在，請重新選擇。")
+            stem = chosen.removesuffix("_transcription.txt")
+        elif len(raw) > 1:
+            raise ValueError(f"這個資料夾裡有 {len(raw)} 份錄音的逐字稿，Meeting Desk 一次只能處理一份。請選擇要處理哪一份，或把另一份移到新的會議資料夾。")
+        else:
+            stem = raw[0].name.removesuffix("_transcription.txt") if raw else meta.get("safe_stem")
         if not stem or Path(stem).name != stem or stem in {".", ".."}:
             raise ValueError("找不到會議來源或原始逐字稿。")
         return {"raw": folder / f"{stem}_transcription.txt",
@@ -311,8 +322,27 @@ class DesktopService:
                 "cleaned": folder / f"{stem}_transcription_cleaned.txt"}
 
     def row(self, folder: Path) -> dict:
-        state = read_json(folder / STATE_NAME)
-        paths = self.effective(folder, state)
+        candidates = [path.name for path in sorted(folder.glob("*_transcription.txt"))]
+        state = {}
+        try:
+            state = read_json(folder / STATE_NAME)
+            if not isinstance(state, dict):
+                state = {}
+                raise ValueError("這場會議的處理狀態格式有誤，請檢查資料夾。")
+            paths = self.effective(folder, state)
+        except (ValueError, OSError, UnicodeError, json.JSONDecodeError) as exc:
+            try:
+                display_date = datetime.strptime(folder.name[:15], "%Y-%m-%d_%H%M").strftime("%Y-%m-%d %H:%M")
+                fallback_title = folder.name[16:]
+            except ValueError:
+                display_date, fallback_title = "時間未確認", folder.name
+            message = (str(exc) if type(exc) is ValueError else
+                       "無法讀取這場會議的來源設定，請檢查資料夾。")
+            return {"id": str(folder), "title": state.get("title", fallback_title), "date": display_date,
+                    "status": "需要整理", "needs_organization": True, "organization_message": message,
+                    "raw_candidates": candidates, "error": "", "warnings": [], "next_step": message,
+                    "profile": "", "raw": False, "prepared": False, "corrected": False,
+                    "cleaned": False, "reviewed": False, "clean_handoff": False, "files": {}}
         status = "待轉錄"
         if paths["raw"].exists():
             status = "待預清洗"
@@ -346,7 +376,8 @@ class DesktopService:
                 and LEGACY_MISSING_NOTES_PROFILE in error):
             error = ""
         return {"id": str(folder), "title": state.get("title", fallback_title),
-                "date": display_date, "status": status,
+                "date": display_date, "status": status, "needs_organization": False,
+                "organization_message": "", "raw_candidates": [],
                 "error": error, "warnings": state.get("warnings", []),
                 "next_step": OPTIONAL_NOTES_NEXT_STEP if optional_notes else "",
                 "profile": state.get("profile", ""),
@@ -358,6 +389,19 @@ class DesktopService:
 
     def effective(self, folder: Path, state: dict | None = None) -> dict[str, Path]:
         return effective_paths(folder, self.paths(folder), state if state is not None else read_json(folder / STATE_NAME))
+
+    def select_raw(self, value: str, filename: str) -> dict:
+        folder = self.folder(value)
+        with meeting_lock(folder):
+            candidates = {path.name for path in folder.glob("*_transcription.txt") if path.is_file()}
+            if not isinstance(filename, str) or filename not in candidates:
+                raise ValueError("這份原始逐字稿已不存在，請重新整理會議清單。")
+            state = read_json(folder / STATE_NAME)
+            if not isinstance(state, dict):
+                raise ValueError("這場會議的處理狀態格式有誤，請檢查資料夾。")
+            state["selected_raw"] = filename
+            atomic_json(folder / STATE_NAME, state)
+        return {"meeting": self.row(folder)}
 
     @staticmethod
     def quality_matches(quality: dict, paths: dict[str, Path]) -> bool:
@@ -441,7 +485,7 @@ class DesktopService:
                 if folder.is_dir() and ((folder / "source_meta.json").exists() or list(folder.glob("*_transcription.txt"))):
                     try:
                         rows.append(self.row(folder))
-                    except (ValueError, OSError) as exc:
+                    except (ValueError, OSError, UnicodeError, json.JSONDecodeError) as exc:
                         warnings.append(f"{folder.name}: {exc}")
         return {"meetings": rows, "warnings": warnings}
 
@@ -1327,6 +1371,9 @@ ACTION_REGISTRY = [
     {"name": "list", "summary": "列出會議資料夾與目前處理狀態。",
      "required": {}, "optional": {}, "returns": ["meetings", "warnings"],
      "read_only": True, "long_running": False, "cancellable": False, "handler": "list"},
+    {"name": "select_raw", "summary": "使用者在會議詳情明確選擇要處理的原始逐字稿；只記錄檔名，不搬移或刪除檔案（不透過 MCP）。",
+     "required": {"folder": "string", "filename": "string"}, "optional": {}, "returns": ["meeting"],
+     "read_only": False, "long_running": False, "cancellable": False, "handler": "select_raw"},
     {"name": "list_jobs", "summary": "唯讀列出 LLM inbox 與可選的 archive 工作。",
      "required": {}, "optional": {"stage": {"type": "string", "default": None}, "status": {"type": "string_or_array", "default": None},
      "folder": {"type": "string", "default": None}, "include_archive": {"type": "boolean", "default": False}},
@@ -1385,6 +1432,8 @@ HANDLERS = {
     "environment": lambda service, request, cancellation, progress: service.environment(),
     "settings": lambda service, request, cancellation, progress: service.save_settings(request["settings"]),
     "list": lambda service, request, cancellation, progress: service.meetings(),
+    "select_raw": lambda service, request, cancellation, progress: service.select_raw(
+        request["folder"], request["filename"]),
     "list_jobs": lambda service, request, cancellation, progress: service.list_jobs(
         stage=request.get("stage"), status=request.get("status"), folder=request.get("folder"),
         include_archive=request.get("include_archive", False)),

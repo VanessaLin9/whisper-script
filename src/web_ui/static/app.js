@@ -109,6 +109,7 @@ function renderMeetings() {
 function updateActions() {
   if(!selected) return;
   const m=selected, ready=!!$('profile').value, notesReady=ready&&$('profile').value!=='builtin-proofread';
+  if(m.needs_organization) return;
   $('process').hidden=!!m.prepared;
   $('process').textContent=m.raw?'整理逐字稿':'轉錄並整理';
   $('cleanActions').hidden=!m.prepared;
@@ -156,6 +157,25 @@ async function choose(id) {
   $('srtPath').textContent=files.srt?'SRT：'+files.srt:'';
   $('outputFiles').hidden=!files.raw&&!files.srt;
   $('meetingWarnings').textContent=(selected.warnings||[]).map(w=>w.message).join(' '); $('meetingWarnings').hidden=!selected.warnings?.length;
+  const organize=!!selected.needs_organization;
+  $('organizeMeeting').hidden=!organize;
+  $('detail').querySelector('.steps').hidden=organize;
+  $('detail').querySelector('.action-card').hidden=organize;
+  $('detail').querySelector('.transcript-card').hidden=organize;
+  $('organizeMessage').textContent=selected.organization_message||'';
+  $('splitGuidance').hidden=(selected.raw_candidates||[]).length<=1;
+  $('missingGuidance').hidden=(selected.raw_candidates||[]).length>0;
+  $('rawChoices').replaceChildren();
+  for(const filename of selected.raw_candidates||[]) {
+    const button=el('button','處理「'+filename+'」','button primary'); button.type='button';
+    button.addEventListener('click',()=>run(async()=>{
+      await action('select_raw',{folder:selected.id,filename});
+      notify('已選擇逐字稿。現在可以整理這場會議；其他檔案仍留在原資料夾。','success');
+      await loadMeetings(selected.id);
+    }));
+    $('rawChoices').append(button);
+  }
+  if(organize) { $('preview').textContent=''; $('previewPath').textContent=''; return; }
   const first=selected.corrected?'corrected':selected.prepared?'prepared':selected.raw?'raw':null;
   updateActions();
   if(first) await loadPreview(first); else { $('preview').textContent='尚未產生稿件。請先轉錄並整理音檔。'; $('previewPath').textContent=''; }
