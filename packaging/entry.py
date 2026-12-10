@@ -6,4 +6,5 @@ from src.platform_support import safe_console
 if __name__ == "__main__":
     safe_console()
     args = sys.argv[1:]
-    raise SystemExit(main(args if args in (["--self-test"], ["--self-test", "--expect-first-run"]) else ["--app"]))
+    raise SystemExit(main(args if args in (["--self-test"], ["--self-test", "--expect-first-run"],
+                                         ["--mcp-server"], ["--check-mcp"]) else ["--app"]))

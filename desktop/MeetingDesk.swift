@@ -101,6 +101,8 @@ final class Desk: ObservableObject {
     @Published var hasUnsavedEdits = false
     @Published var importDraft: [String: String]?
     @Published var showSettings = false
+    @Published var showAgentWizard = false
+    @Published var agentConnection: [String: Any] = [:]
     @Published var showReview = false
     @Published var handoffNotice: HandoffNotice?
     var active: Process?
@@ -201,7 +203,22 @@ final class Desk: ObservableObject {
             self.settings = value["settings"] as? [String: Any] ?? [:]
             self.checks = value["checks"] as? [[String: Any]] ?? []
             self.profiles = value["profiles"] as? [[String: Any]] ?? []
-            self.refresh()
+            self.loadAgentConnection(showWizard: true)
+        }
+    }
+    func loadAgentConnection(showWizard: Bool = false) {
+        call(["action": "agent_connection"]) { value in
+            self.agentConnection = value
+            if showWizard {
+                self.showAgentWizard = value["first_run"] as? Bool == true
+                self.refresh()
+            }
+        }
+    }
+    func finishAgentWizard() {
+        call(["action": "settings", "settings": settings]) { _ in
+            self.showAgentWizard = false
+            self.loadAgentConnection()
         }
     }
     func refresh() {
@@ -289,7 +306,8 @@ final class Desk: ObservableObject {
         notice = ""
         call(["action": "process", "folder": selected]) { result in
             let files = result["files"] as? [String: String] ?? [:]
-            self.notice = "轉錄完成。TXT：\(files["raw"] ?? "")　SRT：\(files["srt"] ?? "")。可按資料夾開啟。下一步：按「清洗」交給 AI 助理；不清洗、直接使用 TXT／SRT 也可以。"
+            let next = self.agentConnection["status"] as? String == "已接上" ? "下一步：按「清洗」交給 AI 助理；不清洗、直接使用 TXT／SRT 也可以。" : "下一步：先到「接上 AI 助理」設定，才能請助理清洗；也可直接使用 TXT／SRT。"
+            self.notice = "轉錄完成。TXT：\(files["raw"] ?? "")　SRT：\(files["srt"] ?? "")。可按資料夾開啟。\(next)"
             self.previewKind = "prepared"
             self.refresh()
         }
@@ -499,6 +517,18 @@ struct ContentView: View {
             ImportView(desk: desk, draft: desk.importDraft ?? [:])
         }
         .sheet(isPresented: $desk.showSettings) { SettingsView(desk: desk) }
+        .sheet(isPresented: $desk.showAgentWizard) {
+            VStack(alignment: .leading, spacing: 16) {
+                Text("接上 AI 助理").font(.title2.bold())
+                Text("接上後，轉錄完就能請助理清洗。也可以稍後再做。")
+                AgentSetupContent(desk: desk)
+                HStack {
+                    Spacer()
+                    Button("略過") { desk.finishAgentWizard() }
+                    Button("完成，開始使用") { desk.finishAgentWizard() }.buttonStyle(.borderedProminent)
+                }
+            }.padding(24).frame(width: 580)
+        }
         .sheet(item: $desk.editor) { draft in TranscriptEditor(desk: desk, draft: draft) }
         .sheet(item: $desk.renameDraft) { draft in RenameMeetingView(desk: desk, draft: draft) }
         .sheet(item: $desk.handoffNotice) { handoff in
@@ -621,7 +651,7 @@ struct ContentView: View {
                 step("03", "LLM 清洗", meeting.cleaned)
                 step("04", "內容確認", meeting.reviewed)
             }.padding(15).background(Color(nsColor: .controlBackgroundColor)).cornerRadius(12)
-            nextAction(!meeting.prepared ? "轉錄並整理，產生 TXT／SRT" : meeting.cleaned && !meeting.reviewed ? "對照清洗稿並確認" : meeting.reviewed ? (desk.profile.isEmpty || desk.profile == "builtin-proofread" ? (meeting.nextStep.isEmpty ? "清洗稿已確認，已完成。會議記錄為選用；需要時請先選擇或建立自訂提示詞。" : meeting.nextStep) : "可交給 AI 助理做筆記") : meeting.cleanHandoff ? "把剪貼簿裡的指令貼給你的 AI 助理，完成後匯入清洗稿" : "按清洗交給 AI 助理；也可直接使用 TXT／SRT")
+            nextAction(!meeting.prepared ? "轉錄並整理，產生 TXT／SRT" : meeting.cleaned && !meeting.reviewed ? "對照清洗稿並確認" : meeting.reviewed ? (desk.profile.isEmpty || desk.profile == "builtin-proofread" ? (meeting.nextStep.isEmpty ? "清洗稿已確認，已完成。會議記錄為選用；需要時請先選擇或建立自訂提示詞。" : meeting.nextStep) : "可交給 AI 助理做筆記") : desk.agentConnection["status"] as? String != "已接上" ? "先到「接上 AI 助理」設定，才能請助理清洗" : meeting.cleanHandoff ? "把剪貼簿裡的指令貼給你的 AI 助理，完成後匯入清洗稿" : "按清洗交給 AI 助理；也可直接使用 TXT／SRT")
             if !meeting.error.isEmpty { Text(meeting.error).font(.system(size: 12)).foregroundStyle(.red).textSelection(.enabled) }
             HStack(spacing: 10) {
                 if !meeting.prepared {
@@ -848,6 +878,65 @@ struct ImportView: View {
     }
 }
 
+private struct AgentCopyLine: View {
+    let title: String
+    let value: String
+    @State private var copied = false
+    var body: some View {
+        if !value.isEmpty {
+            VStack(alignment: .leading, spacing: 5) {
+                Text(title).font(.subheadline.bold())
+                ScrollView {
+                    Text(value).font(.system(.caption, design: .monospaced))
+                        .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading).padding(10)
+                }
+                .frame(maxHeight: 115)
+                .background(Color(nsColor: .textBackgroundColor))
+                .clipShape(RoundedRectangle(cornerRadius: 8))
+                .overlay(alignment: .topTrailing) {
+                    Button {
+                        NSPasteboard.general.clearContents()
+                        let success = NSPasteboard.general.setString(value, forType: .string)
+                        withAnimation(.easeInOut(duration: 0.18)) { copied = success }
+                        if success {
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) {
+                                withAnimation(.easeInOut(duration: 0.18)) { copied = false }
+                            }
+                        }
+                    } label: {
+                        Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                            .contentTransition(.opacity).frame(width: 28, height: 28)
+                    }.buttonStyle(.borderless).accessibilityLabel("複製\(title)").padding(8)
+                }
+            }
+        }
+    }
+}
+
+private struct AgentSetupContent: View {
+    @ObservedObject var desk: Desk
+    var body: some View {
+        let info = desk.agentConnection
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("\(info["status"] as? String ?? "尚未接上")。\(info["hint"] as? String ?? "")")
+                    .font(.callout)
+                if let lastSeen = info["last_seen"] as? String {
+                    Text("上次連線：\(lastSeen)").font(.caption).foregroundStyle(.secondary)
+                }
+                AgentCopyLine(title: "MCP 設定", value: info["config_json"] as? String ?? "")
+                AgentCopyLine(title: "給 AI 助理的一句話指令", value: info["instruction"] as? String ?? "")
+                AgentCopyLine(title: "安裝指令", value: info["install_command"] as? String ?? "")
+                DisclosureGroup("貼到哪裡？") {
+                    Text("Cursor：MCP 設定的 mcp.json。Codex：請助理加入 config.toml。Claude Desktop：設定的 claude_desktop_config.json。")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                Button("測試連線") { desk.loadAgentConnection() }.disabled(desk.busy)
+            }.frame(maxWidth: .infinity, alignment: .leading)
+        }.frame(maxHeight: 400)
+    }
+}
+
 struct SettingsView: View {
     @ObservedObject var desk: Desk
     @Environment(\.dismiss) var dismiss
@@ -884,6 +973,7 @@ struct SettingsView: View {
                 Label(desk.checks[i]["name"] as? String ?? "", systemImage: desk.checks[i]["ok"] as? Bool == true ? "checkmark.circle.fill" : "exclamationmark.triangle")
                     .foregroundStyle(desk.checks[i]["ok"] as? Bool == true ? .green : .orange)
             }
+            DisclosureGroup("接上 AI 助理") { AgentSetupContent(desk: desk) }
             Text("模型需已存在於 whisper.cpp/models。設定只套用新轉錄，不會重做既有逐字稿。變更會議資料夾會切換清單，不會搬移舊資料。")
                 .font(.caption).foregroundStyle(.secondary)
             HStack {
@@ -898,6 +988,7 @@ struct SettingsView: View {
             }
         }.padding(30).frame(width: 540)
         .onAppear {
+            desk.loadAgentConnection()
             output = desk.settings["output_root"] as? String ?? ""
             whisper = desk.settings["whisper_root"] as? String ?? ""
             model = desk.settings["model"] as? String ?? "medium"
