@@ -28,6 +28,38 @@ check_spec.loader.exec_module(check_bundle)
 
 
 class PackagingTests(unittest.TestCase):
+    def test_mac_handoff_shows_selectable_instruction_and_copy_feedback(self):
+        source = (Path(__file__).resolve().parents[1] / 'desktop' / 'MeetingDesk.swift').read_text(encoding='utf-8')
+        sheet = source.split('private struct HandoffSheet:', 1)[1].split('struct ContentView:', 1)[0]
+        self.assertIn('Text(handoff.instruction)', sheet)
+        self.assertIn('.textSelection(.enabled)', sheet)
+        self.assertIn('.onAppear(perform: copyInstruction)', sheet)
+        self.assertIn('copied ? "checkmark" : "doc.on.doc"', sheet)
+        self.assertIn('.contentTransition(.opacity)', sheet)
+        self.assertIn('.accessibilityLabel("複製指令")', sheet)
+        self.assertIn('.now() + 1.8', sheet)
+        self.assertNotIn('再複製一次', sheet)
+
+    def test_mac_next_action_outline_has_fixed_geometry(self):
+        source = (Path(__file__).resolve().parents[1] / 'desktop' / 'MeetingDesk.swift').read_text(encoding='utf-8')
+        highlight = source.split('private struct NextActionHighlight:', 1)[1]
+        self.assertEqual(source.count('.modifier(NextActionHighlight('), 6)
+        self.assertEqual(source.count('NextActionHighlight(prominent: true, fill: accent)'), 3)
+        self.assertIn('.buttonStyle(NextActionButtonStyle(', highlight)
+        self.assertIn('shape.fill(fill)', highlight)
+        self.assertIn('shape.stroke(Color.orange, lineWidth: 3)', highlight)
+        self.assertIn('TimelineView(.animation(minimumInterval: 1.0 / 30.0))', highlight)
+        self.assertIn('let opacity = 0.675 + 0.325 * sin(phase)', highlight)
+        self.assertIn('.opacity(opacity)', highlight)
+        self.assertIn('if active {', highlight)
+        self.assertIn('configuration.isPressed ? 0.78 : 1', highlight)
+        self.assertNotIn('.repeatForever(', highlight)
+        self.assertNotIn('.onAppear', highlight)
+        self.assertIn('controlSize == .large ? 6 : 4', highlight)
+        self.assertIn('cornerRadius: controlSize == .large ? 10 : 8', highlight)
+        self.assertNotIn('.buttonBorderShape(', highlight)
+        self.assertNotIn('.scaleEffect(', highlight)
+
     def test_development_paths_and_env_remain_unchanged(self):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
@@ -45,6 +77,21 @@ class PackagingTests(unittest.TestCase):
                 self.assertEqual(platform.data_dir(repo), base / 'data')
                 self.assertEqual(default_prompt_notes_dir(), (base / 'notes').resolve())
                 self.assertEqual(DesktopService(repo).root, (base / 'meetings').resolve())
+
+    def test_isolated_config_overrides_repo_env_for_mac_app_backend(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            repo = base / 'repo'
+            repo.mkdir()
+            (repo / '.env').write_text('MEETING_RECORDS_DIR=' + str(base / 'other'), encoding='utf-8')
+            config = base / 'config'
+            config.mkdir()
+            (config / 'desktop_settings.json').write_text(
+                json.dumps({'output_root': str(base / 'test-meetings')}), encoding='utf-8')
+            with patch.object(platform, 'is_frozen', return_value=False), \
+                 patch.object(service_module, 'is_frozen', return_value=False), \
+                 patch.dict(os.environ, {'WHISPER_SCRIPT_CONFIG_DIR': str(config)}):
+                self.assertEqual(DesktopService(repo).root, (base / 'test-meetings').resolve())
 
     def test_frozen_mac_ignores_repo_env(self):
         with tempfile.TemporaryDirectory() as tmp:

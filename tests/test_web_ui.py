@@ -70,6 +70,24 @@ class WebUITests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.server.upload_audio(io.BytesIO(b'x'), 1, filename)
 
+    def test_duplicate_import_response_points_to_existing_meeting(self):
+        audio = Path(self.temp.name) / 'sample.wav'
+        audio.write_bytes(b'original audio')
+        request = {'action': 'import', 'path': str(audio), 'title': '示範會議',
+                   'meeting_time': '2026-05-06 14:30'}
+        status, raw = self.request('POST', '/api/action', request, self.server.token)
+        self.assertEqual(status, 200)
+        meeting = json.loads(raw)['meeting']
+        saved_audio = next(Path(meeting['id']).glob('*.wav'))
+        before = saved_audio.read_bytes()
+        status, raw = self.request('POST', '/api/action', request, self.server.token)
+        result = json.loads(raw)
+        self.assertEqual(status, 400)
+        self.assertEqual(result['existing_meeting'], {'id': meeting['id'], 'title': meeting['title']})
+        self.assertIn('不會覆蓋原本的檔案', result['error'])
+        self.assertNotIn(meeting['id'], result['error'])
+        self.assertEqual(saved_audio.read_bytes(), before)
+
     def test_upload_date_name_takes_priority_over_missing_metadata_and_modified_time(self):
         path = self.server.upload_audio(io.BytesIO(b'audio'), 5, '2026-05-06_1430_討論.wav',
                                         1_700_000_000_000)
@@ -236,6 +254,17 @@ class WebUITests(unittest.TestCase):
             self.assertIn(phrase, js)
         self.assertIn('id="settingsRevealHint"', html)
         self.assertIn('.reveal-highlight', css)
+
+    def test_next_highlight_only_animates_outline_opacity(self):
+        css = (Path(__file__).resolve().parents[1] / 'src' / 'web_ui' / 'static' / 'style.css').read_text(encoding='utf-8')
+        self.assertIn('.next-highlight{position:relative}', css)
+        self.assertIn('.next-highlight::after{content:"";position:absolute;inset:-4px;', css)
+        self.assertIn('.next-highlight::after', css)
+        self.assertIn('animation:next-highlight-blink', css)
+        self.assertIn('@keyframes next-highlight-blink{to{opacity:1}}', css)
+        self.assertIn('.reveal-highlight{', css)
+        self.assertIn('animation:reveal-pulse', css)
+        self.assertNotIn('animation:reveal-pulse', css.split('.next-highlight{', 1)[1])
 
     def test_advanced_language_setting_is_loaded_and_saved(self):
         static = Path(__file__).resolve().parents[1] / 'src' / 'web_ui' / 'static'
@@ -434,7 +463,7 @@ class WebUITests(unittest.TestCase):
         self.assertEqual(info['count'], 0)
         self.assertFalse(Path(info['path']).exists())
         call('create_prompt_template')
-        self.assertEqual(call('environment')['profiles'][0]['key'], 'my-prompt')
+        self.assertIn('my-prompt', [item['key'] for item in call('environment')['profiles']])
         destination = Path(self.temp.name) / 'prompts.zip'
         export_preview = call('export_prompts', destination=str(destination))
         self.assertFalse(destination.exists())
@@ -445,7 +474,7 @@ class WebUITests(unittest.TestCase):
         self.assertEqual(call('prompts_info')['count'], 1)
         call('import_prompts', source=str(destination), on_conflict='rename', dry_run=False,
              preview_token=preview['preview_token'])
-        self.assertEqual(len(call('environment')['profiles']), 2)
+        self.assertEqual(len(call('environment')['profiles']), 3)
         with patch('src.desktop.service.open_directory') as opener:
             call('open_prompts_dir')
         opener.assert_called_once_with(Path(info['path']))
@@ -475,6 +504,19 @@ class WebUITests(unittest.TestCase):
         self.assertEqual(status,200)
         self.assertIn('Meeting Desk'.encode(),raw)
 
+    def test_job_reveal_accepts_only_existing_inbox_job_id(self):
+        job_id = 'clean-' + '0' * 32
+        job_path = self.root / '.llm_jobs' / 'inbox' / f'{job_id}.json'
+        job_path.parent.mkdir(parents=True)
+        job_path.write_text('{}', encoding='utf-8')
+        with patch('src.web_ui.server.show_in_folder') as reveal:
+            status, _ = self.request('POST', '/api/job/reveal', {'job_id':job_id}, self.server.token)
+            self.assertEqual(status, 200)
+            reveal.assert_called_once_with(job_path.resolve())
+        for invalid in ('../outside', 'notes-' + 'f' * 32):
+            status, _ = self.request('POST', '/api/job/reveal', {'job_id':invalid}, self.server.token)
+            self.assertEqual(status, 400)
+
     def test_new_wizard_text_uses_traditional_chinese(self):
         static = Path(__file__).resolve().parents[1] / 'src' / 'web_ui' / 'static'
         source = (static / 'index.html').read_text(encoding='utf-8') + \
@@ -490,13 +532,21 @@ class WebUITests(unittest.TestCase):
         self.assertIn('if(!wizardModelChosen){', refresh)
         self.assertIn('wizardModel=preferred;', refresh.split('if(!wizardModelChosen){', 1)[1].split('}', 1)[0])
 
-    def test_prompt_hint_distinguishes_unselected_from_unavailable(self):
+    def test_builtin_prompt_is_available_and_next_action_highlighted(self):
         source = (Path(__file__).resolve().parents[1] / 'src' / 'web_ui' / 'static' / 'app.js').read_text(encoding='utf-8')
         update_actions = source.split('function updateActions() {', 1)[1].split('async function choose(id) {', 1)[0]
-        self.assertIn("hasProfiles=(environment?.profiles||[]).some(profile=>profile.available)", update_actions)
-        self.assertNotIn('environment.profiles', update_actions)
-        self.assertIn("!ready?(hasProfiles?'請先選擇可用的提示詞，才能建立 LLM 工作。':'尚未設定提示詞", source)
-        self.assertIn("(environment.profiles||[]).some(profile=>profile.available)?'選擇提示詞':'尚未設定提示詞'", source)
+        self.assertIn("const nextId=!m.prepared?'process'", update_actions)
+        self.assertIn("$('handoffClean').disabled=!ready", update_actions)
+        self.assertIn("own.length?'':'builtin-proofread'", source)
+        self.assertIn('不清洗、直接使用 TXT／SRT 也可以', source)
+
+    def test_builtin_review_does_not_highlight_notes_button(self):
+        source = (Path(__file__).resolve().parents[1] / 'src' / 'web_ui' / 'static' / 'app.js').read_text(encoding='utf-8')
+        actions = source.split('function updateActions() {', 1)[1].split('async function choose(id) {', 1)[0]
+        self.assertIn("notesReady=ready&&$('profile').value!=='builtin-proofread'", actions)
+        self.assertIn("m.reviewed?(notesReady?'handoffNotes':null)", actions)
+        self.assertIn("$('handoffNotes').disabled=!notesReady", actions)
+        self.assertIn("name==='review'?data.next_step:success", source)
 
     def test_close_confirmation_uses_local_api(self):
         source = (Path(__file__).resolve().parents[1] / 'src' / 'web_ui' / 'static' / 'app.js').read_text(encoding='utf-8')
@@ -634,6 +684,25 @@ class WebUITests(unittest.TestCase):
         self.assertIn('<dialog id="confirmDialog"', html)
         self.assertIn('id="jobsToggle"', html)
         self.assertIn('id="meetingSearch"', html)
+
+    def test_handoff_dialog_keeps_instruction_visible_and_reports_copy_result(self):
+        source = Path(__file__).resolve().parents[1] / 'src' / 'web_ui' / 'static'
+        html = (source / 'index.html').read_text(encoding='utf-8')
+        js = (source / 'app.js').read_text(encoding='utf-8')
+        css = (source / 'style.css').read_text(encoding='utf-8')
+        dialog = html.split('<dialog id="handoffDialog"', 1)[1].split('</dialog>', 1)[0]
+        self.assertIn('id="handoffInstruction"', dialog)
+        self.assertIn('readonly', dialog)
+        self.assertIn('aria-label="複製指令"', dialog)
+        self.assertIn('class="copy-icon"', dialog)
+        self.assertIn('class="check-icon"', dialog)
+        self.assertNotIn('再複製一次', dialog)
+        self.assertNotIn('handoffManual', dialog)
+        self.assertIn('await copyHandoffInstruction()', js)
+        self.assertIn("$('handoffCopy').classList.add('copied')", js)
+        self.assertIn("$('handoffInstruction').select()", js)
+        self.assertIn('},1800)', js)
+        self.assertIn('max-height:30vh', css)
 
     def test_webview_is_optional_only(self):
         root = Path(__file__).resolve().parents[1]

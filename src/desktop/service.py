@@ -43,11 +43,11 @@ from src.desktop.jobs import (
 from src.desktop.segments import SegmentationError, write_job_segments
 from src.common.error_log import exception_log_summary
 from src.output_manager import SourceDescriptor, SourceKind, create_workspace, plan_workspace
-from src.output_manager.types import WorkspaceError
+from src.output_manager.types import WorkspaceError, WorkspaceStage
 from src.platform_support import default_meeting_root, default_whisper_threads, file_lock, find_executable, config_dir, data_dir, is_frozen, is_windows, subprocess_window_flags, open_directory, taipei_timezone
 from src.output_manager.workspace import exclusive_write_text
 from src.postprocessing.preparer import prepare_file
-from src.prompt_profiles import default_prompt_notes_dir, load_prompt_profiles
+from src.prompt_profiles import BUILTIN_PROFILE_KEY, default_prompt_notes_dir, load_prompt_profiles
 from src.transcription.core import transcribe
 from src.transcription.types import ArtifactKind, TranscribeRequest, TranscriptionError
 from src.cuda_accelerator import detect_nvidia, package_folder, package_status, recommended_model, selected_backend, transcriptions_active
@@ -62,6 +62,16 @@ _STALE_SECONDS = 24 * 60 * 60
 _GENERIC_TRANSCRIPTION_ERROR = "處理未完成。請檢查音檔、模型與磁碟空間後重試。"
 LANGUAGES = {"auto", "zh", "en", "ja", "ko"}
 SETTINGS_VERSION = 2
+LEGACY_MISSING_NOTES_PROFILE = "找不到建立會議記錄工作所需的提示詞 profile"
+OPTIONAL_NOTES_NEXT_STEP = "清洗稿已確認，已完成。會議記錄為選用；需要時請先選擇或建立自訂提示詞，再按「準備會議記錄交接」。"
+
+
+def agent_instruction(title: str, job_id: str, job_path: str, summary: bool = False) -> str:
+    kind = "會議記錄" if summary else "清洗"
+    return (f"請用 Meeting Desk MCP 處理這場會議的{kind}工作。\n"
+            f"會議名稱：{title}\n工作 ID：{job_id}\n"
+            f"如果沒有安裝 Meeting Desk MCP，請直接讀取這份工作 JSON，依照其中的契約處理並將結果寫入 outbox：{job_path}\n"
+            "完成後請告訴我回到 Meeting Desk 匯入結果。")
 
 
 def transcription_language(folder: Path, stem: str, configured: str) -> str:
@@ -89,6 +99,19 @@ def transcription_error_message(exc: Exception) -> str:
                      and str(exc.cause) and str(exc.cause) in message)):
         return message
     return _GENERIC_TRANSCRIPTION_ERROR
+
+
+class DuplicateImportError(ValueError):
+    def __init__(self, meeting: dict):
+        self.meeting = {"id": meeting["id"], "title": meeting["title"]}
+        super().__init__(f"這個錄音已經匯入過了（會議：{meeting['title']}），不會覆蓋原本的檔案。")
+
+
+def public_error(exc: Exception) -> dict:
+    result = {"error": str(exc)}
+    if isinstance(exc, DuplicateImportError):
+        result["existing_meeting"] = exc.meeting
+    return result
 
 
 def _cleanup_warning(message: str, exc: OSError) -> None:
@@ -284,10 +307,21 @@ class DesktopService:
 
     def paths(self, folder: Path) -> dict[str, Path]:
         meta = read_json(folder / "source_meta.json")
+        if not isinstance(meta, dict):
+            raise ValueError("這場會議的來源設定格式有誤，請檢查資料夾。")
         raw = sorted(folder.glob("*_transcription.txt"))
-        if len(raw) > 1:
-            raise ValueError("有多份原始逐字稿，請先確認要處理的檔案。")
-        stem = raw[0].name.removesuffix("_transcription.txt") if raw else meta.get("safe_stem")
+        state = read_json(folder / STATE_NAME)
+        if not isinstance(state, dict):
+            raise ValueError("這場會議的處理狀態格式有誤，請檢查資料夾。")
+        chosen = state.get("selected_raw")
+        if chosen is not None:
+            if not isinstance(chosen, str) or chosen not in {path.name for path in raw}:
+                raise ValueError("先前選擇的原始逐字稿已不存在，請重新選擇。")
+            stem = chosen.removesuffix("_transcription.txt")
+        elif len(raw) > 1:
+            raise ValueError(f"這個資料夾裡有 {len(raw)} 份錄音的逐字稿，Meeting Desk 一次只能處理一份。請選擇要處理哪一份，或把另一份移到新的會議資料夾。")
+        else:
+            stem = raw[0].name.removesuffix("_transcription.txt") if raw else meta.get("safe_stem")
         if not stem or Path(stem).name != stem or stem in {".", ".."}:
             raise ValueError("找不到會議來源或原始逐字稿。")
         return {"raw": folder / f"{stem}_transcription.txt",
@@ -296,8 +330,27 @@ class DesktopService:
                 "cleaned": folder / f"{stem}_transcription_cleaned.txt"}
 
     def row(self, folder: Path) -> dict:
-        state = read_json(folder / STATE_NAME)
-        paths = self.effective(folder, state)
+        candidates = [path.name for path in sorted(folder.glob("*_transcription.txt"))]
+        state = {}
+        try:
+            state = read_json(folder / STATE_NAME)
+            if not isinstance(state, dict):
+                state = {}
+                raise ValueError("這場會議的處理狀態格式有誤，請檢查資料夾。")
+            paths = self.effective(folder, state)
+        except (ValueError, OSError, UnicodeError, json.JSONDecodeError) as exc:
+            try:
+                display_date = datetime.strptime(folder.name[:15], "%Y-%m-%d_%H%M").strftime("%Y-%m-%d %H:%M")
+                fallback_title = folder.name[16:]
+            except ValueError:
+                display_date, fallback_title = "時間未確認", folder.name
+            message = (str(exc) if type(exc) is ValueError else
+                       "無法讀取這場會議的來源設定，請檢查資料夾。")
+            return {"id": str(folder), "title": state.get("title", fallback_title), "date": display_date,
+                    "status": "需要整理", "needs_organization": True, "organization_message": message,
+                    "raw_candidates": candidates, "error": "", "warnings": [], "next_step": message,
+                    "profile": "", "raw": False, "prepared": False, "corrected": False,
+                    "cleaned": False, "reviewed": False, "clean_handoff": False, "files": {}}
         status = "待轉錄"
         if paths["raw"].exists():
             status = "待預清洗"
@@ -324,17 +377,39 @@ class DesktopService:
             fallback_title = folder.name[16:]
         except ValueError:
             display_date, fallback_title = "時間未確認", folder.name
+        error = state.get("error", "")
+        optional_notes = status == "清洗已確認" and state.get("profile") in {None, "", BUILTIN_PROFILE_KEY}
+        if (optional_notes and state.get("status") == "reviewed" and isinstance(error, str)
+                and error.startswith("內容已確認，但自動建立會議記錄工作失敗：")
+                and LEGACY_MISSING_NOTES_PROFILE in error):
+            error = ""
         return {"id": str(folder), "title": state.get("title", fallback_title),
-                "date": display_date, "status": status,
-                "error": state.get("error", ""), "warnings": state.get("warnings", []),
+                "date": display_date, "status": status, "needs_organization": False,
+                "organization_message": "", "raw_candidates": [],
+                "error": error, "warnings": state.get("warnings", []),
+                "next_step": OPTIONAL_NOTES_NEXT_STEP if optional_notes else "",
                 "profile": state.get("profile", ""),
                 "raw": paths["raw"].exists(), "prepared": paths["prepared"].exists(),
                 "corrected": paths["corrected"].exists(),
                 "cleaned": paths["cleaned"].exists(), "reviewed": status == "清洗已確認",
+                "clean_handoff": state.get("handoffs", {}).get("clean", {}).get("status") in {"queued", "running", "done"},
                 "files": {key: str(paths[key]) for key in ("raw", "srt") if paths[key].is_file()}}
 
     def effective(self, folder: Path, state: dict | None = None) -> dict[str, Path]:
         return effective_paths(folder, self.paths(folder), state if state is not None else read_json(folder / STATE_NAME))
+
+    def select_raw(self, value: str, filename: str) -> dict:
+        folder = self.folder(value)
+        with meeting_lock(folder):
+            candidates = {path.name for path in folder.glob("*_transcription.txt") if path.is_file()}
+            if not isinstance(filename, str) or filename not in candidates:
+                raise ValueError("這份原始逐字稿已不存在，請重新整理會議清單。")
+            state = read_json(folder / STATE_NAME)
+            if not isinstance(state, dict):
+                raise ValueError("這場會議的處理狀態格式有誤，請檢查資料夾。")
+            state["selected_raw"] = filename
+            atomic_json(folder / STATE_NAME, state)
+        return {"meeting": self.row(folder)}
 
     @staticmethod
     def quality_matches(quality: dict, paths: dict[str, Path]) -> bool:
@@ -418,7 +493,7 @@ class DesktopService:
                 if folder.is_dir() and ((folder / "source_meta.json").exists() or list(folder.glob("*_transcription.txt"))):
                     try:
                         rows.append(self.row(folder))
-                    except (ValueError, OSError) as exc:
+                    except (ValueError, OSError, UnicodeError, json.JSONDecodeError) as exc:
                         warnings.append(f"{folder.name}: {exc}")
         return {"meetings": rows, "warnings": warnings}
 
@@ -629,6 +704,13 @@ class DesktopService:
         except WorkspaceError as exc:
             if isinstance(exc.cause, OSError) and exc.cause.errno == errno.ENOSPC:
                 raise ValueError("會議資料夾空間不足，請清出空間後重試。") from exc
+            if exc.stage == WorkspaceStage.CHECK_CONFLICTS and plan.workspace_dir.is_dir():
+                logger.warning("匯入遇到既有產物：%s", exc)
+                try:
+                    meeting = self.row(plan.workspace_dir)
+                except (OSError, ValueError, KeyError, TypeError, json.JSONDecodeError):
+                    meeting = {"id": str(plan.workspace_dir), "title": plan.workspace_dir.name}
+                raise DuplicateImportError(meeting) from exc
             raise
         atomic_json(workspace.workspace_dir / STATE_NAME, {
             "schema_version": 1, "title": title.strip(), "status": "imported", "attempts": [],
@@ -708,14 +790,18 @@ class DesktopService:
                 "language": attempt.get("result_language", language),
                 "files": {key: str(paths[key]) for key in ("raw", "srt") if paths[key].is_file()}}
 
-    def handoff(self, value: str, profile: str, summary: bool = False) -> dict:
+    def handoff(self, value: str, profile: str | None = None, summary: bool = False) -> dict:
         folder = self.folder(value)
         with meeting_lock(folder):
             self.prepare(folder)
             paths = self.effective(folder)
             profiles = load_prompt_profiles()
+            if not profile:
+                profile = BUILTIN_PROFILE_KEY if not summary else self.row(folder).get("profile") or BUILTIN_PROFILE_KEY
             if profile not in profiles or profile == "new":
                 raise ValueError("尚未設定或選擇提示詞；請先在本機提示詞目錄新增筆記。")
+            if summary and profile == BUILTIN_PROFILE_KEY:
+                raise ValueError("內建校字提示詞只適用於清洗；會議記錄需要先選擇或建立自訂提示詞。")
             selected = profiles[profile]
             note_path = selected.get("local_path")
             if not note_path or not Path(note_path).is_file():
@@ -727,8 +813,11 @@ class DesktopService:
                 if not self.row(folder)["reviewed"]:
                     raise ValueError("請先匯入清洗稿並完成內容檢查。")
                 result = self._create_notes_job(folder, state, paths, profile, note)
+                state["error"] = ""
                 atomic_json(folder / STATE_NAME, state)
-                return {**result, "meeting": self.row(folder)}
+                meeting = self.row(folder)
+                return {**result, "meeting": meeting,
+                        "agent_instruction": agent_instruction(meeting["title"], result["job_id"], result["path"], True)}
             inbox, outbox = self._job_dirs()
             job_id = new_clean_job_id()
             try:
@@ -752,6 +841,8 @@ class DesktopService:
                 "job_id": job_id, "status": "queued", "job_path": str(job_path),
                 "contract_sha256": contract_digest(document),
             }
+            if state.get("status") not in {"failed", "cancelled", "running"}:
+                state["error"] = ""
             atomic_json(folder / STATE_NAME, state)
             files = [str(job_path), str(body), segments["manifest_path"]]
             if paths["srt"].is_file():
@@ -759,8 +850,11 @@ class DesktopService:
             vocab = document["inputs"]["vocab"]
             if vocab:
                 files.append(vocab["path"])
+            meeting = self.row(folder)
             return {"text": str(job_path), "path": str(job_path), "files": files,
-                    "job_id": job_id, "meeting": self.row(folder)}
+                    "job_id": job_id, "profile": profile, "builtin_default": profile == BUILTIN_PROFILE_KEY,
+                    "meeting": meeting,
+                    "agent_instruction": agent_instruction(meeting["title"], job_id, str(job_path))}
 
     def _create_notes_job(self, folder: Path, state: dict, paths: dict[str, Path],
                           profile_key: str | None = None, profile_path: Path | None = None) -> dict:
@@ -781,6 +875,8 @@ class DesktopService:
                 profile_key = profile_key or profile.get("key")
                 if not profile_path and isinstance(profile.get("path"), str):
                     profile_path = Path(profile["path"])
+        if profile_key == BUILTIN_PROFILE_KEY:
+            raise ValueError("內建校字提示詞只適用於清洗；會議記錄需要自訂提示詞。")
         if not profile_key:
             raise ValueError("找不到建立會議記錄工作所需的提示詞 profile；請先建立清洗工作。")
         profiles = load_prompt_profiles()
@@ -997,6 +1093,8 @@ class DesktopService:
         self._archive_job(state, "stale", "notes")
 
     def _reject_if_handoff_stale(self, folder: Path, state: dict, paths: dict[str, Path]) -> None:
+        if not state.get("handoff") and not self._clean_record(state):
+            return
         handoff = state.get("handoff", {})
         profile_key = handoff.get("profile") or state.get("profile")
         note = load_prompt_profiles().get(profile_key, {}).get("local_path", "") if profile_key else ""
@@ -1028,6 +1126,7 @@ class DesktopService:
             else:
                 exclusive_write_text(paths["cleaned"], text)
         state.update(status="review", quality=self.quality_result(self.effective(folder, state), state))
+        state["error"] = ""
 
     def import_job(self, value: str) -> dict:
         folder = self.folder(value)
@@ -1172,6 +1271,7 @@ class DesktopService:
             imported = self._stage_record(state, "notes")
             if imported:
                 imported.update(coverage_path=str(coverage_dest), draft_path=str(draft_dest))
+            state["error"] = ""
             atomic_json(folder / STATE_NAME, state)
         return {"meeting": self.row(folder), "coverage_path": str(coverage_dest), "draft_path": str(draft_dest)}
 
@@ -1186,6 +1286,8 @@ class DesktopService:
             state = read_json(folder / STATE_NAME)
             self._reject_if_handoff_stale(folder, state, paths)
             self._store_cleaned(folder, state, paths, text, revalidate=revalidate)
+            if not state.get("handoff") and not self._clean_record(state):
+                state["cleaned_source"] = "manual"
             atomic_json(folder / STATE_NAME, state)
         return {"meeting": self.row(folder)}
 
@@ -1202,17 +1304,33 @@ class DesktopService:
             quality.update(status="passed", reviewed_at=datetime.now(TZ).isoformat(), reviewer="user")
             state["status"] = "reviewed"
             notes_job_error = ""
-            try:
-                notes_result = self._create_notes_job(folder, state, paths)
-                state["error"] = ""
-            except Exception as exc:
-                # 人工確認是獨立且不可回滾的動作；job 失敗必須明確回傳並留在 Desk。
+            profiles = load_prompt_profiles()
+            profile_key = state.get("profile")
+            notes_job_skipped = (profile_key == BUILTIN_PROFILE_KEY or profile_key not in profiles
+                                 or profile_key == "new")
+            if notes_job_skipped:
                 notes_result = {"job_id": "", "path": "", "deduplicated": False}
-                notes_job_error = f"內容已確認，但自動建立會議記錄工作失敗：{exc}"
-                state["error"] = notes_job_error
+                state["error"] = ""
+                next_step = OPTIONAL_NOTES_NEXT_STEP
+            else:
+                try:
+                    notes_result = self._create_notes_job(folder, state, paths)
+                    state["error"] = ""
+                    next_step = "清洗稿已確認，會議記錄工作已建立。完成後可匯入會議記錄草稿。"
+                except Exception as exc:
+                    # 人工確認是獨立且不可回滾的動作；job 失敗必須明確回傳並留在 Desk。
+                    notes_result = {"job_id": "", "path": "", "deduplicated": False}
+                    notes_job_error = f"內容已確認，但自動建立會議記錄工作失敗：{exc}"
+                    state["error"] = notes_job_error
+                    next_step = "清洗稿已確認。請檢查會議記錄工作建立失敗的原因後重試。"
             atomic_json(folder / STATE_NAME, state)
-        return {"meeting": self.row(folder), "notes_job_error": notes_job_error,
-                "notes_job": notes_result}
+        meeting = self.row(folder)
+        if notes_result["job_id"]:
+            notes_result = {**notes_result, "agent_instruction": agent_instruction(
+                meeting["title"], notes_result["job_id"], notes_result["path"], True)}
+        return {"meeting": meeting, "notes_job_error": notes_job_error,
+                "notes_job": notes_result, "notes_job_skipped": notes_job_skipped,
+                "next_step": next_step}
 
     def preview(self, value: str, kind: str) -> dict:
         if kind not in {"raw", "prepared", "corrected", "cleaned", "srt"}:
@@ -1269,6 +1387,9 @@ ACTION_REGISTRY = [
     {"name": "list", "summary": "列出會議資料夾與目前處理狀態。",
      "required": {}, "optional": {}, "returns": ["meetings", "warnings"],
      "read_only": True, "long_running": False, "cancellable": False, "handler": "list"},
+    {"name": "select_raw", "summary": "使用者在會議詳情明確選擇要處理的原始逐字稿；只記錄檔名，不搬移或刪除檔案（不透過 MCP）。",
+     "required": {"folder": "string", "filename": "string"}, "optional": {}, "returns": ["meeting"],
+     "read_only": False, "long_running": False, "cancellable": False, "handler": "select_raw"},
     {"name": "list_jobs", "summary": "唯讀列出 LLM inbox 與可選的 archive 工作。",
      "required": {}, "optional": {"stage": {"type": "string", "default": None}, "status": {"type": "string_or_array", "default": None},
      "folder": {"type": "string", "default": None}, "include_archive": {"type": "boolean", "default": False}},
@@ -1284,8 +1405,8 @@ ACTION_REGISTRY = [
      "required": {"folder": "string"}, "optional": {}, "returns": ["meeting", "backend", "files"],
      "read_only": False, "long_running": True, "cancellable": True, "handler": "process"},
     {"name": "handoff", "summary": "建立清洗或會議記錄的 LLM 工作。",
-     "required": {"folder": "string", "profile": "string"}, "optional": {"summary": {"type": "boolean", "default": False}},
-     "returns": ["path", "text", "meeting", "job_id", "deduplicated"], "read_only": False,
+     "required": {"folder": "string"}, "optional": {"profile": {"type": "string"}, "summary": {"type": "boolean", "default": False}},
+     "returns": ["path", "text", "meeting", "job_id", "profile", "builtin_default", "deduplicated", "agent_instruction"], "read_only": False,
      "long_running": False, "cancellable": False, "handler": "handoff"},
     {"name": "import_cleaned", "summary": "匯入 LLM 清洗稿並等待人工確認。",
      "required": {"folder": "string", "path": "string"}, "optional": {}, "returns": ["meeting"],
@@ -1296,8 +1417,8 @@ ACTION_REGISTRY = [
     {"name": "import_notes", "summary": "匯入會議記錄工作產生的 coverage 與草稿。",
      "required": {"folder": "string"}, "optional": {}, "returns": ["meeting", "coverage_path", "draft_path"],
      "read_only": False, "long_running": False, "cancellable": False, "handler": "import_notes"},
-    {"name": "review", "summary": "人工確認清洗稿並自動建立會議記錄工作。",
-     "required": {"folder": "string"}, "optional": {}, "returns": ["meeting", "notes_job_error", "notes_job"],
+    {"name": "review", "summary": "人工確認清洗稿；自訂提示詞可自動建立會議記錄工作。",
+     "required": {"folder": "string"}, "optional": {}, "returns": ["meeting", "notes_job_error", "notes_job", "notes_job_skipped", "next_step"],
      "read_only": False, "long_running": False, "cancellable": False, "handler": "review"},
     {"name": "preview", "summary": "讀取會議某個階段的稿件預覽與編輯 token。",
      "required": {"folder": "string", "kind": "string"}, "optional": {},
@@ -1327,6 +1448,8 @@ HANDLERS = {
     "environment": lambda service, request, cancellation, progress: service.environment(),
     "settings": lambda service, request, cancellation, progress: service.save_settings(request["settings"]),
     "list": lambda service, request, cancellation, progress: service.meetings(),
+    "select_raw": lambda service, request, cancellation, progress: service.select_raw(
+        request["folder"], request["filename"]),
     "list_jobs": lambda service, request, cancellation, progress: service.list_jobs(
         stage=request.get("stage"), status=request.get("status"), folder=request.get("folder"),
         include_archive=request.get("include_archive", False)),
@@ -1336,7 +1459,7 @@ HANDLERS = {
     "process": lambda service, request, cancellation, progress: service.process(
         request["folder"], cancellation, progress),
     "handoff": lambda service, request, cancellation, progress: service.handoff(
-        request["folder"], request["profile"], request.get("summary", False)),
+        request["folder"], request.get("profile"), request.get("summary", False)),
     "import_cleaned": lambda service, request, cancellation, progress: service.import_cleaned(
         request["folder"], request["path"]),
     "import_job": lambda service, request, cancellation, progress: service.import_job(request["folder"]),

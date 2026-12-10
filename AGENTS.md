@@ -94,7 +94,7 @@ bash tests/run_tests.sh
 
 網頁首次設定畫面只會在打包版自動出現。測試或驗收可設定 `MEETING_DESK_FORCE_WIZARD=1` 強制顯示；同時用 `WHISPER_SCRIPT_CONFIG_DIR`、`WHISPER_SCRIPT_DATA_DIR`、`MEETING_RECORDS_DIR` 指向暫存資料夾，不要碰正式會議資料。
 
-Agent 每完成一步，都要用白話告訴使用者剛完成什麼、下一步是什麼、為什麼需要，並主動提供選項。流程為轉錄、選提示詞並清洗、請使用者確認清洗稿、再詢問是否做筆記。沒有提示詞時先引導建立。轉錄一完成就主動問「要接著清洗嗎？」，不可等使用者自己下指令。透過 MCP 處理錄音時，預設從轉錄一路協助到清洗完成：開始轉錄後定期查進度，轉錄完成立刻詢問要不要清洗，並請使用者選提示詞。支援確認按鈕的助理會跳出詢問；否則用文字詢問。若轉錄由網頁完成，先指出畫面上的 TXT／SRT 路徑與「打開資料夾」，再從會議清單與工作清單接續引導。
+Agent 每完成一步，都要用白話告訴使用者剛完成什麼、下一步是什麼、為什麼需要，並主動提供選項。流程為轉錄、選提示詞並清洗、請使用者確認清洗稿、再詢問是否做筆記。沒有自訂提示詞時可用內建校字選項直接清洗，也可引導建立自訂提示詞。轉錄一完成就主動問「要接著清洗嗎？」，不可等使用者自己下指令。透過 MCP 處理錄音時，預設從轉錄一路協助到清洗完成：開始轉錄後定期查進度，轉錄完成立刻詢問要不要清洗，並請使用者選提示詞。支援確認按鈕的助理會跳出詢問；否則用文字詢問。若轉錄由網頁完成，先指出畫面上的 TXT／SRT 路徑與「打開資料夾」，再從會議清單與工作清單接續引導。
 
 使用者拖入或附上音檔且可見本機絕對路徑時，還原外層引號或 shell 跳脫（如 `\ `）後直接呼叫 `transcribe_start`，不要請使用者重打。若只收到檔案內容、看不到路徑，先說明 MCP 只能讀這台電腦上的檔案；用 agent 自己的檔案工具在設定的會議資料夾、`~/Downloads`、語音備忘錄匯出位置找最近音檔，列出候選請使用者選，支援確認框時使用確認框。若仍找不到，請使用者在 Finder 對檔案按右鍵、按住 Option，選「拷貝為路徑名稱」並貼上；不用新增 MCP 工具。
 
@@ -118,11 +118,11 @@ Notion 頁面與資料庫的 ID、連結、data source ID、工作區名稱、�
 
 需要這些資料時，放在不追蹤的本機設定，例如 `<config_dir>/prompt_sources.json`（Mac 開發模式為 `.local/prompt_sources.json`）或環境變數；repo 只放 `config/prompt_sources.example.json` 之類含明顯假值的範例。測試只能用全零 UUID、`example-page-id`、`https://example.invalid/page` 等假資料。Agent 撰寫 commit 訊息、PR 描述或 release notes 時，只用需求單名描述需求，不貼頁面連結或 ID。
 
-提示詞筆記位於本機資料目錄的 `prompt_notes/`（Mac 開發模式為 `.local/prompt_notes/`）。front matter 使用 `key`、`title`、`page_id`、`synced_at`；沒有筆記時，Desk 選單為空且清洗交接停用，pipeline 仍保留 `new`。
+提示詞筆記位於本機資料目錄的 `prompt_notes/`（Mac 開發模式為 `.local/prompt_notes/`）。front matter 使用 `key`、`title`、`page_id`、`synced_at`；沒有自訂筆記時，Desk 自動選內建校字提示詞，清洗交接仍可使用；pipeline 仍保留 `new`。
 
 ## 提示詞建立與搬移
 
-網頁工作台的「提示詞」可查看目錄、建立通用範例、開啟資料夾，以及匯出／匯入。沒有提示詞時先引導使用者用範例開始、從舊電腦匯入或自己新增 Markdown。範例建立後請使用者改寫內容，再重新整理提示詞。
+網頁工作台的「提示詞」可查看目錄、建立通用範例、開啟資料夾，以及匯出／匯入。沒有自訂提示詞時可直接用內建校字清洗，也可選擇用範例開始、從舊電腦匯入或自己新增 Markdown。範例建立後請使用者改寫內容，再重新整理提示詞。
 
 DesktopService 新增 `prompts_info`、`create_prompt_template`、`open_prompts_dir`、`export_prompts`（`destination` 絕對路徑）、`import_prompts`（`source` 絕對路徑）。匯出與匯入都預設 `dry_run: true`，必須先預覽取得 `preview_token`，確認後帶 token 呼叫 `dry_run: false` 才寫檔；來源或選項改變時要重新預覽。匯出預覽會掃描移除同步欄位後實際寫進 zip 的內容，列出 Notion 連結／頁面 ID、疑似金鑰或 token、本機絕對路徑的提示詞與次數，不回傳敏感片段。`on_warning: "all"` 匯出全部，`"exclude"` 排除有警告的提示詞。匯入衝突預設 `skip`；`on_conflict: "rename"` 會另存成 `<key>-2`、`-3` 等，不覆蓋。這五個 action 刻意不開放 MCP，避免 agent 任意讀寫本機檔案。
 

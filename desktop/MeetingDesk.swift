@@ -7,24 +7,34 @@ struct Meeting: Identifiable {
     let title: String
     let date: String
     let status: String
+    let needsOrganization: Bool
+    let organizationMessage: String
+    let rawCandidates: [String]
     let error: String
+    let nextStep: String
     let profile: String
     let raw: Bool
     let prepared: Bool
     let corrected: Bool
     let cleaned: Bool
+    let cleanHandoff: Bool
     let reviewed: Bool
     init(_ value: [String: Any]) {
         id = value["id"] as? String ?? ""
         title = value["title"] as? String ?? ""
         date = value["date"] as? String ?? ""
         status = value["status"] as? String ?? ""
+        needsOrganization = value["needs_organization"] as? Bool ?? false
+        organizationMessage = value["organization_message"] as? String ?? ""
+        rawCandidates = value["raw_candidates"] as? [String] ?? []
         error = value["error"] as? String ?? ""
+        nextStep = value["next_step"] as? String ?? ""
         profile = value["profile"] as? String ?? ""
         raw = value["raw"] as? Bool ?? false
         prepared = value["prepared"] as? Bool ?? false
         corrected = value["corrected"] as? Bool ?? false
         cleaned = value["cleaned"] as? Bool ?? false
+        cleanHandoff = value["clean_handoff"] as? Bool ?? false
         reviewed = value["reviewed"] as? Bool ?? false
     }
 }
@@ -58,6 +68,13 @@ struct RenameDraft: Identifiable {
     let title: String
 }
 
+struct HandoffNotice: Identifiable {
+    let id = UUID()
+    let title: String
+    let instruction: String
+    let path: String
+}
+
 final class Desk: ObservableObject {
     @Published var meetings: [Meeting] = []
     @Published var selected: String?
@@ -66,6 +83,8 @@ final class Desk: ObservableObject {
     @Published var progress = ""
     @Published var notice = ""
     @Published var error: String?
+    @Published var errorDetails = ""
+    @Published var showErrorDetails = false
     @Published var settings: [String: Any] = [:]
     @Published var checks: [[String: Any]] = []
     @Published var profiles: [[String: Any]] = []
@@ -83,10 +102,21 @@ final class Desk: ObservableObject {
     @Published var importDraft: [String: String]?
     @Published var showSettings = false
     @Published var showReview = false
+    @Published var handoffNotice: HandoffNotice?
     var active: Process?
     var meeting: Meeting? { meetings.first { $0.id == selected } }
     var repo: String { Bundle.main.object(forInfoDictionaryKey: "MeetingRepo") as? String ?? FileManager.default.currentDirectoryPath }
     var python: String { Bundle.main.object(forInfoDictionaryKey: "MeetingPython") as? String ?? "/usr/bin/python3" }
+
+    func reportFailure(_ message: String, action: String) {
+        if message.contains("/Users/") || message.contains("C:\\") || message.range(of: "[A-Za-z]{4,} ", options: .regularExpression) != nil {
+            errorDetails = message
+            error = action == "import" ? "音檔匯入失敗。請檢查音檔、會議資料夾及可用空間。" : "轉錄或匯入未完成。請檢查音檔、模型及可用空間。"
+        } else {
+            errorDetails = ""
+            error = message
+        }
+    }
 
     func call(_ request: [String: Any], failed: ((String) -> Void)? = nil, done: @escaping ([String: Any]) -> Void) {
         guard !busy else { return }
@@ -152,7 +182,13 @@ final class Desk: ObservableObject {
                         self.notice = "已取消，音檔已保留。可以稍後繼續。"
                     } else {
                         let message = final?["error"] as? String ?? "背景程式未完成（\(process.terminationStatus)）。請重新開啟工具，或檢查 Python 路徑。"
-                        if let failed = failed { failed(message) } else { self.error = message }
+                        if let existing = final?["existing_meeting"] as? [String: String], let folder = existing["id"] {
+                            self.selected = folder
+                            self.refresh()
+                        }
+                        if let failed = failed { failed(message) }
+                        else if final?["existing_meeting"] != nil { self.errorDetails = ""; self.error = message }
+                        else { self.reportFailure(message, action: request["action"] as? String ?? "") }
                     }
                     if request["action"] as? String == "process" { self.refresh() }
                 }
@@ -181,7 +217,7 @@ final class Desk: ObservableObject {
         previewToken = ""
         previewCues = []
         previewEditError = ""
-        guard let meeting = meeting else { preview = ""; previewPath = ""; return }
+        guard let meeting = meeting, !meeting.needsOrganization else { preview = ""; previewPath = ""; return }
         call(["action": "preview", "folder": meeting.id, "kind": previewKind]) { value in
             self.preview = value["text"] as? String ?? ""
             self.previewPath = value["path"] as? String ?? ""
@@ -195,6 +231,13 @@ final class Desk: ObservableObject {
         guard !busy, let meeting = meeting, previewEditable, !previewToken.isEmpty else { return }
         editor = EditDraft(folder: meeting.id, title: meeting.title, kind: previewKind,
                            token: previewToken, text: preview, cues: previewCues)
+    }
+    func selectRaw(_ filename: String) {
+        guard let meeting = meeting else { return }
+        call(["action": "select_raw", "folder": meeting.id, "filename": filename]) { _ in
+            self.notice = "已選擇逐字稿。現在可以整理這場會議；其他檔案仍留在原資料夾。"
+            self.refresh()
+        }
     }
     func saveEdit(_ draft: EditDraft, text: String, cues: [SubtitleCue], failed: @escaping (String) -> Void) {
         var request: [String: Any] = ["action": "save_edit", "folder": draft.folder, "kind": draft.kind, "token": draft.token]
@@ -235,7 +278,7 @@ final class Desk: ObservableObject {
         progress = "保存音檔"
         call(["action": "import", "path": draft["path"] ?? "", "title": draft["title"] ?? "", "meeting_time": draft["meeting_time"] ?? ""]) { value in
             if let meeting = value["meeting"] as? [String: Any] { self.selected = meeting["id"] as? String }
-            self.notice = "音檔已保存，按「轉錄並整理」開始。"
+            self.notice = "音檔已保存。下一步：按「轉錄並整理」，產生 TXT／SRT。"
             self.refresh()
         }
     }
@@ -246,7 +289,7 @@ final class Desk: ObservableObject {
         notice = ""
         call(["action": "process", "folder": selected]) { result in
             let files = result["files"] as? [String: String] ?? [:]
-            self.notice = "轉錄完成。TXT：\(files["raw"] ?? "")　SRT：\(files["srt"] ?? "")。可按資料夾開啟；要接著清洗嗎？"
+            self.notice = "轉錄完成。TXT：\(files["raw"] ?? "")　SRT：\(files["srt"] ?? "")。可按資料夾開啟。下一步：按「清洗」交給 AI 助理；不清洗、直接使用 TXT／SRT 也可以。"
             self.previewKind = "prepared"
             self.refresh()
         }
@@ -254,24 +297,27 @@ final class Desk: ObservableObject {
     func handoff(summary: Bool = false) {
         guard let selected = selected else { return }
         call(["action": "handoff", "folder": selected, "profile": profile, "summary": summary]) { value in
-            if let text = value["text"] as? String {
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(text, forType: .string)
-            }
-            if let path = value["path"] as? String {
-                NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
-            }
-            self.notice = summary
-                ? "會議記錄工作已建立，路徑已複製到剪貼簿。請交給 agent，完成後按匯入會議記錄。"
-                : "清洗工作已建立，路徑已複製到剪貼簿。請交給 agent，完成後按匯入。"
+            self.presentHandoff(value, summary: summary)
+            self.refresh()
         }
+    }
+    func presentHandoff(_ value: [String: Any], summary: Bool) {
+        guard let instruction = value["agent_instruction"] as? String,
+              let path = value["path"] as? String else { return }
+        handoffNotice = HandoffNotice(title: summary ? "會議記錄工作準備好了" : "清洗工作準備好了",
+                                      instruction: instruction, path: path)
+        notice = "下一步：把剪貼簿裡的指令貼給你的 AI 助理。處理完回到這裡匯入結果。"
+    }
+    @discardableResult func copyHandoffInstruction(_ instruction: String) -> Bool {
+        NSPasteboard.general.clearContents()
+        return NSPasteboard.general.setString(instruction, forType: .string)
     }
     func importCleaned() {
         guard let selected = selected else { return }
         if meeting?.cleaned != true {
             call(["action": "import_job", "folder": selected]) { _ in
                 self.previewKind = "cleaned"
-                self.notice = "長度檢查通過。請對照預清洗稿，確認內容保真。"
+                self.notice = "清洗稿已匯入。下一步：對照預清洗稿，再按「已檢查，確認清洗稿」。"
                 self.refresh()
             }
             return
@@ -282,7 +328,7 @@ final class Desk: ObservableObject {
         if panel.runModal() == .OK, let url = panel.url {
             call(["action": "import_cleaned", "folder": selected, "path": url.path]) { _ in
                 self.previewKind = "cleaned"
-                self.notice = "長度檢查通過。請對照預清洗稿，確認內容保真。"
+                self.notice = "清洗稿已匯入。下一步：對照預清洗稿，再按「已檢查，確認清洗稿」。"
                 self.refresh()
             }
         }
@@ -298,17 +344,78 @@ final class Desk: ObservableObject {
         guard let selected = selected else { return }
         call(["action": "review", "folder": selected]) { value in
             let jobError = value["notes_job_error"] as? String ?? ""
-            if jobError.isEmpty {
-                self.notice = "清洗稿已確認，會議記錄工作已自動建立。"
-            } else {
+            self.notice = value["next_step"] as? String ?? "清洗稿已確認。"
+            if !jobError.isEmpty {
                 self.error = jobError
-                self.notice = "清洗稿已確認，但會議記錄工作未建立。"
+            } else if let notesJob = value["notes_job"] as? [String: Any] {
+                self.presentHandoff(notesJob, summary: true)
             }
             self.refresh()
         }
     }
     func reveal() {
         if let selected = selected { NSWorkspace.shared.open(URL(fileURLWithPath: selected)) }
+    }
+}
+
+private struct HandoffSheet: View {
+    @ObservedObject var desk: Desk
+    let handoff: HandoffNotice
+    @State private var copied = false
+    @State private var copyFailed = false
+    @State private var copyGeneration = 0
+
+    private func copyInstruction() {
+        copyGeneration += 1
+        let generation = copyGeneration
+        let success = desk.copyHandoffInstruction(handoff.instruction)
+        copyFailed = !success
+        withAnimation(.easeInOut(duration: 0.18)) { copied = success }
+        guard success else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) {
+            guard generation == copyGeneration else { return }
+            withAnimation(.easeInOut(duration: 0.18)) { copied = false }
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            Text(handoff.title).font(.title2.weight(.semibold))
+            Text(copyFailed ? "請手動複製這段指令，貼給你的 AI 助理就會開始處理。" : "已複製，貼給你的 AI 助理就會開始處理。")
+            ScrollView {
+                Text(handoff.instruction)
+                    .font(.system(.body, design: .monospaced))
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.top, 36)
+                    .padding(12)
+            }
+            .frame(maxHeight: 230)
+            .background(Color(nsColor: .textBackgroundColor))
+            .clipShape(RoundedRectangle(cornerRadius: 8))
+            .overlay(alignment: .topTrailing) {
+                Button(action: copyInstruction) {
+                    Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                        .contentTransition(.opacity)
+                        .frame(width: 28, height: 28)
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel("複製指令")
+                .padding(8)
+            }
+            HStack {
+                Button("打開工作資料夾") {
+                    NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: handoff.path)])
+                }
+                Spacer()
+                Button("知道了") { desk.handoffNotice = nil }
+                    .buttonStyle(.borderedProminent)
+                    .keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(24)
+        .frame(width: 520)
+        .onAppear(perform: copyInstruction)
     }
 }
 
@@ -380,6 +487,9 @@ struct ContentView: View {
         .onAppear { desk.load() }
         .onChange(of: desk.selected) {
             desk.profile = desk.meeting?.profile ?? ""
+            if desk.profile.isEmpty && !desk.profiles.contains(where: { ($0["key"] as? String) != "builtin-proofread" && ($0["available"] as? Bool) == true }) {
+                desk.profile = "builtin-proofread"
+            }
             if desk.meeting?.corrected == true { desk.previewKind = "corrected" }
             else if desk.previewKind == "corrected" { desk.previewKind = "prepared" }
             desk.readPreview()
@@ -391,9 +501,20 @@ struct ContentView: View {
         .sheet(isPresented: $desk.showSettings) { SettingsView(desk: desk) }
         .sheet(item: $desk.editor) { draft in TranscriptEditor(desk: desk, draft: draft) }
         .sheet(item: $desk.renameDraft) { draft in RenameMeetingView(desk: desk, draft: draft) }
+        .sheet(item: $desk.handoffNotice) { handoff in
+            HandoffSheet(desk: desk, handoff: handoff)
+        }
         .alert("操作未完成", isPresented: Binding(get: { desk.error != nil }, set: { if !$0 { desk.error = nil } })) {
             Button("知道了", role: .cancel) { desk.error = nil }
+            if !desk.errorDetails.isEmpty { Button("詳細資訊…") { desk.showErrorDetails = true } }
         } message: { Text(desk.error ?? "") }
+        .sheet(isPresented: $desk.showErrorDetails) {
+            VStack(alignment: .leading, spacing: 16) {
+                Text("錯誤詳細資訊").font(.headline)
+                ScrollView { Text(desk.errorDetails).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }
+                Button("關閉") { desk.showErrorDetails = false }
+            }.padding(24).frame(minWidth: 450, minHeight: 250)
+        }
         .alert("確認清洗稿內容", isPresented: $desk.showReview) {
             Button("已對照確認") { desk.approve() }
             Button("繼續檢查", role: .cancel) {}
@@ -448,7 +569,8 @@ struct ContentView: View {
             Text("把錄音拖進來，從這裡開始。").font(.system(size: 24, weight: .medium))
             Text("語音備忘錄的 m4a 可直接匯入。\n不用先搬到 Transcripts，也不用記指令。")
                 .multilineTextAlignment(.center).font(.system(size: 14)).foregroundStyle(.secondary).lineSpacing(6)
-            Button("選擇音訊檔案", action: desk.chooseAudio).buttonStyle(.borderedProminent).tint(accent).controlSize(.large).disabled(desk.busy)
+            Button("選擇音訊檔案", action: desk.chooseAudio).controlSize(.large).disabled(desk.busy)
+                .modifier(NextActionHighlight(prominent: true, fill: accent))
             HStack(spacing: 28) {
                 Label("保留原始錄音", systemImage: "doc.on.doc")
                 Label("中斷後可續跑", systemImage: "arrow.clockwise")
@@ -456,6 +578,10 @@ struct ContentView: View {
             }.font(.system(size: 11)).foregroundStyle(.secondary).padding(.top, 18)
             Spacer()
         }.frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+    @ViewBuilder func nextAction(_ title: String) -> some View {
+        Label("下一步：\(title)", systemImage: "arrow.down.circle.fill")
+            .font(.system(size: 12, weight: .semibold)).foregroundStyle(accent)
     }
     func detail(_ meeting: Meeting) -> some View {
         VStack(alignment: .leading, spacing: 18) {
@@ -472,35 +598,60 @@ struct ContentView: View {
                 Spacer()
                 Button(action: desk.reveal) { Label("資料夾", systemImage: "folder") }
             }
+            if meeting.needsOrganization {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text(meeting.organizationMessage).font(.system(size: 14)).textSelection(.enabled)
+                    ForEach(meeting.rawCandidates, id: \.self) { filename in
+                        Button("處理「\(filename)」") { desk.selectRaw(filename) }.disabled(desk.busy)
+                    }
+                    if meeting.rawCandidates.count > 1 {
+                        Text("拆成兩場：請在 Finder 建立另一個會議資料夾，把另一份逐字稿及同名的字幕、音訊移入。請先確認每份檔案的對應關係；Meeting Desk 不會自動搬移或刪除檔案。")
+                            .font(.caption).foregroundStyle(.secondary)
+                    } else if meeting.rawCandidates.isEmpty {
+                        Text("請檢查資料夾裡的來源設定與錄音檔案。Meeting Desk 不會自動搬移或刪除檔案。")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }.frame(maxWidth: .infinity, alignment: .leading).padding(18)
+                    .background(Color(nsColor: .controlBackgroundColor)).cornerRadius(12)
+                Spacer()
+            } else {
             HStack(spacing: 0) {
                 step("01", "保存音檔", true)
                 step("02", "轉錄與預清洗", meeting.prepared)
                 step("03", "LLM 清洗", meeting.cleaned)
                 step("04", "內容確認", meeting.reviewed)
             }.padding(15).background(Color(nsColor: .controlBackgroundColor)).cornerRadius(12)
+            nextAction(!meeting.prepared ? "轉錄並整理，產生 TXT／SRT" : meeting.cleaned && !meeting.reviewed ? "對照清洗稿並確認" : meeting.reviewed ? (desk.profile.isEmpty || desk.profile == "builtin-proofread" ? (meeting.nextStep.isEmpty ? "清洗稿已確認，已完成。會議記錄為選用；需要時請先選擇或建立自訂提示詞。" : meeting.nextStep) : "可交給 AI 助理做筆記") : meeting.cleanHandoff ? "把剪貼簿裡的指令貼給你的 AI 助理，完成後匯入清洗稿" : "按清洗交給 AI 助理；也可直接使用 TXT／SRT")
             if !meeting.error.isEmpty { Text(meeting.error).font(.system(size: 12)).foregroundStyle(.red).textSelection(.enabled) }
             HStack(spacing: 10) {
                 if !meeting.prepared {
-                    Button(meeting.raw ? "整理逐字稿" : "轉錄並整理", action: desk.run).buttonStyle(.borderedProminent).tint(accent)
+                    Button(meeting.raw ? "整理逐字稿" : "轉錄並整理", action: desk.run)
+                        .modifier(NextActionHighlight(prominent: true, fill: accent))
                 }
-                Picker("提示詞", selection: $desk.profile) {
+                Picker("清洗選項", selection: $desk.profile) {
                     Text(desk.profiles.isEmpty ? "尚未設定提示詞" : "選擇提示詞").tag("")
                     ForEach(desk.profiles.indices, id: \.self) { i in
                         Text(desk.profiles[i]["label"] as? String ?? "").tag(desk.profiles[i]["key"] as? String ?? "")
                     }
                 }.frame(maxWidth: 260)
                 Button("清洗") { desk.handoff() }.disabled(!meeting.prepared || desk.profile.isEmpty)
+                    .modifier(NextActionHighlight(active: meeting.prepared && !meeting.cleaned && !meeting.cleanHandoff))
                 Button(meeting.cleaned ? "重新檢查清洗稿" : "匯入清洗稿", action: desk.importCleaned).disabled(!meeting.prepared)
+                    .modifier(NextActionHighlight(active: meeting.cleanHandoff && !meeting.cleaned))
                 Spacer(minLength: 0)
             }.disabled(desk.busy)
             if meeting.cleaned {
                 HStack {
                     if !meeting.reviewed {
-                        Button("已檢查，確認清洗稿") { desk.showReview = true }.buttonStyle(.borderedProminent).tint(accent)
+                        Button("已檢查，確認清洗稿") { desk.showReview = true }
+                            .modifier(NextActionHighlight(prominent: true, fill: accent))
                     } else {
                         Label("內容已由你確認", systemImage: "checkmark.seal.fill").foregroundStyle(accent)
                         Spacer()
-                        Button("準備會議記錄交接") { desk.handoff(summary: true) }.disabled(desk.profile.isEmpty)
+                        Button("準備會議記錄交接") { desk.handoff(summary: true) }
+                            .disabled(desk.profile.isEmpty || desk.profile == "builtin-proofread")
+                            .help("會議記錄需要先選擇或建立自訂提示詞。")
+                            .modifier(NextActionHighlight(active: !desk.profile.isEmpty && desk.profile != "builtin-proofread"))
                         Button("匯入會議記錄") { desk.importNotes() }
                     }
                 }.font(.system(size: 12)).disabled(desk.busy)
@@ -533,6 +684,7 @@ struct ContentView: View {
                 .background(Color(nsColor: .textBackgroundColor)).cornerRadius(10)
             Text("清洗與摘要分開處理 · 原始逐字稿保留 · Notion 尚未自動發布")
                 .font(.system(size: 10)).foregroundStyle(.secondary)
+            }
         }.padding(26)
     }
     func step(_ number: String, _ label: String, _ complete: Bool) -> some View {
@@ -817,3 +969,54 @@ struct MeetingDeskApp: App {
     }
 }
 #endif
+
+private struct NextActionHighlight: ViewModifier {
+    var active = true
+    var prominent = false
+    var fill = Color(nsColor: .controlColor)
+    func body(content: Content) -> some View {
+        content
+            .buttonStyle(NextActionButtonStyle(active: active, prominent: prominent, fill: fill))
+    }
+}
+
+private struct NextActionButtonStyle: ButtonStyle {
+    var active: Bool
+    var prominent: Bool
+    var fill: Color
+    @Environment(\.controlSize) private var controlSize
+    @Environment(\.isEnabled) private var isEnabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .foregroundStyle(prominent ? Color.white : Color.primary)
+            .padding(.horizontal, controlSize == .large ? 12 : 10)
+            .padding(.vertical, controlSize == .large ? 6 : 4)
+            .background {
+                ActionButtonBackground(active: active && isEnabled, fill: fill,
+                                       cornerRadius: controlSize == .large ? 10 : 8)
+            }
+            .opacity(isEnabled ? (configuration.isPressed ? 0.78 : 1) : 0.5)
+    }
+}
+
+private struct ActionButtonBackground: View {
+    var active: Bool
+    var fill: Color
+    var cornerRadius: CGFloat
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius)
+        shape.fill(fill)
+            .overlay {
+                if active {
+                    TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { timeline in
+                        let phase = timeline.date.timeIntervalSinceReferenceDate * (.pi / 0.9)
+                        let opacity = 0.675 + 0.325 * sin(phase)
+                        shape.stroke(Color.orange, lineWidth: 3)
+                            .opacity(opacity)
+                    }
+                    .allowsHitTesting(false)
+                }
+            }
+    }
+}

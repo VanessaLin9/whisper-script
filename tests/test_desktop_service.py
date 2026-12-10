@@ -14,7 +14,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from src.common.cancellation import CancellationController, OperationCancelled
-from src.desktop.service import ACTION_REGISTRY, HANDLERS, DesktopService, digest, dispatch, meeting_lock, read_json
+from src.desktop.service import ACTION_REGISTRY, HANDLERS, DesktopService, DuplicateImportError, digest, dispatch, meeting_lock, public_error, read_json
 from src.output_manager import SourceKind
 from src.output_manager.types import WorkspaceError, WorkspaceStage
 from src.platform_support import find_executable as real_find_executable
@@ -73,6 +73,161 @@ class DesktopTests(unittest.TestCase):
         result = self.service.import_audio(str(self.audio), "中文 AI 會議", "2026-09-07 09:30")
         return Path(result["meeting"]["id"])
 
+    def test_builtin_handoff_without_custom_notes_and_optional_mcp_profile(self):
+        for note in self.notes.glob("*.md"):
+            note.unlink()
+        folder = self.add()
+        self.service.process(str(folder))
+        profiles = self.service.environment()["profiles"]
+        self.assertEqual([item["key"] for item in profiles], ["builtin-proofread"])
+        result = dispatch(self.service, {"action": "handoff", "folder": str(folder)})
+        self.assertTrue(result["builtin_default"])
+        self.assertTrue(result["meeting"]["clean_handoff"])
+        self.assertEqual(result["profile"], "builtin-proofread")
+        instruction = result["agent_instruction"]
+        self.assertIn("Meeting Desk MCP", instruction)
+        self.assertIn("中文 AI 會議", instruction)
+        self.assertIn(result["job_id"], instruction)
+        self.assertIn(result["path"], instruction)
+        self.assertNotIn("original audio", instruction)
+        self.assertNotIn(self.service.paths(folder)["prepared"].read_text(encoding="utf-8"), instruction)
+        job = read_json(Path(result["path"]))
+        self.assertEqual(job["profile"]["key"], "builtin-proofread")
+        self.assertTrue(Path(job["profile"]["path"]).is_file())
+
+    def test_builtin_clean_job_import_and_review_finishes_without_notes(self):
+        for note in self.notes.glob("*.md"):
+            note.unlink()
+        folder = self.prepared()
+        packet = self.service.handoff(str(folder))
+        body = self.service.paths(folder)["prepared"].read_text(encoding="utf-8")
+        self.write_outbox(packet, body)
+        self.service.import_job(str(folder))
+        result = self.service.review(str(folder))
+        self.assertTrue(result["meeting"]["reviewed"])
+        self.assertTrue(result["notes_job_skipped"])
+        self.assertFalse(result["notes_job_error"])
+        self.assertIn("已完成", result["next_step"])
+        self.assertFalse(read_json(folder / "desktop_state.json").get("error"))
+        self.assertFalse(read_json(folder / "desktop_state.json").get("handoffs", {}).get("notes"))
+
+    def test_legacy_reviewed_builtin_error_is_hidden_without_rewriting_state(self):
+        folder = self.prepared()
+        packet = self.service.handoff(str(folder), "builtin-proofread")
+        body = self.service.paths(folder)["prepared"].read_text(encoding="utf-8")
+        self.write_outbox(packet, body)
+        self.service.import_job(str(folder))
+        self.service.review(str(folder))
+        state_path = folder / "desktop_state.json"
+        state = read_json(state_path)
+        legacy_error = ("內容已確認，但自動建立會議記錄工作失敗："
+                        "找不到建立會議記錄工作所需的提示詞 profile；請先建立清洗工作。")
+        state["error"] = legacy_error
+        state_path.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
+        before = state_path.read_bytes()
+
+        for meeting in (self.service.row(folder), dispatch(self.service, {"action": "list"})["meetings"][0]):
+            self.assertTrue(meeting["reviewed"])
+            self.assertEqual(meeting["error"], "")
+            self.assertIn("清洗稿已確認，已完成", meeting["next_step"])
+        self.assertEqual(state_path.read_bytes(), before)
+
+        state["profile"] = ""
+        state_path.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
+        self.assertEqual(self.service.row(folder)["error"], "")
+        state["profile"] = "test"
+        state_path.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
+        self.assertEqual(self.service.row(folder)["error"], legacy_error)
+
+    def test_successful_handoff_and_cleaned_import_clear_prior_error(self):
+        folder = self.prepared()
+        state_path = folder / "desktop_state.json"
+        state = read_json(state_path)
+        state["error"] = "舊階段錯誤"
+        state_path.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
+        packet = self.service.handoff(str(folder), "builtin-proofread")
+        self.assertEqual(packet["meeting"]["error"], "")
+        self.assertEqual(read_json(state_path)["error"], "")
+
+        state = read_json(state_path)
+        state["error"] = "舊階段錯誤"
+        state_path.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
+        body = self.service.paths(folder)["prepared"].read_text(encoding="utf-8")
+        self.write_outbox(packet, body)
+        self.assertEqual(self.service.import_job(str(folder))["meeting"]["error"], "")
+        self.assertEqual(read_json(state_path)["error"], "")
+
+    def test_clean_handoff_keeps_active_process_failure(self):
+        folder = self.prepared()
+        state_path = folder / "desktop_state.json"
+        state = read_json(state_path)
+        state.update(status="failed", error="轉錄處理失敗")
+        state_path.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
+        result = self.service.handoff(str(folder), "builtin-proofread")
+        self.assertEqual(result["meeting"]["error"], "轉錄處理失敗")
+
+    def test_manual_cleaned_without_handoff_can_be_checked_and_reviewed(self):
+        for note in self.notes.glob("*.md"):
+            note.unlink()
+        folder = self.prepared()
+        cleaned = self.service.paths(folder)["cleaned"]
+        cleaned.write_text(self.service.paths(folder)["prepared"].read_text(encoding="utf-8"), encoding="utf-8")
+        first = self.service.import_cleaned(str(folder), str(cleaned))
+        self.assertFalse(first["meeting"]["reviewed"])
+        self.service.import_cleaned(str(folder), str(cleaned))
+        state = read_json(folder / "desktop_state.json")
+        self.assertEqual(state["cleaned_source"], "manual")
+        self.assertEqual(state["quality"]["status"], "pending_review")
+        self.assertTrue(self.service.review(str(folder))["meeting"]["reviewed"])
+
+    def test_manual_cleaned_still_checks_blank_and_short_content(self):
+        folder = self.prepared()
+        cleaned = self.service.paths(folder)["cleaned"]
+        for text, message in (("   ", "空白"), ("短", "20%")):
+            cleaned.write_text(text, encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, message):
+                self.service.import_cleaned(str(folder), str(cleaned))
+        self.assertFalse(read_json(folder / "desktop_state.json").get("cleaned_source"))
+
+    def test_manual_cleaned_does_not_guess_an_available_notes_profile(self):
+        folder = self.prepared()
+        source = self.home / "clean.txt"
+        source.write_text(self.service.paths(folder)["prepared"].read_text(encoding="utf-8"), encoding="utf-8")
+        self.service.import_cleaned(str(folder), str(source))
+        result = self.service.review(str(folder))
+        self.assertTrue(result["notes_job_skipped"])
+        self.assertFalse(result["notes_job_error"])
+        self.assertTrue(result["meeting"]["reviewed"])
+        self.assertFalse(read_json(folder / "desktop_state.json").get("handoffs", {}).get("notes"))
+        self.assertTrue(self.service.handoff(str(folder), "test", summary=True)["job_id"])
+
+    def test_builtin_cannot_create_notes_job_even_with_custom_profiles(self):
+        folder = self.prepared()
+        packet = self.service.handoff(str(folder), "builtin-proofread")
+        body = self.service.paths(folder)["prepared"].read_text(encoding="utf-8")
+        self.write_outbox(packet, body)
+        self.service.import_job(str(folder))
+        result = self.service.review(str(folder))
+        self.assertTrue(result["notes_job_skipped"])
+        with self.assertRaisesRegex(ValueError, "自訂提示詞"):
+            self.service.handoff(str(folder), "builtin-proofread", summary=True)
+        with self.assertRaisesRegex(ValueError, "自訂提示詞"):
+            self.service.handoff(str(folder), summary=True)
+        self.assertFalse(read_json(folder / "desktop_state.json").get("handoffs", {}).get("notes"))
+        self.assertTrue(self.service.handoff(str(folder), "test", summary=True)["job_id"])
+
+    def test_builtin_remains_selectable_with_custom_profiles(self):
+        folder = self.add()
+        self.service.process(str(folder))
+        keys = [item["key"] for item in self.service.environment()["profiles"]]
+        self.assertIn("builtin-proofread", keys)
+        self.assertIn("test", keys)
+        custom = self.service.handoff(str(folder), "test")
+        self.assertFalse(custom["builtin_default"])
+        self.assertEqual(custom["profile"], "test")
+        builtin = self.service.handoff(str(folder), "builtin-proofread")
+        self.assertTrue(builtin["builtin_default"])
+
     def test_transcription_warning_persists_in_meeting_status(self):
         folder = self.add()
         warning = {"code": "repetition", "start_line": 128, "start_ms": 433000,
@@ -101,7 +256,7 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual(listed, [item["name"] for item in ACTION_REGISTRY])
         self.assertEqual(set(listed), {"help", "environment", "settings", "list", "list_jobs", "inspect",
                                        "import", "process", "handoff", "import_cleaned", "import_job",
-                                       "import_notes", "review", "preview", "rename", "save_edit", "prompts_info",
+                                       "import_notes", "review", "preview", "rename", "save_edit", "select_raw", "prompts_info",
                                        "export_prompts", "import_prompts", "create_prompt_template", "open_prompts_dir"})
 
     def test_prompt_actions_and_immediate_profile_reload(self):
@@ -124,7 +279,7 @@ class DesktopTests(unittest.TestCase):
         result = dispatch(self.service, {"action": "import_prompts", "source": str(destination), "on_conflict": "rename",
                                          "dry_run": False, "preview_token": preview["preview_token"]})
         self.assertEqual(len(result["imported"]), 3)
-        self.assertEqual(len(self.service.environment()["profiles"]), 6)
+        self.assertEqual(len(self.service.environment()["profiles"]), 7)
         for action, field in (("export_prompts", "destination"), ("import_prompts", "source")):
             with self.assertRaisesRegex(ValueError, "絕對路徑"):
                 dispatch(self.service, {"action": action, field: "relative"})
@@ -173,7 +328,7 @@ class DesktopTests(unittest.TestCase):
             dispatch(self.service, {"action": "not_real"})
 
     def test_dispatch_errors_name_missing_parameters(self):
-        with self.assertRaisesRegex(ValueError, "缺少必要參數：folder、profile"):
+        with self.assertRaisesRegex(ValueError, "缺少必要參數：folder"):
             dispatch(self.service, {"action": "handoff"})
 
     def prepared(self):
@@ -181,16 +336,15 @@ class DesktopTests(unittest.TestCase):
         self.service.process(str(folder))
         return folder
 
-    def test_empty_prompt_directory_disables_handoff(self):
+    def test_empty_prompt_directory_uses_builtin_handoff(self):
         empty = self.home / "empty-notes"
         empty.mkdir()
         with patch.dict(os.environ, {"PROMPT_NOTES_DIR": str(empty)}):
-            self.assertEqual(self.service.environment()["profiles"], [])
+            self.assertEqual([item["key"] for item in self.service.environment()["profiles"]], ["builtin-proofread"])
             folder = self.add()
             self.service.process(str(folder))
             self.assertTrue(self.service.preview(str(folder), "prepared")["text"])
-            with self.assertRaisesRegex(ValueError, "尚未設定或選擇提示詞"):
-                self.service.handoff(str(folder), "")
+            self.assertTrue(self.service.handoff(str(folder), "")["builtin_default"])
 
     def test_recommended_default_and_settings_persist(self):
         self.assertEqual(self.service.settings["model"], self.service.environment()["recommended_model"])
@@ -315,6 +469,17 @@ class DesktopTests(unittest.TestCase):
         with patch('src.desktop.service.create_workspace', side_effect=failure):
             with self.assertRaisesRegex(ValueError, '會議資料夾空間不足'):
                 self.service.import_audio(str(self.audio), 'sample', '2026-05-06 14:30')
+
+    def test_duplicate_import_identifies_existing_meeting_without_overwrite(self):
+        folder = self.add()
+        before = {path.relative_to(folder): path.read_bytes() for path in folder.rglob('*') if path.is_file()}
+        with self.assertRaises(DuplicateImportError) as caught:
+            self.add()
+        payload = public_error(caught.exception)
+        self.assertEqual(payload['existing_meeting'], {'id': str(folder), 'title': '中文 AI 會議'})
+        self.assertIn('不會覆蓋原本的檔案', payload['error'])
+        self.assertNotIn(str(folder), payload['error'])
+        self.assertEqual(before, {path.relative_to(folder): path.read_bytes() for path in folder.rglob('*') if path.is_file()})
 
     def test_row_files_are_existing_paths_only(self):
         folder = self.add()
@@ -454,7 +619,13 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual(list((self.root / ".llm_jobs" / "inbox").glob("notes-*.json")), [])
         result = self.service.review(str(folder))
         self.assertTrue(result["meeting"]["reviewed"])
+        self.assertIn(result["notes_job"]["job_id"], result["notes_job"]["agent_instruction"])
+        self.assertIn(result["notes_job"]["path"], result["notes_job"]["agent_instruction"])
         summary = self.service.handoff(str(folder), "test", summary=True)
+        self.assertIn("會議記錄工作", summary["agent_instruction"])
+        self.assertIn(summary["job_id"], summary["agent_instruction"])
+        self.assertIn(summary["path"], summary["agent_instruction"])
+        self.assertNotIn(paths["cleaned"].read_text(encoding="utf-8"), summary["agent_instruction"])
         notes = json.loads(Path(summary["path"]).read_text(encoding="utf-8"))
         self.assertTrue(os.path.samefile(summary["text"], summary["path"]))
         self.assertEqual(notes["stage"], "notes")
@@ -475,6 +646,7 @@ class DesktopTests(unittest.TestCase):
         result = self.service.review(str(folder))
 
         self.assertFalse(result["notes_job_error"])
+        self.assertFalse(result["notes_job_skipped"])
         notes_files = list((self.root / ".llm_jobs" / "inbox").glob("notes-*.json"))
         self.assertEqual(len(notes_files), 1)
         job = json.loads(notes_files[0].read_text(encoding="utf-8"))
@@ -558,6 +730,11 @@ class DesktopTests(unittest.TestCase):
         self.assertIn("自動建立會議記錄工作失敗", result["notes_job_error"])
         self.assertIn("自動建立會議記錄工作失敗", result["meeting"]["error"])
         self.assertEqual(list((self.root / ".llm_jobs" / "inbox").glob("notes-*.json")), [])
+        (self.repo / "docs" / "meeting-summary-spec.md").write_text("# 會議記錄規格\ncoverage rules\n", encoding="utf-8")
+        retried = self.service.handoff(str(folder), "test", summary=True)
+        self.assertTrue(retried["job_id"])
+        self.assertEqual(retried["meeting"]["error"], "")
+        self.assertEqual(read_json(folder / "desktop_state.json")["error"], "")
 
     def test_review_uses_manual_cleaned_revision_as_notes_input(self):
         folder = self.prepared()
@@ -614,8 +791,57 @@ class DesktopTests(unittest.TestCase):
         bad.mkdir()
         (bad / "source_meta.json").write_text("broken", encoding="utf-8")
         listing = self.service.meetings()
-        self.assertEqual(len(listing["warnings"]), 1)
-        self.assertTrue(os.path.samefile(listing["meetings"][0]["id"], good))
+        self.assertEqual(listing["warnings"], [])
+        self.assertEqual(len(listing["meetings"]), 2)
+        self.assertTrue(any(os.path.samefile(row["id"], good) for row in listing["meetings"]))
+        self.assertEqual(next(row for row in listing["meetings"] if os.path.samefile(row["id"], bad))["status"], "需要整理")
+
+    def test_legacy_multiple_raws_can_be_selected_and_processed(self):
+        good = self.add()
+        legacy = self.root / "2026-09-07_1100_虛構例會"
+        legacy.mkdir()
+        for name in ("alpha", "beta"):
+            (legacy / f"{name}_transcription.txt").write_text("虛構測試文字。\n", encoding="utf-8")
+            (legacy / f"{name}_transcription.srt").write_text(
+                "1\n00:00:00,000 --> 00:00:02,000\n虛構測試文字。\n", encoding="utf-8")
+        before = dispatch(self.service, {"action": "list"})
+        self.assertEqual(before["warnings"], [])
+        self.assertEqual(len(before["meetings"]), 2)
+        self.assertTrue(any(os.path.samefile(row["id"], good) for row in before["meetings"]))
+        troubled = next(row for row in before["meetings"] if os.path.samefile(row["id"], legacy))
+        self.assertEqual(troubled["status"], "需要整理")
+        self.assertTrue(troubled["needs_organization"])
+        self.assertIn("2 份", troubled["organization_message"])
+        self.assertEqual(len(troubled["raw_candidates"]), 2)
+        self.assertFalse((legacy / "desktop_state.json").exists())
+        with self.assertRaises(ValueError):
+            self.service.select_raw(str(legacy), "missing_transcription.txt")
+        chosen = dispatch(self.service, {"action": "select_raw", "folder": str(legacy),
+                                         "filename": "beta_transcription.txt"})["meeting"]
+        self.assertFalse(chosen["needs_organization"])
+        self.assertTrue(chosen["raw"])
+        restarted = DesktopService(self.repo, self.service.settings)
+        self.assertEqual(restarted.paths(legacy)["raw"].name, "beta_transcription.txt")
+        self.assertEqual(restarted.preview(str(legacy), "raw")["text"], "虛構測試文字。\n")
+        restarted.process(str(legacy))
+        self.assertTrue(restarted.row(legacy)["prepared"])
+        self.assertTrue(restarted.handoff(str(legacy))["job_id"])
+        self.assertTrue((legacy / "alpha_transcription.txt").exists())
+        (legacy / "beta_transcription.txt").unlink()
+        missing = restarted.row(legacy)
+        self.assertTrue(missing["needs_organization"])
+        self.assertIn("已不存在", missing["organization_message"])
+
+    def test_missing_source_is_local_meeting_issue(self):
+        good = self.add()
+        missing = self.root / "2026-09-07_1200_虛構空來源"
+        missing.mkdir()
+        (missing / "source_meta.json").write_text("{}", encoding="utf-8")
+        listing = self.service.meetings()
+        self.assertEqual(listing["warnings"], [])
+        self.assertEqual(len(listing["meetings"]), 2)
+        self.assertTrue(any(os.path.samefile(row["id"], good) for row in listing["meetings"]))
+        self.assertEqual(next(row for row in listing["meetings"] if os.path.samefile(row["id"], missing))["status"], "需要整理")
 
     def test_missing_model_preserves_import_for_later(self):
         folder = self.add()

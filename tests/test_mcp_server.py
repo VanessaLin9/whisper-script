@@ -191,8 +191,8 @@ class MCPRegistryTests(unittest.TestCase):
             validate_arguments(schema, {"include_archive": "yes"})
 
         required = {spec["name"]: spec for spec in action_tool_specs()}["handoff"]["inputSchema"]
-        with self.assertRaises(ValueError):
-            validate_arguments(required, {"folder": "/tmp/meeting"})
+        validate_arguments(required, {"folder": "/tmp/meeting"})
+        self.assertEqual(required["required"], ["folder"])
         with self.assertRaises(ValueError):
             validate_arguments(required, {"folder": 123, "profile": "test"})
         with self.assertRaises(ValueError):
@@ -205,7 +205,7 @@ class MCPRegistryTests(unittest.TestCase):
 
     def test_cli_help_remains_complete(self):
         expected = [action["name"] for action in ACTION_REGISTRY]
-        self.assertEqual(len(expected), 21)
+        self.assertEqual(len(expected), 22)
         self.assertEqual([action["name"] for action in action_help()["actions"]], expected)
         self.assertEqual(
             [action["name"] for action in dispatch(object(), {"action": "help"})["actions"]],
@@ -383,6 +383,8 @@ class MCPSDKTests(unittest.IsolatedAsyncioTestCase):
             result = await session.call_tool("handoff", {"folder": str(folder), "profile": "test"})
             self.assertFalse(result.is_error, result.content[0].text)
             self.assertTrue(Path(result.structured_content["path"]).is_file())
+            self.assertIn(result.structured_content["job_id"], result.structured_content["agent_instruction"])
+            self.assertIn(result.structured_content["path"], result.structured_content["agent_instruction"])
         finally:
             await session.__aexit__(None, None, None)
             await transport.__aexit__(None, None, None)

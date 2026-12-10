@@ -5,6 +5,7 @@ import hmac
 import json
 import logging
 import os
+import re
 import secrets
 import shutil
 import tempfile
@@ -19,7 +20,7 @@ from urllib.parse import unquote
 
 from src.common.cancellation import CancellationController, OperationCancelled
 from src.common.error_log import exception_log_summary
-from src.desktop.service import AUDIO_EXTENSIONS, DesktopService, dispatch, transcription_error_message
+from src.desktop.service import AUDIO_EXTENSIONS, DesktopService, dispatch, public_error, transcription_error_message
 from src.platform_support import data_dir, documents_dir, show_in_folder, is_frozen, is_windows
 from src.model_download import ModelDownloader, dependencies, model_path, model_folder, verified_model, verification_path
 from src.cuda_accelerator import CudaDownloader, detect_nvidia, package_status, recommended_model
@@ -367,6 +368,16 @@ class RequestHandler(BaseHTTPRequestHandler):
                 target = paths["raw"] if paths["raw"].is_file() else folder
                 show_in_folder(target)
                 self._json(200, {"ok": True})
+            elif path == "/api/job/reveal":
+                request = self._read_json()
+                job_id = request.get("job_id", "")
+                if not isinstance(job_id, str) or not re.fullmatch(r"(?:clean|notes)-[0-9a-f]{32}", job_id):
+                    raise ValueError("工作 ID 格式無效。")
+                job_path = self.server.service_factory().root / ".llm_jobs" / "inbox" / f"{job_id}.json"
+                if not job_path.is_file():
+                    raise ValueError("找不到這份工作檔。")
+                show_in_folder(job_path)
+                self._json(200, {"ok": True})
             elif path == "/api/ui/reveal":
                 request = self._read_json()
                 self._json(200, self.server.queue_reveal(request.get("section", "gpu")))
@@ -495,9 +506,9 @@ class RequestHandler(BaseHTTPRequestHandler):
             else:
                 self._json(404, {"ok": False, "error": "找不到頁面。"})
         except (ValueError, TypeError, json.JSONDecodeError) as exc:
-            self._json(400, {"type": "result", "ok": False, "error": str(exc)})
+            self._json(400, {"type": "result", "ok": False, **public_error(exc)})
         except Exception as exc:
             if is_frozen():
                 logging.getLogger("meeting_desk.launch").error("請求失敗：%s", exception_log_summary(exc))
             self._json(500, {"type": "result", "ok": False,
-                             "cancelled": isinstance(exc, OperationCancelled), "error": str(exc)})
+                             "cancelled": isinstance(exc, OperationCancelled), **public_error(exc)})
