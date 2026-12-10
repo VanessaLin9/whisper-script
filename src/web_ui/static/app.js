@@ -4,6 +4,7 @@ const params = new URLSearchParams(location.search);
 const token = params.get('token') || sessionStorage.getItem('meetingDeskToken') || '';
 if (params.has('token')) { sessionStorage.setItem('meetingDeskToken', token); history.replaceState(null, '', '/'); }
 let meetings = [], selected = null, draft = null, preview = null, previewKind = null;
+let handoffJobId = '';
 let promptPreview = null, exportPreview = null;
 let processId = null, busy = false, environment = null, editDirty = false;
 let setup = null, wizardPage = 0, wizardMode = 'first', wizardModel = 'medium', wizardModelChosen = false, downloadTimer = null, wizardVerifyFailed = false, gpuPollTimer = null;
@@ -123,7 +124,7 @@ function updateActions() {
   $('handoffNotes').disabled=!notesReady;
   $('handoffNotes').title=notesReady?'':'會議記錄需要先選擇或建立自訂提示詞。';
   $('importNotes').hidden=!m.reviewed;
-  $('actionHint').textContent=!m.prepared?'下一步：按「轉錄並整理」，產生 TXT／SRT。':m.cleaned&&!m.reviewed?'下一步：對照原始稿與清洗稿，按「已檢查，確認清洗稿」。':m.reviewed?(notesReady?'清洗稿已確認。會議記錄為選用；可準備或匯入會議記錄工作。':m.next_step||'清洗稿已確認，已完成。會議記錄為選用；需要時請先選擇或建立自訂提示詞。'):m.clean_handoff?'下一步：把清洗工作交給 AI 助理，完成後按「匯入清洗稿」。':!ready?'下一步：先選清洗選項，再按「清洗」交給 AI 助理。不清洗、直接使用 TXT／SRT 也可以。':'下一步：按「清洗」交給 AI 助理；完成後按「匯入清洗稿」。不清洗、直接使用 TXT／SRT 也可以。';
+  $('actionHint').textContent=!m.prepared?'下一步：按「轉錄並整理」，產生 TXT／SRT。':m.cleaned&&!m.reviewed?'下一步：對照原始稿與清洗稿，按「已檢查，確認清洗稿」。':m.reviewed?(notesReady?'清洗稿已確認。會議記錄為選用；可準備或匯入會議記錄工作。':m.next_step||'清洗稿已確認，已完成。會議記錄為選用；需要時請先選擇或建立自訂提示詞。'):m.clean_handoff?'下一步：把剪貼簿裡的指令貼給你的 AI 助理，完成後按「匯入清洗稿」。':!ready?'下一步：先選清洗選項，再按「清洗」交給 AI 助理。不清洗、直接使用 TXT／SRT 也可以。':'下一步：按「清洗」交給 AI 助理；完成後按「匯入清洗稿」。不清洗、直接使用 TXT／SRT 也可以。';
   document.querySelectorAll('.next-highlight').forEach(node=>node.classList.remove('next-highlight'));
   const nextId=!m.prepared?'process':m.cleaned&&!m.reviewed?'review':m.reviewed?(notesReady?'handoffNotes':null):m.clean_handoff?'importJob':'handoffClean';
   if(nextId&&!$(nextId).disabled) $(nextId).classList.add('next-highlight');
@@ -301,6 +302,36 @@ async function mutate(name,fields,success,{title='確認操作',message='確定�
   notify(data.notes_job_error?data.notes_job_error:(name==='review'?data.next_step:success),data.notes_job_error?'info':'success');
   return data;
 }
+async function copyHandoffInstruction() {
+  try {
+    await navigator.clipboard.writeText($('handoffInstruction').value);
+    $('handoffCopyStatus').textContent='指令已複製到剪貼簿。';
+    $('handoffManual').hidden=true;
+    return true;
+  } catch (_) {
+    $('handoffCopyStatus').textContent='無法自動複製；請從下方文字框手動複製。';
+    $('handoffManual').hidden=false;
+    $('handoffInstruction').select();
+    return false;
+  }
+}
+async function createHandoff(summary) {
+  if(!selected||!await ask(summary?'準備會議記錄交接':'建立清洗工作',summary?'確認建立會議記錄工作？':'確認建立 LLM 清洗工作？')) return;
+  const data=await action('handoff',{folder:selected.id,profile:$('profile').value,summary});
+  await presentHandoff(data,summary);
+}
+async function presentHandoff(data,summary) {
+  if(!data.agent_instruction) return;
+  handoffJobId=data.job_id;
+  $('handoffTitle').textContent=summary?'會議記錄工作準備好了':'清洗工作準備好了';
+  $('handoffInstruction').value=data.agent_instruction;
+  openDialog('handoffDialog');
+  $('handoffDone').focus();
+  const copied=await copyHandoffInstruction();
+  if(data.meeting?.id) await loadMeetings(data.meeting.id).catch(()=>{});
+  await loadJobs().catch(()=>{});
+  $('actionHint').textContent=copied?'下一步：把剪貼簿裡的指令貼給你的 AI 助理。處理完回到這裡匯入結果。':'下一步：複製說明框中的指令，貼給你的 AI 助理。處理完回到這裡匯入結果。';
+}
 function updateWordCount() { const value=[...$('editFields').querySelectorAll('textarea')].map(e=>e.value).join(''); $('wordCount').textContent=value.replace(/\s/g,'').length+' 字'; }
 function editPreview() {
   if(!preview?.editable) return;
@@ -410,12 +441,15 @@ bind('startAudio',async()=>{
 bind('revealAudio',()=>selected&&api('/api/audio/reveal',{folder:selected.id}));
 bind('process',startProcess);
 $('cancelProcess').addEventListener('click',async()=>{if(!processId)return;if(await ask('取消轉錄','目前的轉錄會停止。確認取消？',{danger:true,yes:'取消轉錄'})) { await api('/api/process/'+processId+'/cancel',{});$('progress').textContent='正在取消轉錄…'; }});
-bind('handoffClean',()=>selected&&mutate('handoff',{folder:selected.id,profile:$('profile').value,summary:false},'清洗工作已建立，請依交接路徑完成 outbox 結果。',{title:'建立清洗工作',message:'確認建立 LLM 清洗工作？'}));
+bind('handoffClean',()=>createHandoff(false));
 bind('importJob',()=>selected&&mutate('import_job',{folder:selected.id},'清洗稿已匯入。請對照預清洗稿，確認內容保真。',{title:'匯入清洗稿',message:'確認匯入 outbox 清洗工作結果？'}));
 bind('importCleaned',async()=>{if(!selected)return;const cleaned=await action('preview',{folder:selected.id,kind:'cleaned'});$('cleanedPath').value=cleaned.path||'';openDialog('cleanedDialog');});
 bind('submitCleaned',async()=>{if(!selected)return;const data=await mutate('import_cleaned',{folder:selected.id,path:$('cleanedPath').value.trim()},'清洗稿已匯入。請重新對照預清洗稿確認內容。',{title:'重新匯入清洗稿',message:'匯入後需要重新確認內容。確定繼續嗎？'});if(data)closeDialog('cleanedDialog');});
-bind('review',()=>selected&&mutate('review',{folder:selected.id},'清洗稿已確認，會議記錄工作已自動建立。',{title:'確認清洗稿內容',message:'請先對照原始／預清洗稿：開頭與結尾、議題、實質問答、數字和技術細節仍完整，未新增摘要或捏造內容，不確定的詞彙有標示。長度檢查本身不能代替內容檢查。'}));
-bind('handoffNotes',()=>selected&&mutate('handoff',{folder:selected.id,profile:$('profile').value,summary:true},'會議記錄交接工作已建立。',{title:'準備會議記錄交接',message:'確認建立會議記錄工作？'}));
+bind('review',async()=>{if(!selected)return;const data=await mutate('review',{folder:selected.id},'清洗稿已確認，會議記錄工作已自動建立。',{title:'確認清洗稿內容',message:'請先對照原始／預清洗稿：開頭與結尾、議題、實質問答、數字和技術細節仍完整，未新增摘要或捏造內容，不確定的詞彙有標示。長度檢查本身不能代替內容檢查。'});if(data?.notes_job?.agent_instruction)await presentHandoff(data.notes_job,true);});
+bind('handoffNotes',()=>createHandoff(true));
+bind('handoffCopy',copyHandoffInstruction);
+bind('handoffOpenFolder',()=>api('/api/job/reveal',{job_id:handoffJobId}));
+bind('handoffDone',()=>closeDialog('handoffDialog'));
 bind('importNotes',()=>selected&&mutate('import_notes',{folder:selected.id},'會議記錄草稿已匯入，尚未發布到 Notion。',{title:'匯入會議記錄',message:'確認匯入會議記錄草稿？此操作不會發布到 Notion。'}));
 bind('edit',editPreview);bind('saveEdit',saveEdit);
 bind('saveSettings',async()=>{const name=$('model').value;if(setup?.frozen&&!setup.models[name]?.downloaded){if(!await ask('下載模型','這個模型尚未下載。要先下載並驗證，再切換設定嗎？',{yes:'下載'}))return;wizardMode='settings';wizardModel=name;showWizard(3);if(setup.models[name]?.present){$('wizardDownloadText').textContent='正在驗證模型，請稍候…';await api('/api/model/verify',{model:name});pollModelDownload();}else await startModelDownload();return;}await saveCurrentSettings();});

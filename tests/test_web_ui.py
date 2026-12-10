@@ -504,6 +504,19 @@ class WebUITests(unittest.TestCase):
         self.assertEqual(status,200)
         self.assertIn('Meeting Desk'.encode(),raw)
 
+    def test_job_reveal_accepts_only_existing_inbox_job_id(self):
+        job_id = 'clean-' + '0' * 32
+        job_path = self.root / '.llm_jobs' / 'inbox' / f'{job_id}.json'
+        job_path.parent.mkdir(parents=True)
+        job_path.write_text('{}', encoding='utf-8')
+        with patch('src.web_ui.server.show_in_folder') as reveal:
+            status, _ = self.request('POST', '/api/job/reveal', {'job_id':job_id}, self.server.token)
+            self.assertEqual(status, 200)
+            reveal.assert_called_once_with(job_path.resolve())
+        for invalid in ('../outside', 'notes-' + 'f' * 32):
+            status, _ = self.request('POST', '/api/job/reveal', {'job_id':invalid}, self.server.token)
+            self.assertEqual(status, 400)
+
     def test_new_wizard_text_uses_traditional_chinese(self):
         static = Path(__file__).resolve().parents[1] / 'src' / 'web_ui' / 'static'
         source = (static / 'index.html').read_text(encoding='utf-8') + \

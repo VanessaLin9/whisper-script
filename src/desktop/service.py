@@ -66,6 +66,14 @@ LEGACY_MISSING_NOTES_PROFILE = "找不到建立會議記錄工作所需的提示
 OPTIONAL_NOTES_NEXT_STEP = "清洗稿已確認，已完成。會議記錄為選用；需要時請先選擇或建立自訂提示詞，再按「準備會議記錄交接」。"
 
 
+def agent_instruction(title: str, job_id: str, job_path: str, summary: bool = False) -> str:
+    kind = "會議記錄" if summary else "清洗"
+    return (f"請用 Meeting Desk MCP 處理這場會議的{kind}工作。\n"
+            f"會議名稱：{title}\n工作 ID：{job_id}\n"
+            f"如果沒有安裝 Meeting Desk MCP，請直接讀取這份工作 JSON，依照其中的契約處理並將結果寫入 outbox：{job_path}\n"
+            "完成後請告訴我回到 Meeting Desk 匯入結果。")
+
+
 def transcription_language(folder: Path, stem: str, configured: str) -> str:
     """Use whisper.cpp's JSON language when present, otherwise the requested language."""
     path = folder / f"{stem}_transcription.json"
@@ -807,7 +815,9 @@ class DesktopService:
                 result = self._create_notes_job(folder, state, paths, profile, note)
                 state["error"] = ""
                 atomic_json(folder / STATE_NAME, state)
-                return {**result, "meeting": self.row(folder)}
+                meeting = self.row(folder)
+                return {**result, "meeting": meeting,
+                        "agent_instruction": agent_instruction(meeting["title"], result["job_id"], result["path"], True)}
             inbox, outbox = self._job_dirs()
             job_id = new_clean_job_id()
             try:
@@ -840,9 +850,11 @@ class DesktopService:
             vocab = document["inputs"]["vocab"]
             if vocab:
                 files.append(vocab["path"])
+            meeting = self.row(folder)
             return {"text": str(job_path), "path": str(job_path), "files": files,
                     "job_id": job_id, "profile": profile, "builtin_default": profile == BUILTIN_PROFILE_KEY,
-                    "meeting": self.row(folder)}
+                    "meeting": meeting,
+                    "agent_instruction": agent_instruction(meeting["title"], job_id, str(job_path))}
 
     def _create_notes_job(self, folder: Path, state: dict, paths: dict[str, Path],
                           profile_key: str | None = None, profile_path: Path | None = None) -> dict:
@@ -1312,7 +1324,11 @@ class DesktopService:
                     state["error"] = notes_job_error
                     next_step = "清洗稿已確認。請檢查會議記錄工作建立失敗的原因後重試。"
             atomic_json(folder / STATE_NAME, state)
-        return {"meeting": self.row(folder), "notes_job_error": notes_job_error,
+        meeting = self.row(folder)
+        if notes_result["job_id"]:
+            notes_result = {**notes_result, "agent_instruction": agent_instruction(
+                meeting["title"], notes_result["job_id"], notes_result["path"], True)}
+        return {"meeting": meeting, "notes_job_error": notes_job_error,
                 "notes_job": notes_result, "notes_job_skipped": notes_job_skipped,
                 "next_step": next_step}
 
@@ -1390,7 +1406,7 @@ ACTION_REGISTRY = [
      "read_only": False, "long_running": True, "cancellable": True, "handler": "process"},
     {"name": "handoff", "summary": "建立清洗或會議記錄的 LLM 工作。",
      "required": {"folder": "string"}, "optional": {"profile": {"type": "string"}, "summary": {"type": "boolean", "default": False}},
-     "returns": ["path", "text", "meeting", "job_id", "profile", "builtin_default", "deduplicated"], "read_only": False,
+     "returns": ["path", "text", "meeting", "job_id", "profile", "builtin_default", "deduplicated", "agent_instruction"], "read_only": False,
      "long_running": False, "cancellable": False, "handler": "handoff"},
     {"name": "import_cleaned", "summary": "匯入 LLM 清洗稿並等待人工確認。",
      "required": {"folder": "string", "path": "string"}, "optional": {}, "returns": ["meeting"],

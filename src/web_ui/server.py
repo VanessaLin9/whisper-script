@@ -5,6 +5,7 @@ import hmac
 import json
 import logging
 import os
+import re
 import secrets
 import shutil
 import tempfile
@@ -366,6 +367,16 @@ class RequestHandler(BaseHTTPRequestHandler):
                 paths = self.server.service_factory().paths(folder)
                 target = paths["raw"] if paths["raw"].is_file() else folder
                 show_in_folder(target)
+                self._json(200, {"ok": True})
+            elif path == "/api/job/reveal":
+                request = self._read_json()
+                job_id = request.get("job_id", "")
+                if not isinstance(job_id, str) or not re.fullmatch(r"(?:clean|notes)-[0-9a-f]{32}", job_id):
+                    raise ValueError("工作 ID 格式無效。")
+                job_path = self.server.service_factory().root / ".llm_jobs" / "inbox" / f"{job_id}.json"
+                if not job_path.is_file():
+                    raise ValueError("找不到這份工作檔。")
+                show_in_folder(job_path)
                 self._json(200, {"ok": True})
             elif path == "/api/ui/reveal":
                 request = self._read_json()

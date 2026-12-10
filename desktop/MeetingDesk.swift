@@ -68,6 +68,13 @@ struct RenameDraft: Identifiable {
     let title: String
 }
 
+struct HandoffNotice: Identifiable {
+    let id = UUID()
+    let title: String
+    let instruction: String
+    let path: String
+}
+
 final class Desk: ObservableObject {
     @Published var meetings: [Meeting] = []
     @Published var selected: String?
@@ -95,6 +102,7 @@ final class Desk: ObservableObject {
     @Published var importDraft: [String: String]?
     @Published var showSettings = false
     @Published var showReview = false
+    @Published var handoffNotice: HandoffNotice?
     var active: Process?
     var meeting: Meeting? { meetings.first { $0.id == selected } }
     var repo: String { Bundle.main.object(forInfoDictionaryKey: "MeetingRepo") as? String ?? FileManager.default.currentDirectoryPath }
@@ -289,17 +297,21 @@ final class Desk: ObservableObject {
     func handoff(summary: Bool = false) {
         guard let selected = selected else { return }
         call(["action": "handoff", "folder": selected, "profile": profile, "summary": summary]) { value in
-            if let text = value["text"] as? String {
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(text, forType: .string)
-            }
-            if let path = value["path"] as? String {
-                NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
-            }
-            self.notice = summary
-                ? "會議記錄工作已建立，路徑已複製到剪貼簿。請交給 agent，完成後按匯入會議記錄。"
-                : "清洗工作已建立，路徑已複製到剪貼簿。請交給 agent，完成後按匯入。"
+            self.presentHandoff(value, summary: summary)
+            self.refresh()
         }
+    }
+    func presentHandoff(_ value: [String: Any], summary: Bool) {
+        guard let instruction = value["agent_instruction"] as? String,
+              let path = value["path"] as? String else { return }
+        copyHandoffInstruction(instruction)
+        handoffNotice = HandoffNotice(title: summary ? "會議記錄工作準備好了" : "清洗工作準備好了",
+                                      instruction: instruction, path: path)
+        notice = "下一步：把剪貼簿裡的指令貼給你的 AI 助理。處理完回到這裡匯入結果。"
+    }
+    func copyHandoffInstruction(_ instruction: String) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(instruction, forType: .string)
     }
     func importCleaned() {
         guard let selected = selected else { return }
@@ -336,6 +348,8 @@ final class Desk: ObservableObject {
             self.notice = value["next_step"] as? String ?? "清洗稿已確認。"
             if !jobError.isEmpty {
                 self.error = jobError
+            } else if let notesJob = value["notes_job"] as? [String: Any] {
+                self.presentHandoff(notesJob, summary: true)
             }
             self.refresh()
         }
@@ -427,6 +441,21 @@ struct ContentView: View {
         .sheet(isPresented: $desk.showSettings) { SettingsView(desk: desk) }
         .sheet(item: $desk.editor) { draft in TranscriptEditor(desk: desk, draft: draft) }
         .sheet(item: $desk.renameDraft) { draft in RenameMeetingView(desk: desk, draft: draft) }
+        .sheet(item: $desk.handoffNotice) { handoff in
+            VStack(alignment: .leading, spacing: 18) {
+                Text(handoff.title).font(.title2.weight(.semibold))
+                Text("已經幫你複製好一段指令，貼給你的 AI 助理（例如 Codex、Claude、Cursor）就會開始處理。處理完回到這裡就能看到結果。")
+                    .fixedSize(horizontal: false, vertical: true)
+                HStack {
+                    Button("打開工作資料夾") {
+                        NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: handoff.path)])
+                    }
+                    Spacer()
+                    Button("再複製一次") { desk.copyHandoffInstruction(handoff.instruction) }
+                    Button("知道了") { desk.handoffNotice = nil }.keyboardShortcut(.defaultAction)
+                }
+            }.padding(24).frame(width: 520)
+        }
         .alert("操作未完成", isPresented: Binding(get: { desk.error != nil }, set: { if !$0 { desk.error = nil } })) {
             Button("知道了", role: .cancel) { desk.error = nil }
             if !desk.errorDetails.isEmpty { Button("詳細資訊…") { desk.showErrorDetails = true } }
@@ -544,7 +573,7 @@ struct ContentView: View {
                 step("03", "LLM 清洗", meeting.cleaned)
                 step("04", "內容確認", meeting.reviewed)
             }.padding(15).background(Color(nsColor: .controlBackgroundColor)).cornerRadius(12)
-            nextAction(!meeting.prepared ? "轉錄並整理，產生 TXT／SRT" : meeting.cleaned && !meeting.reviewed ? "對照清洗稿並確認" : meeting.reviewed ? (desk.profile.isEmpty || desk.profile == "builtin-proofread" ? (meeting.nextStep.isEmpty ? "清洗稿已確認，已完成。會議記錄為選用；需要時請先選擇或建立自訂提示詞。" : meeting.nextStep) : "可交給 AI 助理做筆記") : meeting.cleanHandoff ? "把清洗工作交給 AI 助理，完成後匯入清洗稿" : "按清洗交給 AI 助理；也可直接使用 TXT／SRT")
+            nextAction(!meeting.prepared ? "轉錄並整理，產生 TXT／SRT" : meeting.cleaned && !meeting.reviewed ? "對照清洗稿並確認" : meeting.reviewed ? (desk.profile.isEmpty || desk.profile == "builtin-proofread" ? (meeting.nextStep.isEmpty ? "清洗稿已確認，已完成。會議記錄為選用；需要時請先選擇或建立自訂提示詞。" : meeting.nextStep) : "可交給 AI 助理做筆記") : meeting.cleanHandoff ? "把剪貼簿裡的指令貼給你的 AI 助理，完成後匯入清洗稿" : "按清洗交給 AI 助理；也可直接使用 TXT／SRT")
             if !meeting.error.isEmpty { Text(meeting.error).font(.system(size: 12)).foregroundStyle(.red).textSelection(.enabled) }
             HStack(spacing: 10) {
                 if !meeting.prepared {

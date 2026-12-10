@@ -383,6 +383,8 @@ class MCPSDKTests(unittest.IsolatedAsyncioTestCase):
             result = await session.call_tool("handoff", {"folder": str(folder), "profile": "test"})
             self.assertFalse(result.is_error, result.content[0].text)
             self.assertTrue(Path(result.structured_content["path"]).is_file())
+            self.assertIn(result.structured_content["job_id"], result.structured_content["agent_instruction"])
+            self.assertIn(result.structured_content["path"], result.structured_content["agent_instruction"])
         finally:
             await session.__aexit__(None, None, None)
             await transport.__aexit__(None, None, None)
