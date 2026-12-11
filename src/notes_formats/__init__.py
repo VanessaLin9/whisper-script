@@ -71,26 +71,99 @@ def resolve_format(key: str | None) -> dict:
     raise ValueError("找不到選擇的會議記錄格式，請重新選擇。")
 
 
-def save_format(key: str, label: str, description: str) -> dict:
-    path = _custom_path(key)
+def _format_body(path: str) -> str:
+    content = Path(path).read_text(encoding="utf-8")
+    first_line, separator, remainder = content.partition("\n")
+    return (remainder if separator and first_line.startswith("# ") else content).strip()
+
+
+def available_key(value: str | None, *, exclude: str | None = None) -> str:
+    """Turn user text into a safe, unused ASCII key."""
+    stem = re.sub(r"[^a-z0-9]+", "-", (value or "").lower()).strip("-")[:64].rstrip("-")
+    occupied = {item["key"] for item in list_formats() if item["key"] != exclude}
+    directory = custom_dir()
+    if directory.is_dir():
+        occupied.update(path.stem for path in directory.glob("*.md") if path.stem != exclude)
+    if not stem or not re.search(r"[a-z]", stem) or stem in _RESERVED or (re.fullmatch(r"format-[0-9]+", stem) and stem in occupied):
+        number = 1
+        while f"format-{number}" in occupied:
+            number += 1
+        return f"format-{number}"
+    candidate = stem
+    number = 2
+    while candidate in occupied or candidate in BUILTINS or candidate in _RESERVED:
+        suffix = f"-{number}"
+        candidate = stem[:64 - len(suffix)].rstrip("-") + suffix
+        number += 1
+    return candidate
+
+
+def suggest_format(selected: str | None = None, *, mode: str = "create", edit_key: str | None = None) -> dict:
+    if mode not in {"create", "update"}:
+        raise ValueError("模式只能是 create 或 update。")
+    if mode == "update":
+        item = resolve_format(edit_key)
+        if item["built_in"]:
+            raise ValueError("只能編輯自訂格式。")
+        return {"name": item["label"], "key": item["key"], "description": item["description"]}
+    used = {item["label"] for item in list_formats()}
+    name = "我的格式"
+    number = 2
+    while name in used:
+        name = f"我的格式 {number}"
+        number += 1
+    item = resolve_format(selected)
+    description = ("## 決議\n記錄明確達成的共識與理由。\n\n## 待辦與負責人\n記錄事項、明示的負責人與期限。"
+                   "\n\n## 進度與阻礙\n記錄已完成、下一步與遇到的問題。\n\n## 待確認\n記錄尚未解決的問題。"
+                   "\n\n只根據清洗稿中有證據的內容撰寫；未明示的負責人、期限或結論標為待確認，不可編造。") if item["key"] == "auto" else _format_body(item["path"])
+    return {"name": name, "key": available_key(name), "description": description}
+
+
+def save_format(key: str | None, label: str, description: str, *, mode: str | None = None,
+                original_key: str | None = None) -> dict:
     if not isinstance(label, str) or not label.strip() or len(label.strip()) > 80 or "\n" in label:
         raise ValueError("請輸入 1 至 80 字的格式名稱。")
     if not isinstance(description, str) or not description.strip() or len(description) > 20000:
         raise ValueError("請輸入格式說明。")
+    if mode not in {None, "create", "update"}:
+        raise ValueError("模式只能是 create 或 update。")
+    if mode == "update":
+        old = _custom_path(original_key or key or "")
+        if not old.is_file():
+            raise ValueError("找不到這份自訂格式。")
+        original_key = old.stem
+    elif original_key:
+        raise ValueError("只有更新格式時可指定原代號。")
+    candidate = available_key(key or (original_key if mode == "update" else label),
+                              exclude=original_key if mode == "update" else None)
+    if mode is None and key and _KEY.fullmatch(key) and key not in BUILTINS and _custom_path(key).is_file():
+        candidate = key  # Existing callers may update the same custom format.
+    path = _custom_path(candidate)
     directory = custom_dir()
     directory.mkdir(parents=True, exist_ok=True)
     if directory.is_symlink():
         raise ValueError("格式資料夾不可為捷徑。")
-    fd, temporary = tempfile.mkstemp(prefix=".notes-format-", dir=directory)
+    replacing = (mode == "update" and path == old) or (mode is None and path.is_file())
+    if replacing:
+        fd, temporary = tempfile.mkstemp(prefix=".notes-format-", dir=directory)
+    else:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        temporary = str(path)
+    written = False
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as stream:
             stream.write(f"# {label.strip()}\n\n{description.strip()}\n")
             stream.flush()
             os.fsync(stream.fileno())
-        os.replace(temporary, path)
+        if replacing:
+            os.replace(temporary, path)
+        if mode == "update" and path != old:
+            old.unlink()
+        written = True
     finally:
-        Path(temporary).unlink(missing_ok=True)
-    return resolve_format(key)
+        if temporary != str(path) or not written:
+            Path(temporary).unlink(missing_ok=True)
+    return resolve_format(candidate)
 
 
 def delete_format(key: str) -> dict:

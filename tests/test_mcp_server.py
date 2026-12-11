@@ -21,7 +21,8 @@ from src.web_ui import ui_control
 class MCPRegistryTests(unittest.TestCase):
     def test_notes_format_tools_are_available(self):
         specs = {item['name']: item for item in action_tool_specs()}
-        for name in ('list_notes_formats', 'save_notes_format', 'delete_notes_format'):
+        for name in ('list_notes_formats', 'suggest_notes_format', 'normalize_notes_format_key',
+                     'save_notes_format', 'delete_notes_format'):
             self.assertIn(name, specs)
         self.assertIn('notes_format', specs['handoff']['inputSchema']['properties'])
         self.assertTrue(specs['list_notes_formats']['annotations']['readOnlyHint'])
@@ -224,7 +225,7 @@ class MCPRegistryTests(unittest.TestCase):
 
     def test_cli_help_remains_complete(self):
         expected = [action["name"] for action in ACTION_REGISTRY]
-        self.assertEqual(len(expected), 27)
+        self.assertEqual(len(expected), 29)
         self.assertEqual([action["name"] for action in action_help()["actions"]], expected)
         self.assertEqual(
             [action["name"] for action in dispatch(object(), {"action": "help"})["actions"]],

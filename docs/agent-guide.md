@@ -82,6 +82,8 @@ GPU 套件從官方 whisper.cpp release 下載，約 736 MB，解壓後約 1.3 G
 
 會議記錄格式由 `list_notes_formats` 列出，包含 `auto`、四份內建格式及本機自訂格式；自訂格式可由 `save_notes_format`／`delete_notes_format` 管理。`handoff` 指定 `summary: true` 時，可傳 `notes_format`；不傳即使用會議記住的格式，初始為 `auto`。notes job 的 `notes_format` 記錄 key、label、path、sha256，`agent_instruction` 也指出格式名稱與檔案。agent 應讀該檔案；`auto` 時先讀內容判斷會議類型，再整理有證據的決議、待辦、進度、阻礙與未解問題。`profile` 為選用背景，沒有時不妨礙建 job。舊 job 缺少 `notes_format` 視為 `auto`。
 
+新增格式可先呼叫唯讀 `suggest_notes_format`（`selected` 為目前格式 key，預設 `auto`；`mode` 為 `create` 或 `update`；更新時傳 `edit_key`），取得可修改的 `name`、`key`、`description`。說明取自目前格式的正文，不含檔案標題。新增時，名稱變動可呼叫唯讀 `normalize_notes_format_key`（`value` 為名稱），取得安全且不重複的代號；中文名稱使用最小可用的 `format-N`。編輯時保留原代號，除非使用者手動修改。`save_notes_format` 必填 `label` 和 `description`，`key` 可省略或留空，後端會產生代號；非法字元會正規化，重複代號會加後綴，回傳最終 `format.key`。新增請傳 `mode: "create"`，確保不覆蓋既有格式；編輯請傳 `mode: "update"` 與 `original_key`，若代號變動會先存新格式，再刪除舊格式。未帶 `mode` 的舊呼叫保留以相同合法代號更新既有自訂格式的行為。
+
 ## 建立與搬移自己的提示詞
 
 在網頁工作台按「提示詞」，可以查看提示詞數量與實際目錄。沒有提示詞時，工作台會提供「用範例開始」「從舊電腦匯入」「自己在資料夾新增」三個選項。範例是通用的清洗指示；建立後請開啟提示詞資料夾，用文字編輯器改寫內容，再按「重新整理提示詞」。新建 Markdown 建議以完整的 `---` front matter 開頭，包含 `key` 與 `title`；舊版沒有 front matter 或開頭區塊未結束的筆記也可搬移，會比照 App 以檔名作 key 與標題並補上欄位。搬移使用的 key 限 1–64 個字元，可用 Unicode 字母與數字（含中日韓文字）、空白、底線或連字號，保留原本大小寫及寫法。不可含路徑分隔符號、控制字元或 Windows 禁用字元；開頭或結尾不可有空白或句點，也不可為 `..`。`new`、`con`、`prn`、`aux`、`nul`、`com1`–`com9`、`lpt1`–`lpt9` 不分大小寫皆不接受。撞名以 NFC 正規化後的大小寫折疊結果比對；另存新名稱也遵守 64 字元上限。

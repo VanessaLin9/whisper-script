@@ -255,8 +255,15 @@ class DesktopService:
     def list_notes_formats(self) -> dict:
         return {"formats": notes_formats.list_formats()}
 
-    def save_notes_format(self, key: str, label: str, description: str) -> dict:
-        return {"format": notes_formats.save_format(key, label, description)}
+    def suggest_notes_format(self, selected: str = "auto", mode: str = "create", edit_key: str = "") -> dict:
+        return notes_formats.suggest_format(selected, mode=mode, edit_key=edit_key)
+
+    def normalize_notes_format_key(self, value: str, original_key: str = "") -> dict:
+        return {"key": notes_formats.available_key(value, exclude=original_key or None)}
+
+    def save_notes_format(self, key: str = "", label: str = "", description: str = "",
+                          mode: str | None = None, original_key: str | None = None) -> dict:
+        return {"format": notes_formats.save_format(key, label, description, mode=mode, original_key=original_key)}
 
     def delete_notes_format(self, key: str) -> dict:
         return notes_formats.delete_format(key)
@@ -1433,8 +1440,17 @@ ACTION_REGISTRY = [
     {"name": "list_notes_formats", "summary": "列出內建與自訂會議記錄格式。",
      "required": {}, "optional": {}, "returns": ["formats"],
      "read_only": True, "long_running": False, "cancellable": False, "handler": "list_notes_formats"},
+    {"name": "suggest_notes_format", "summary": "依目前選取格式取得新增或編輯時的預填內容。",
+     "required": {}, "optional": {"selected": {"type": "string", "default": "auto"}, "mode": {"type": "string", "default": "create"},
+                              "edit_key": {"type": "string", "default": ""}}, "returns": ["name", "key", "description"],
+     "read_only": True, "long_running": False, "cancellable": False, "handler": "suggest_notes_format"},
+    {"name": "normalize_notes_format_key", "summary": "將名稱或代號轉成可用且不重複的代號。",
+     "required": {"value": "string"}, "optional": {"original_key": {"type": "string", "default": ""}}, "returns": ["key"],
+     "read_only": True, "long_running": False, "cancellable": False, "handler": "normalize_notes_format_key"},
     {"name": "save_notes_format", "summary": "新增或更新本機自訂會議記錄格式。",
-     "required": {"key": "string", "label": "string", "description": "string"}, "optional": {}, "returns": ["format"],
+     "required": {"label": "string", "description": "string"},
+     "optional": {"key": {"type": "string", "default": ""}, "mode": {"type": "string", "default": None},
+                  "original_key": {"type": "string", "default": None}}, "returns": ["format"],
      "read_only": False, "long_running": False, "cancellable": False, "handler": "save_notes_format"},
     {"name": "delete_notes_format", "summary": "刪除本機自訂會議記錄格式。",
      "required": {"key": "string"}, "optional": {}, "returns": ["key", "deleted"],
@@ -1517,8 +1533,13 @@ ACTION_REGISTRY = [
 
 HANDLERS = {
     "list_notes_formats": lambda service, request, cancellation, progress: service.list_notes_formats(),
+    "suggest_notes_format": lambda service, request, cancellation, progress: service.suggest_notes_format(
+        request.get("selected", "auto"), request.get("mode", "create"), request.get("edit_key", "")),
+    "normalize_notes_format_key": lambda service, request, cancellation, progress: service.normalize_notes_format_key(
+        request["value"], request.get("original_key", "")),
     "save_notes_format": lambda service, request, cancellation, progress: service.save_notes_format(
-        request["key"], request["label"], request["description"]),
+        request.get("key", ""), request["label"], request["description"],
+        mode=request.get("mode"), original_key=request.get("original_key")),
     "delete_notes_format": lambda service, request, cancellation, progress: service.delete_notes_format(request["key"]),
     "select_notes_options": lambda service, request, cancellation, progress: service.select_notes_options(
         request["folder"], request["notes_format"], request.get("profile", "")),

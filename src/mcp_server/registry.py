@@ -11,7 +11,7 @@ from src.desktop.service import ACTION_REGISTRY
 
 ALLOWED_ACTIONS = (
     "help", "environment", "list", "list_jobs", "preview", "list_notes_formats",
-    "save_notes_format", "delete_notes_format",
+    "suggest_notes_format", "normalize_notes_format_key", "save_notes_format", "delete_notes_format",
     "handoff", "import_cleaned", "import_job", "import_notes",
 )
 
@@ -33,6 +33,8 @@ _ANNOTATIONS = {
     "list_jobs": (True, False, True),
     "preview": (True, False, True),
     "list_notes_formats": (True, False, True),
+    "suggest_notes_format": (True, False, True),
+    "normalize_notes_format_key": (True, False, True),
     "save_notes_format": (False, False, True),
     "delete_notes_format": (False, True, False),
     "handoff": (False, False, True),

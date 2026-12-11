@@ -296,12 +296,68 @@ class DesktopTests(unittest.TestCase):
         updated = self.service.save_notes_format("team-sync", "新名稱", "## 決議\n不可編造。")["format"]
         self.assertNotEqual(updated["sha256"], saved["sha256"])
         for key in ("../escape", "auto", "team/sync", "CON", "has space"):
-            with self.assertRaises(ValueError):
-                self.service.save_notes_format(key, "名稱", "內容")
+            normalized = self.service.save_notes_format(key, "名稱", "內容", mode="create")["format"]
+            self.assertFalse(normalized["built_in"])
+            self.assertNotEqual(normalized["key"], "auto")
         with self.assertRaises(ValueError):
             self.service.delete_notes_format("auto")
         self.assertTrue(self.service.delete_notes_format("team-sync")["deleted"])
         self.assertFalse(Path(saved["path"]).exists())
+
+    def test_notes_format_suggestions_and_safe_save(self):
+        suggest = self.service.suggest_notes_format("auto")
+        self.assertEqual(suggest["name"], "我的格式")
+        self.assertEqual(suggest["key"], "format-1")
+        self.assertIn("## 待辦", suggest["description"])
+        self.assertIn("不可編造", suggest["description"])
+        first = self.service.save_notes_format("", suggest["name"], suggest["description"], mode="create")["format"]
+        self.assertEqual(first["key"], "format-1")
+        self.assertEqual(self.service.suggest_notes_format("standup")["name"], "我的格式 2")
+        standup = self.service.suggest_notes_format("standup")
+        self.assertIn("## 已完成與進度", standup["description"])
+        self.assertFalse(standup["description"].startswith("# "))
+        decision = self.service.suggest_notes_format("decision")
+        self.assertIn("## 討論與選項", decision["description"])
+        self.assertFalse(decision["description"].startswith("# "))
+        self.assertEqual(standup["key"], "format-2")
+        self.assertEqual(self.service.normalize_notes_format_key("Team Sync!")["key"], "team-sync")
+        self.assertEqual(self.service.normalize_notes_format_key("中文名稱")["key"], "format-2")
+        self.assertEqual(self.service.normalize_notes_format_key("我的格式 2")["key"], "format-2")
+        self.assertLessEqual(len(self.service.normalize_notes_format_key("1" * 80)["key"]), 64)
+        second = self.service.save_notes_format("auto", "Other", "Second", mode="create")["format"]
+        self.assertNotEqual(second["key"], "auto")
+        duplicate = self.service.save_notes_format(first["key"], "Third", "Third", mode="create")["format"]
+        self.assertEqual(duplicate["key"], "format-2")
+        self.assertEqual(self.service.normalize_notes_format_key("我的格式 3")["key"], "format-3")
+        self.assertEqual(self.service.normalize_notes_format_key("Team Sync!")["key"], "team-sync")
+        self.service.save_notes_format("team-sync", "Team Sync", "Notes", mode="create")
+        self.assertEqual(self.service.normalize_notes_format_key("Team Sync!")["key"], "team-sync-2")
+        self.assertEqual(self.service.save_notes_format("team-sync", "Again", "Notes", mode="create")["format"]["key"], "team-sync-2")
+        self.assertIn("我的格式", Path(first["path"]).read_text(encoding="utf-8"))
+        edit_draft = self.service.suggest_notes_format(mode="update", edit_key=first["key"])
+        self.assertEqual(edit_draft["name"], "我的格式")
+        self.assertEqual(edit_draft["key"], first["key"])
+        self.assertEqual(edit_draft["description"], first["description"])
+        self.assertEqual(self.service.suggest_notes_format(first["key"])["description"], first["description"])
+        custom = self.service.save_notes_format("custom-agenda", "自訂議程", "## 自訂段落\n整理有證據的內容。", mode="create")["format"]
+        custom_draft = self.service.suggest_notes_format(custom["key"])
+        self.assertIn("## 自訂段落", custom_draft["description"])
+        self.assertFalse(custom_draft["description"].startswith("# "))
+        self.assertEqual(custom_draft["description"], "## 自訂段落\n整理有證據的內容。")
+        name_only = self.service.save_notes_format(edit_draft["key"], "新格式名稱", edit_draft["description"],
+                                                   mode="update", original_key=first["key"])["format"]
+        self.assertEqual(name_only["key"], first["key"])
+        self.assertEqual(self.service.save_notes_format("", "再改名稱", "Notes", mode="update",
+                                                       original_key=first["key"])["format"]["key"], first["key"])
+        conflict = self.service.save_notes_format(second["key"], "Conflict", "Safe", mode="update",
+                                                   original_key=duplicate["key"])["format"]
+        self.assertNotEqual(conflict["key"], second["key"])
+        self.assertIn("Second", Path(second["path"]).read_text(encoding="utf-8"))
+        renamed = self.service.save_notes_format("New Name!", "Renamed", "Changed", mode="update",
+                                                 original_key=first["key"])["format"]
+        self.assertEqual(renamed["key"], "new-name")
+        self.assertFalse(Path(first["path"]).exists())
+        self.assertIn("new-name", [item["key"] for item in self.service.list_notes_formats()["formats"]])
 
     def test_format_selection_stales_queued_notes_and_rebuilds(self):
         folder = self.prepared()
@@ -360,7 +416,7 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual(set(listed), {"help", "environment", "agent_connection", "settings", "list", "list_jobs", "inspect",
                                        "import", "process", "handoff", "import_cleaned", "import_job",
                                        "import_notes", "review", "preview", "rename", "save_edit", "select_raw", "prompts_info",
-                                       "export_prompts", "import_prompts", "create_prompt_template", "open_prompts_dir", "list_notes_formats", "save_notes_format", "delete_notes_format", "select_notes_options"})
+                                       "export_prompts", "import_prompts", "create_prompt_template", "open_prompts_dir", "list_notes_formats", "suggest_notes_format", "normalize_notes_format_key", "save_notes_format", "delete_notes_format", "select_notes_options"})
 
     def test_prompt_actions_and_immediate_profile_reload(self):
         info = dispatch(self.service, {"action": "prompts_info"})

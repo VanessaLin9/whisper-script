@@ -72,6 +72,15 @@ struct RenameDraft: Identifiable {
     let title: String
 }
 
+struct NotesFormatDraft: Identifiable {
+    let id = UUID()
+    let mode: String
+    let originalKey: String
+    let name: String
+    let key: String
+    let description: String
+}
+
 struct HandoffNotice: Identifiable {
     let id = UUID()
     let title: String
@@ -96,6 +105,7 @@ final class Desk: ObservableObject {
     @Published var notesFormats: [[String: Any]] = []
     @Published var notesFormat = "auto"
     @Published var notesProfile = ""
+    @Published var notesFormatDraft: NotesFormatDraft?
     @Published var preview = ""
     @Published var previewPath = ""
     @Published var previewKind = "prepared"
@@ -336,30 +346,12 @@ final class Desk: ObservableObject {
     func editNotesFormat() {
         let current = notesFormats.first { ($0["key"] as? String) == notesFormat }
         let editable = current?["built_in"] as? Bool == false
-        let alert = NSAlert()
-        alert.messageText = editable ? "編輯會議記錄格式" : "新增會議記錄格式"
-        alert.addButton(withTitle: "儲存")
-        alert.addButton(withTitle: "取消")
-        let key = NSTextField(string: editable ? (current?["key"] as? String ?? "") : "")
-        key.placeholderString = "代號：小寫英文、數字、連字號"
-        let label = NSTextField(string: editable ? (current?["label"] as? String ?? "") : "")
-        label.placeholderString = "格式名稱"
-        let details = NSTextView(frame: NSRect(x: 0, y: 0, width: 350, height: 110))
-        details.string = editable ? (current?["description"] as? String ?? "") : ""
-        details.isVerticallyResizable = true
-        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 350, height: 110))
-        scroll.documentView = details
-        scroll.hasVerticalScroller = true
-        let stack = NSStackView(views: [key, label, scroll])
-        stack.orientation = .vertical
-        stack.spacing = 8
-        stack.frame = NSRect(x: 0, y: 0, width: 350, height: 180)
-        alert.accessoryView = stack
-        guard alert.runModal() == .alertFirstButtonReturn else { return }
-        call(["action": "save_notes_format", "key": key.stringValue, "label": label.stringValue,
-              "description": details.string]) { value in
-            self.notesFormat = (value["format"] as? [String: Any])?["key"] as? String ?? "auto"
-            self.loadNotesFormats()
+        let original = editable ? (current?["key"] as? String ?? "") : ""
+        let mode = editable ? "update" : "create"
+        call(["action": "suggest_notes_format", "selected": notesFormat, "mode": mode, "edit_key": original]) { value in
+            self.notesFormatDraft = NotesFormatDraft(mode: mode, originalKey: original,
+                name: value["name"] as? String ?? "", key: value["key"] as? String ?? "",
+                description: value["description"] as? String ?? "")
         }
     }
     func deleteNotesFormat() {
@@ -434,6 +426,88 @@ final class Desk: ObservableObject {
     }
     func reveal() {
         if let selected = selected { NSWorkspace.shared.open(URL(fileURLWithPath: selected)) }
+    }
+}
+
+private struct NotesFormatView: View {
+    @ObservedObject var desk: Desk
+    let draft: NotesFormatDraft
+    @State private var name: String
+    @State private var key: String
+    @State private var description: String
+    @State private var advanced = false
+    @State private var keyEdited = false
+    @State private var generation = 0
+    @State private var syncedGeneration = 0
+
+    init(desk: Desk, draft: NotesFormatDraft) {
+        self.desk = desk
+        self.draft = draft
+        _name = State(initialValue: draft.name)
+        _key = State(initialValue: draft.key)
+        _description = State(initialValue: draft.description)
+    }
+
+    private func syncKey(_ value: String, generation request: Int) {
+        guard draft.mode == "create", request == generation, !keyEdited, !desk.busy else { return }
+        desk.call(["action": "normalize_notes_format_key", "value": value,
+                   "original_key": draft.originalKey], failed: { _ in
+            if request == generation {
+                key = ""
+                syncedGeneration = request
+            }
+        }) { result in
+            if request == generation, !keyEdited {
+                key = result["key"] as? String ?? key
+                syncedGeneration = request
+            }
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text(draft.mode == "update" ? "編輯會議記錄格式" : "新增會議記錄格式").font(.title2.bold())
+            TextField("格式名稱", text: $name)
+                .onChange(of: name) { value in
+                    guard draft.mode == "create", !keyEdited else { return }
+                    generation += 1
+                    let request = generation
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                        syncKey(value, generation: request)
+                    }
+                }
+            Text("格式說明")
+            TextEditor(text: $description).font(.body.monospaced()).frame(minHeight: 180)
+                .border(Color.gray.opacity(0.3))
+            DisclosureGroup("進階", isExpanded: $advanced) {
+                TextField("代號", text: Binding(get: { key }, set: { value in
+                    key = value
+                    keyEdited = true
+                    generation += 1
+                }))
+            }
+            HStack {
+                Spacer()
+                Button("取消") { desk.notesFormatDraft = nil }
+                Button("儲存") {
+                    var request: [String: Any] = ["action": "save_notes_format", "mode": draft.mode,
+                                                  "key": draft.mode == "create" && !keyEdited && syncedGeneration != generation ? "" : key,
+                                                  "label": name, "description": description]
+                    if draft.mode == "update" { request["original_key"] = draft.originalKey }
+                    desk.call(request) { result in
+                        desk.notesFormatDraft = nil
+                        desk.notesFormat = (result["format"] as? [String: Any])?["key"] as? String ?? "auto"
+                        desk.loadNotesFormats()
+                    }
+                }.buttonStyle(.borderedProminent).disabled(desk.busy)
+            }
+        }
+        .onChange(of: desk.busy) { busy in
+            if !busy && draft.mode == "create" && !keyEdited && syncedGeneration != generation {
+                syncKey(name, generation: generation)
+            }
+        }
+        .padding(16).frame(idealWidth: 540, maxWidth: 620)
     }
 }
 
@@ -596,6 +670,7 @@ struct ContentView: View {
         }
         .sheet(item: $desk.editor) { draft in TranscriptEditor(desk: desk, draft: draft) }
         .sheet(item: $desk.renameDraft) { draft in RenameMeetingView(desk: desk, draft: draft) }
+        .sheet(item: $desk.notesFormatDraft) { draft in NotesFormatView(desk: desk, draft: draft) }
         .sheet(item: $desk.handoffNotice) { handoff in
             HandoffSheet(desk: desk, handoff: handoff)
         }

@@ -36,6 +36,7 @@ const progressLabels = {validate_input:'檢查音訊',check_outputs:'檢查輸�
 const kindLabels = {raw:'原始稿',prepared:'預清洗稿',corrected:'人工訂正',cleaned:'清洗稿',srt:'時間軸'};
 const actionButtons = ['promptsButton','guideTemplate','guideImport','guideFolder','openPromptsDir','createTemplate','refreshPrompts','exportPrompts','applyExportPrompts','previewPrompts','applyPrompts','refresh','openImport','welcomeImport','rename','showFolder','process','handoffClean','importJob','importCleaned','review','handoffNotes','importNotes','saveNotesFormat','submitNotesFormat','deleteNotesFormat','edit','jobsToggle','refreshJobs','settingsButton','browseAudio','startAudio','revealAudio','openAdvanced','saveRename','saveSettings','downloadGpu','cancelGpu','removeGpu','saveEdit','submitCleaned','copyFolder'];
 let notesFormats=[];
+let notesFormatMode='create', notesFormatOriginal='', notesKeyEdited=false, notesKeyRequest=0, notesKeySynced=true;
 async function loadNotesFormats(preferred) {
   const current=preferred||$('notesFormat').value||'auto';
   notesFormats=(await action('list_notes_formats')).formats||[];
@@ -435,13 +436,26 @@ $('notesProfile').addEventListener('change',()=>run(rememberNotesOptions));
 bind('saveNotesFormat',async()=>{
   const current=notesFormats.find(item=>item.key===$('notesFormat').value);
   const editable=current&&!current.built_in;
-  $('notesFormatKey').value=editable?current.key:'';
-  $('notesFormatLabel').value=editable?current.label:'';
-  $('notesFormatDescription').value=editable?current.description:'';
+  notesFormatMode=editable?'update':'create'; notesFormatOriginal=editable?current.key:''; notesKeyEdited=false; notesKeySynced=true; notesKeyRequest++;
+  const draft=await action('suggest_notes_format',{selected:$('notesFormat').value,mode:notesFormatMode,edit_key:notesFormatOriginal});
+  $('notesFormatTitle').textContent=editable?'編輯會議記錄格式':'新增會議記錄格式';
+  $('notesFormatKey').value=draft.key; $('notesFormatLabel').value=draft.name;
+  $('notesFormatDescription').value=draft.description; $('notesFormatAdvanced').open=false;
   openDialog('notesFormatDialog');
 });
+$('notesFormatLabel').addEventListener('input',async()=>{
+  if(notesFormatMode==='update'||notesKeyEdited)return;
+  notesKeySynced=false;
+  const request=++notesKeyRequest, name=$('notesFormatLabel').value;
+  try { const value=await action('normalize_notes_format_key',{value:name,original_key:notesFormatOriginal});
+    if(request===notesKeyRequest&&!notesKeyEdited) { $('notesFormatKey').value=value.key; notesKeySynced=true; }
+  } catch(e) { if(request===notesKeyRequest) $('notesFormatKey').value=''; }
+});
+$('notesFormatKey').addEventListener('input',()=>{notesKeyEdited=true;notesKeySynced=true;notesKeyRequest++;});
 bind('submitNotesFormat',async()=>{
-  const result=await action('save_notes_format',{key:$('notesFormatKey').value.trim(),label:$('notesFormatLabel').value.trim(),description:$('notesFormatDescription').value.trim()});
+  const label=$('notesFormatLabel').value.trim();
+  const key=notesFormatMode==='update'||notesKeyEdited||notesKeySynced?$('notesFormatKey').value.trim():'';
+  const result=await action('save_notes_format',{key,label,description:$('notesFormatDescription').value.trim(),mode:notesFormatMode,original_key:notesFormatOriginal||undefined});
   closeDialog('notesFormatDialog'); await loadNotesFormats(result.format.key); await rememberNotesOptions(); notify('會議記錄格式已儲存。','success');
 });
 bind('deleteNotesFormat',async()=>{
