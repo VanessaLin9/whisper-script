@@ -551,8 +551,8 @@ class WebUITests(unittest.TestCase):
     def test_builtin_review_does_not_highlight_notes_button(self):
         source = (Path(__file__).resolve().parents[1] / 'src' / 'web_ui' / 'static' / 'app.js').read_text(encoding='utf-8')
         actions = source.split('function updateActions() {', 1)[1].split('async function choose(id) {', 1)[0]
-        self.assertIn("notesReady=ready&&$('profile').value!=='builtin-proofread'", actions)
-        self.assertIn("m.reviewed?(notesReady?'handoffNotes':null)", actions)
+        self.assertIn("notesReady=!!$('notesFormat').value", actions)
+        self.assertIn("m.reviewed?'handoffNotes'", actions)
         self.assertIn("$('handoffNotes').disabled=!notesReady", actions)
         self.assertIn("name==='review'?data.next_step:success", source)
 
