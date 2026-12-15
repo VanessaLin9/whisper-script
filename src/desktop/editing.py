@@ -8,7 +8,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from datetime import datetime, timezone
+from datetime import datetime
 from pathlib import Path
 from uuid import uuid4
 
@@ -88,7 +88,7 @@ def store_revision(folder: Path, paths: dict[str, Path], state: dict, kind: str,
     bases = ("srt",) if kind == "srt" else ("raw", "prepared", "cleaned") if kind == "cleaned" else ("raw", "prepared")
     record = {"kind": kind, "path": str(path.relative_to(folder)), "sha256": file_hash(path),
               "base_hashes": {key: file_hash(paths[key]) for key in bases if paths[key].is_file()},
-              "source_kind": source_kind, "saved_at": datetime.now(timezone.utc).isoformat()}
+              "source_kind": source_kind, "saved_at": datetime.now().astimezone().isoformat()}
     state.setdefault("edits", {})[kind] = record
     state.setdefault("edit_history", []).append(record)
     return path

@@ -7,6 +7,8 @@
 
 這份文件定義「用 cleaned transcript 產生會議記錄」的內容、格式、證據與驗證規則。它是未來 LLM API prompt、local desktop tool 與 Notion adapter 的共同契約；實作可以更換，但輸入、輸出與品質要求不能任意改變。
 
+會議記錄的段落與重點由 notes job 的 `notes_format` 決定；`auto` 依清洗稿內容判斷會議類型。背景提示詞 `profile` 為選用，只補充稿件無法推得的名稱或團隊習慣。舊 job 缺少 `notes_format` 時視為 `auto`；任何格式都須遵守下列證據與不可編造規則。
+
 ## 1. 目標與非目標
 
 ### 目標
@@ -132,9 +134,9 @@ Coverage 規則：
 - 無法確認的術語保留 `[待確認：疑似 XXX]`，不能因 glossary 出現就強制替換。
 - 技術詞、ticket key、版本號、數字與日期不可被泛化成「相關工作」。
 
-## 6. 固定 Notion Markdown 格式
+## 6. 既有站會 Markdown 範例
 
-每場會議一篇頁面。頁面 property title 與內文 heading 必須一致。
+以下供既有站會輸出參考。notes job 的實際段落與重點以所選 `notes_format` 為準；`auto` 可依內容調整。若日後發布到 Notion，每場會議一篇頁面，頁面 property title 與內文 heading 必須一致。
 
 ```markdown
 ## Stand-up｜YYYY-MM-DD HH:mm
@@ -143,7 +145,7 @@ Coverage 規則：
 
 - 時間：YYYY-MM-DD HH:mm–HH:mm（Asia/Taipei）
 - 類型：Daily stand-up
-- 提示詞：<profile label>
+- 背景提示詞：<有選才填>
 - 清洗來源：`<absolute cleaned transcript path>`
 - 註：無法確認的專有名詞、owner、日期與技術片語保留為「[待確認]」。
 
@@ -180,7 +182,7 @@ Coverage 規則：
 <file src="file-upload://..."></file>
 ```
 
-非 stand-up 會議使用 `會議記錄｜YYYY-MM-DD HH:mm`，但 section 與證據規則相同。
+其他會議類型的標題與段落依所選格式調整，證據與不可編造規則相同。
 
 ## 7. LLM API prompt 與中間 JSON 契約
 

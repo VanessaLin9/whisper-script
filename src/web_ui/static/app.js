@@ -34,7 +34,16 @@ function agentPanel(data) {
 async function loadAgentConnection(){agentConnection=await api('/api/agent-connection');for(const id of ['wizardAgentContent','settingsAgentContent'])$(id).replaceChildren(agentPanel(agentConnection));updateActions();}
 const progressLabels = {validate_input:'檢查音訊',check_outputs:'檢查輸出',normalize:'準備音訊',transcribe:'Whisper 正在轉錄',validate_artifacts:'檢查逐字稿',cleanup:'整理產物',preclean:'整理逐字稿段落'};
 const kindLabels = {raw:'原始稿',prepared:'預清洗稿',corrected:'人工訂正',cleaned:'清洗稿',srt:'時間軸'};
-const actionButtons = ['promptsButton','guideTemplate','guideImport','guideFolder','openPromptsDir','createTemplate','refreshPrompts','exportPrompts','applyExportPrompts','previewPrompts','applyPrompts','refresh','openImport','welcomeImport','rename','showFolder','process','handoffClean','importJob','importCleaned','review','handoffNotes','importNotes','edit','jobsToggle','refreshJobs','settingsButton','browseAudio','startAudio','revealAudio','openAdvanced','saveRename','saveSettings','downloadGpu','cancelGpu','removeGpu','saveEdit','submitCleaned','copyFolder'];
+const actionButtons = ['promptsButton','guideTemplate','guideImport','guideFolder','openPromptsDir','createTemplate','refreshPrompts','exportPrompts','applyExportPrompts','previewPrompts','applyPrompts','refresh','openImport','welcomeImport','rename','showFolder','deleteMeeting','process','retranscribe','handoffClean','importJob','importCleaned','review','handoffNotes','importNotes','saveNotesFormat','submitNotesFormat','deleteNotesFormat','edit','jobsToggle','refreshJobs','settingsButton','browseAudio','startAudio','revealAudio','openAdvanced','saveRename','saveSettings','downloadGpu','cancelGpu','removeGpu','saveEdit','submitCleaned','copyFolder'];
+let notesFormats=[];
+let notesFormatMode='create', notesFormatOriginal='', notesKeyEdited=false, notesKeyRequest=0, notesKeySynced=true;
+async function loadNotesFormats(preferred) {
+  const current=preferred||$('notesFormat').value||'auto';
+  notesFormats=(await action('list_notes_formats')).formats||[];
+  $('notesFormat').replaceChildren();
+  for(const item of notesFormats) { const option=el('option',item.label); option.value=item.key; $('notesFormat').append(option); }
+  $('notesFormat').value=notesFormats.some(item=>item.key===current)?current:'auto';
+}
 let revealTimer = null;
 window.meetingDeskRevealSettings = async function(section='gpu') {
   try {
@@ -133,9 +142,10 @@ function renderMeetings() {
 }
 function updateActions() {
   if(!selected) return;
-  const m=selected, ready=!!$('profile').value, notesReady=ready&&$('profile').value!=='builtin-proofread';
-  if(m.needs_organization) return;
+  const m=selected, ready=!!$('profile').value, notesReady=!!$('notesFormat').value;
+  if(m.needs_organization){$('retranscribe').hidden=true;return;}
   $('process').hidden=!!m.prepared;
+  $('retranscribe').hidden=!m.raw;
   $('process').textContent=m.raw?'整理逐字稿':'轉錄並整理';
   $('cleanActions').hidden=!m.prepared;
   $('handoffClean').hidden=!m.prepared;
@@ -144,13 +154,14 @@ function updateActions() {
   $('importCleaned').hidden=!m.cleaned;
   $('review').hidden=!m.cleaned||!!m.reviewed;
   $('reviewedBadge').hidden=!m.reviewed;
+  $('notesOptions').hidden=!m.reviewed;
   $('handoffNotes').hidden=!m.reviewed;
   $('handoffNotes').disabled=!notesReady;
-  $('handoffNotes').title=notesReady?'':'會議記錄需要先選擇或建立自訂提示詞。';
+  $('handoffNotes').title='';
   $('importNotes').hidden=!m.reviewed;
-  $('actionHint').textContent=!m.prepared?'下一步：按「轉錄並整理」，產生 TXT／SRT。':m.cleaned&&!m.reviewed?'下一步：對照原始稿與清洗稿，按「已檢查，確認清洗稿」。':m.reviewed?(notesReady?'清洗稿已確認。會議記錄為選用；可準備或匯入會議記錄工作。':m.next_step||'清洗稿已確認，已完成。會議記錄為選用；需要時請先選擇或建立自訂提示詞。'):m.clean_handoff?'下一步：把剪貼簿裡的指令貼給你的 AI 助理，完成後按「匯入清洗稿」。':!ready?'下一步：先選清洗選項，再按「清洗」交給 AI 助理。不清洗、直接使用 TXT／SRT 也可以。':'下一步：按「清洗」交給 AI 助理；完成後按「匯入清洗稿」。不清洗、直接使用 TXT／SRT 也可以。';
+  $('actionHint').textContent=!m.prepared?'下一步：按「轉錄並整理」，產生 TXT／SRT。':m.cleaned&&!m.reviewed?'下一步：對照原始稿與清洗稿，按「已檢查，確認清洗稿」。':m.reviewed?'清洗稿已確認。會議記錄為選用；選格式後可準備交接。':m.clean_handoff?'下一步：把剪貼簿裡的指令貼給你的 AI 助理，完成後按「匯入清洗稿」。':!ready?'下一步：先選清洗選項，再按「清洗」交給 AI 助理。不清洗、直接使用 TXT／SRT 也可以。':'下一步：按「清洗」交給 AI 助理；完成後按「匯入清洗稿」。不清洗、直接使用 TXT／SRT 也可以。';
   document.querySelectorAll('.next-highlight').forEach(node=>node.classList.remove('next-highlight'));
-  const nextId=!m.prepared?'process':m.cleaned&&!m.reviewed?'review':m.reviewed?(notesReady?'handoffNotes':null):m.clean_handoff?'importJob':'handoffClean';
+  const nextId=!m.prepared?'process':m.cleaned&&!m.reviewed?'review':m.reviewed?'handoffNotes':m.clean_handoff?'importJob':'handoffClean';
   if(nextId&&!$(nextId).disabled) $(nextId).classList.add('next-highlight');
   if(m.prepared&&!m.cleaned&&agentConnection?.status!=='已接上') $('actionHint').textContent='先到「接上 AI 助理」設定，才能請助理清洗。也可直接使用 TXT／SRT。';
   for(const [id,done] of [['step1',true],['step2',m.prepared],['step3',m.cleaned],['step4',m.reviewed]]) $(id).classList.toggle('done',!!done);
@@ -174,6 +185,8 @@ async function choose(id) {
   $('welcomeImport').classList.toggle('next-highlight',!selected);
   renderMeetings();
   if(!selected) return;
+  $('notesFormat').value=notesFormats.some(item=>item.key===selected.notes_format)?selected.notes_format:'auto';
+  $('notesProfile').value=[...$('notesProfile').options].some(item=>item.value===selected.notes_profile)?selected.notes_profile:'';
   $('meetingTitle').textContent=selected.title;
   $('meetingStatus').textContent=selected.date+' · '+selected.status;
   $('meetingError').textContent=selected.error||''; $('meetingError').hidden=!selected.error;
@@ -233,6 +246,10 @@ async function loadEnvironment() {
   for(const profile of environment.profiles||[]) { const option=el('option',profile.label); option.value=profile.key; option.disabled=!profile.available; $('profile').append(option); }
   const own=(environment.profiles||[]).filter(p=>p.available&&p.key!=='builtin-proofread');
   $('profile').value=[...$('profile').options].some(o=>o.value===previous&&!o.disabled)?previous:(own.length?'':'builtin-proofread');
+  $('notesProfile').replaceChildren(el('option','不使用'));
+  $('notesProfile').firstChild.value='';
+  for(const profile of own) { const option=el('option',profile.label); option.value=profile.key; $('notesProfile').append(option); }
+  await loadNotesFormats();
   $('promptGuide').hidden=own.length>0;
   updateActions();
 }
@@ -319,8 +336,8 @@ async function loadJobs() {
   }
   for(const job of data.invalid||[]) $('jobs').append(el('p','無效工作：'+job.job_path+' · '+job.error,'inline-error'));
 }
-async function mutate(name,fields,success,{title='確認操作',message='確定要繼續嗎？',danger=false,refresh=true}={}) {
-  if(!await ask(title,message,{danger})) return null;
+async function mutate(name,fields,success,{title='確認操作',message='確定要繼續嗎？',danger=false,refresh=true,confirm=true}={}) {
+  if(confirm&&!await ask(title,message,{danger})) return null;
   const data=await action(name,fields);
   if(refresh) await loadMeetings(data.meeting?.id||selected?.id);
   if(['handoff','import_job','import_cleaned','import_notes','review'].includes(name)) await loadJobs().catch(()=>{});
@@ -347,7 +364,7 @@ async function copyHandoffInstruction() {
 }
 async function createHandoff(summary) {
   if(!selected||!await ask(summary?'準備會議記錄交接':'建立清洗工作',summary?'確認建立會議記錄工作？':'確認建立 LLM 清洗工作？')) return;
-  const data=await action('handoff',{folder:selected.id,profile:$('profile').value,summary});
+  const data=await action('handoff',{folder:selected.id,profile:summary?$('notesProfile').value:$('profile').value,summary,notes_format:summary?$('notesFormat').value:'auto'});
   await presentHandoff(data,summary);
 }
 async function presentHandoff(data,summary) {
@@ -382,10 +399,12 @@ async function saveEdit() {
   const data=await mutate('save_edit',fields,'人工訂正已儲存。',{title:'儲存人工訂正',message:'儲存後會保留舊版稿件。確認儲存嗎？'});
   if(data) { editDirty=false; closeDialog('editDialog'); await loadPreview(data.kind==='corrected'?'corrected':previewKind); }
 }
-async function startProcess() {
-  if(!selected||!await ask('開始轉錄','確認開始轉錄與預清洗？')) return;
+async function startProcess(retranscribe=false) {
+  if(!selected)return;
+  const warning=retranscribe?await action('retranscribe_warning',{folder:selected.id}):null;
+  if(!await ask(retranscribe?'重新轉錄':'開始轉錄',warning?.message||'確認開始轉錄與預清洗？',{yes:retranscribe?'備份並重新轉錄':'開始轉錄',danger:retranscribe}))return;
   notify('');
-  const data=await api('/api/process',{action:'process',folder:selected.id}); processId=data.id;
+  const data=await api('/api/process',{action:retranscribe?'retranscribe':'process',folder:selected.id}); processId=data.id;
   $('progressBar').hidden=false; $('progress').textContent='準備轉錄…'; syncBusy(); pollProcess();
 }
 async function pollProcess() {
@@ -410,6 +429,44 @@ function bind(id,fn) { $(id).addEventListener('click',()=>run(fn)); }
 $('closeNotice').addEventListener('click',()=>$('notice').hidden=true);
 $('meetingSearch').addEventListener('input',renderMeetings);
 $('profile').addEventListener('change',updateActions);
+async function rememberNotesOptions(){
+  if(!selected)return;
+  const data=await action('select_notes_options',{folder:selected.id,notes_format:$('notesFormat').value,profile:$('notesProfile').value});
+  selected=data.meeting; meetings=meetings.map(item=>item.id===selected.id?selected:item); updateActions();
+}
+$('notesFormat').addEventListener('change',()=>run(rememberNotesOptions));
+$('notesProfile').addEventListener('change',()=>run(rememberNotesOptions));
+bind('saveNotesFormat',async()=>{
+  const current=notesFormats.find(item=>item.key===$('notesFormat').value);
+  const editable=current&&!current.built_in;
+  notesFormatMode=editable?'update':'create'; notesFormatOriginal=editable?current.key:''; notesKeyEdited=false; notesKeySynced=true; notesKeyRequest++;
+  const draft=await action('suggest_notes_format',{selected:$('notesFormat').value,mode:notesFormatMode,edit_key:notesFormatOriginal});
+  $('notesFormatTitle').textContent=editable?'編輯會議記錄格式':'新增會議記錄格式';
+  $('notesFormatKey').value=draft.key; $('notesFormatLabel').value=draft.name;
+  $('notesFormatDescription').value=draft.description; $('notesFormatAdvanced').open=false;
+  openDialog('notesFormatDialog');
+});
+$('notesFormatLabel').addEventListener('input',async()=>{
+  if(notesFormatMode==='update'||notesKeyEdited)return;
+  notesKeySynced=false;
+  const request=++notesKeyRequest, name=$('notesFormatLabel').value;
+  try { const value=await action('normalize_notes_format_key',{value:name,original_key:notesFormatOriginal});
+    if(request===notesKeyRequest&&!notesKeyEdited) { $('notesFormatKey').value=value.key; notesKeySynced=true; }
+  } catch(e) { if(request===notesKeyRequest) $('notesFormatKey').value=''; }
+});
+$('notesFormatKey').addEventListener('input',()=>{notesKeyEdited=true;notesKeySynced=true;notesKeyRequest++;});
+bind('submitNotesFormat',async()=>{
+  const label=$('notesFormatLabel').value.trim();
+  const key=notesFormatMode==='update'||notesKeyEdited||notesKeySynced?$('notesFormatKey').value.trim():'';
+  const result=await action('save_notes_format',{key,label,description:$('notesFormatDescription').value.trim(),mode:notesFormatMode,original_key:notesFormatOriginal||undefined});
+  closeDialog('notesFormatDialog'); await loadNotesFormats(result.format.key); await rememberNotesOptions(); notify('會議記錄格式已儲存。','success');
+});
+bind('deleteNotesFormat',async()=>{
+  const current=notesFormats.find(item=>item.key===$('notesFormat').value);
+  if(!current||current.built_in)throw new Error('請先選一份自訂格式。');
+  if(!await ask('刪除自訂格式','確認刪除「'+current.label+'」？',{danger:true,yes:'刪除'}))return;
+  await action('delete_notes_format',{key:current.key}); await loadNotesFormats('auto'); await rememberNotesOptions(); notify('自訂格式已刪除。','success');
+});
 $('archive').addEventListener('change',()=>run(loadJobs));
 $('editFields').addEventListener('input',()=>{editDirty=true;updateWordCount();});
 for(const button of document.querySelectorAll('#kinds button')) button.addEventListener('click',()=>run(()=>loadPreview(button.dataset.kind)));
@@ -472,7 +529,9 @@ bind('startAudio',async()=>{
   await loadMeetings(data.meeting.id);
 });
 bind('revealAudio',()=>selected&&api('/api/audio/reveal',{folder:selected.id}));
-bind('process',startProcess);
+bind('process',()=>startProcess());
+bind('retranscribe',()=>startProcess(true));
+bind('deleteMeeting',async()=>{if(!selected)return;const name=selected.title,id=selected.id;if(!await ask('刪除會議','確定刪除「'+name+'」？會刪除這場會議資料夾內的音檔副本、逐字稿、訂正稿、清洗稿、備份和筆記。無法復原。',{danger:true,yes:'刪除會議'}))return;await action('delete_meeting',{folder:id});selected=null;await loadMeetings();notify('已刪除「'+name+'」。','success');});
 $('cancelProcess').addEventListener('click',async()=>{if(!processId)return;if(await ask('取消轉錄','目前的轉錄會停止。確認取消？',{danger:true,yes:'取消轉錄'})) { await api('/api/process/'+processId+'/cancel',{});$('progress').textContent='正在取消轉錄…'; }});
 bind('handoffClean',()=>createHandoff(false));
 bind('importJob',()=>selected&&mutate('import_job',{folder:selected.id},'清洗稿已匯入。請對照預清洗稿，確認內容保真。',{title:'匯入清洗稿',message:'確認匯入 outbox 清洗工作結果？'}));
@@ -486,7 +545,7 @@ bind('handoffDone',()=>closeDialog('handoffDialog'));
 bind('importNotes',()=>selected&&mutate('import_notes',{folder:selected.id},'會議記錄草稿已匯入，尚未發布到 Notion。',{title:'匯入會議記錄',message:'確認匯入會議記錄草稿？此操作不會發布到 Notion。'}));
 bind('edit',editPreview);bind('saveEdit',saveEdit);
 bind('saveSettings',async()=>{const name=$('model').value;if(setup?.frozen&&!setup.models[name]?.downloaded){if(!await ask('下載模型','這個模型尚未下載。要先下載並驗證，再切換設定嗎？',{yes:'下載'}))return;wizardMode='settings';wizardModel=name;showWizard(3);if(setup.models[name]?.present){$('wizardDownloadText').textContent='正在驗證模型，請稍候…';await api('/api/model/verify',{model:name});pollModelDownload();}else await startModelDownload();return;}await saveCurrentSettings();});
-async function saveCurrentSettings(){const data=await mutate('settings',{settings:{output_root:$('outputRoot').value,whisper_root:$('whisperRoot').value,model:$('model').value,language:$('language').value,threads:Number($('threads').value),accelerator:$('accelerator').value}},'設定已儲存，會議清單已更新。',{title:'儲存設定',message:'確認儲存設定並切換會議資料根目錄？'});if(data){closeDialog('settingsDialog');await loadEnvironment();}}
+async function saveCurrentSettings(){const changed=(await action('settings_root_changed',{output_root:$('outputRoot').value})).changed;const data=await mutate('settings',{settings:{output_root:$('outputRoot').value,whisper_root:$('whisperRoot').value,model:$('model').value,language:$('language').value,threads:Number($('threads').value),accelerator:$('accelerator').value}},'設定已儲存，會議清單已更新。',changed?{title:'切換會議資料夾',message:'要切換會議資料夾嗎？清單會顯示新位置的會議，原本的檔案不會搬動。'}:{confirm:false});if(data){closeDialog('settingsDialog');await loadEnvironment();}}
 bind('deleteModel',async()=>{const name=$('model').value;if(name===environment.settings.model)throw new Error('目前使用中的模型不能刪除。');if(!setup.models[name]?.downloaded)return;if(!await ask('刪除模型','要刪除已下載的 '+name+' 模型嗎？',{danger:true,yes:'刪除'}))return;await api('/api/model/delete',{model:name});setup=await api('/api/setup');await loadEnvironment();notify('模型已刪除。','success');});
 $('openLogs').addEventListener('click',async()=>{try{await api('/api/open-logs',{});}catch(e){notify(e.message,'error');}});
 $('editDialog').addEventListener('cancel',event=>{if(editDirty){event.preventDefault();ask('放棄修改','尚未儲存的訂正會遺失。確認放棄？',{danger:true,yes:'放棄修改'}).then(ok=>{if(ok){editDirty=false;closeDialog('editDialog');}});}});
@@ -495,6 +554,7 @@ $('editDialog').addEventListener('close',()=>{editDirty=false;});
 document.addEventListener('keydown',event=>{const mod=event.metaKey||event.ctrlKey;if(mod&&event.key.toLowerCase()==='o'){event.preventDefault();if(!busy&&!processId)openDialog('importDialog');}else if(mod&&event.key===','){event.preventDefault();if(!busy&&!processId)run(async()=>{await refreshSetup();await loadEnvironment();openDialog('settingsDialog');pollGpu();});}else if(mod&&event.key.toLowerCase()==='s'&&$('editDialog').open){event.preventDefault();run(saveEdit);}});
 function showWizard(page){wizardPage=page;$('wizard').hidden=false;for(const [i,id] of ['wizardWelcome','wizardModels','wizardFolder','wizardDownload','wizardDone','wizardAgent'].entries())$(id).hidden=i!==page;$('wizardStep').textContent=wizardMode==='first'?(page===1?'進階模型':'第 '+({0:1,2:2,3:3,4:4,5:5}[page])+' 步，共 5 步'):'下載模型';$('wizardTitle').textContent=['歡迎使用 Meeting Desk','選擇辨識模型','選擇會議資料夾','下載辨識模型','轉錄準備完成','接上 AI 助理'][page];$('wizardBack').hidden=page===0||page>=3;$('wizardSkipAgent').hidden=page!==5;$('wizardNext').hidden=page===3;$('wizardNext').textContent=page===5?'完成，開始使用':page===2?'開始下載':'下一步';if(page===5)loadAgentConnection().catch(e=>notify(e.message,'error'));}
 function formatSize(bytes){return bytes>=1000000000?(bytes/1000000000).toFixed(2)+' GB':(bytes/1000000).toFixed(0)+' MB';}
+$('wizardGpuYes').addEventListener('change',()=>{$('wizardGpuChoiceText').textContent=$('wizardGpuYes').checked?'✓ 已選擇下載 GPU 加速套件':'下載 GPU 加速套件（尚未勾選）';});
 function selectedWizardModel(){return document.querySelector('input[name="wizardModel"]:checked')?.value||'medium';}
 document.querySelectorAll('input[name="wizardModel"]').forEach(radio=>radio.addEventListener('change',()=>{wizardModelChosen=true;wizardModel=selectedWizardModel();}));
 async function refreshSetup(){setup=await api('/api/setup');$('wizardGpuOffer').hidden=!setup.gpu?.offer; const preferred=setup.recommended_model||'medium'; if(!wizardModelChosen){document.querySelector('input[name="wizardModel"][value="'+preferred+'"]').checked=true;wizardModel=preferred;} $('wizardFree').textContent=formatSize(setup.free);for(const name of ['small','medium']){const spec=setup.models[name];const radio=document.querySelector('input[name="wizardModel"][value="'+name+'"]');radio.disabled=!spec.downloaded&&!spec.enough_space;$(name+'Space').textContent=spec.downloaded?'已下載':spec.enough_space?'需要約 '+formatSize(spec.size*1.1)+' 可用空間':'空間不足，請先清出約 '+formatSize(spec.size*1.1-setup.free); if(name==='medium'&&setup.windows&&!setup.gpu?.detected)$(name+'Space').textContent+='。沒有顯卡加速，轉錄會明顯變慢'; const label=radio.closest('label').querySelector('strong'); label.textContent=name+(name===preferred?'：建議':'');}}
@@ -529,7 +589,7 @@ function renderGpu(){
 async function pollGpu(){
   if(gpuPollTimer){clearTimeout(gpuPollTimer);gpuPollTimer=null;}
   const state=await api('/api/gpu/status');
-  $('gpuPackageStatus').textContent='套件狀態：'+(state.status==='downloading'||state.status==='extracting'?state.status==='extracting'?'正在解壓':'下載中 '+Math.round(100*(state.downloaded||0)/(state.total||1))+'%':state.package_status);
+  $('gpuPackageStatus').textContent='套件狀態：'+(['downloading','extracting'].includes(state.status)?state.status==='extracting'?'正在解壓':'下載中 '+Math.round(100*(state.downloaded||0)/(state.total||1))+'%':state.partial_bytes?'已下載一部分（'+formatSize(state.partial_bytes)+'），可按「下載套件」續傳':state.package_status);
   $('gpuProgress').hidden=!['downloading','extracting'].includes(state.status); $('gpuProgress').value=Math.round(100*(state.downloaded||0)/(state.total||1));
   $('downloadGpu').disabled=['downloading','extracting'].includes(state.status)||!environment?.gpu?.detected||state.package_status==='已安裝';
   $('cancelGpu').hidden=!['downloading','extracting'].includes(state.status);

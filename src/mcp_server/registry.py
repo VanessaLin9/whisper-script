@@ -10,7 +10,8 @@ from typing import Any, Iterable
 from src.desktop.service import ACTION_REGISTRY
 
 ALLOWED_ACTIONS = (
-    "help", "environment", "list", "list_jobs", "preview",
+    "help", "environment", "list", "list_jobs", "preview", "list_notes_formats",
+    "suggest_notes_format", "normalize_notes_format_key", "save_notes_format", "delete_notes_format",
     "handoff", "import_cleaned", "import_job", "import_notes",
 )
 
@@ -19,6 +20,8 @@ _WRITE_TEXT = {
     "import_cleaned": "會寫入或更新會議清洗稿與狀態。",
     "import_job": "會匯入 outbox 清洗結果、更新清洗稿並封存工作。",
     "import_notes": "會寫入會議記錄 coverage／草稿檔並封存工作。",
+    "save_notes_format": "會儲存本機自訂格式。",
+    "delete_notes_format": "會刪除本機自訂格式。",
 }
 
 # These values describe the actual service behaviour, not merely whether the
@@ -29,6 +32,11 @@ _ANNOTATIONS = {
     "list": (True, False, True),
     "list_jobs": (True, False, True),
     "preview": (True, False, True),
+    "list_notes_formats": (True, False, True),
+    "suggest_notes_format": (True, False, True),
+    "normalize_notes_format_key": (True, False, True),
+    "save_notes_format": (False, False, True),
+    "delete_notes_format": (False, True, False),
     "handoff": (False, False, True),
     "import_cleaned": (False, True, False),
     "import_job": (False, True, False),

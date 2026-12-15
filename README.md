@@ -2,6 +2,8 @@
 
 匯入音檔，在自己的電腦完成轉錄、訂正與會議整理。
 
+Mac 使用者可直接貼給 AI 助理：「請幫我安裝 Meeting Desk：https://github.com/VanessaLin9/whisper-script ，照 repo 的 docs/agent-guide.md〈Mac 安裝（由 agent 執行）〉做；需要我操作系統視窗時先告訴我。」詳見[Mac 安裝說明](docs/agent-guide.md#mac-安裝由-agent-執行)。
+
 ## 下載
 
 - [下載 Windows 安裝檔](https://github.com/VanessaLin9/whisper-script/releases/latest/download/MeetingDesk-Setup-win64.exe)
@@ -19,7 +21,7 @@ Meeting Desk 可匯入本機音檔，以 whisper.cpp 在本機轉錄，產生逐
 
 ## 系統需求
 
-Windows 10／11 64 位元。建議至少 8 GB 記憶體與 4 GB 可用硬碟空間；偵測到 NVIDIA 顯卡時建議 medium 模型，否則建議 small。首次開啟需要網路下載模型。Mac 目前請依[開發者說明](docs/development.md)安裝。
+Windows 10／11 64 位元。建議至少 8 GB 記憶體與 4 GB 可用硬碟空間；偵測到 NVIDIA 顯卡時建議 medium 模型，否則建議 small。首次開啟需要網路下載模型。Mac 可請 AI 助理依[Mac 安裝說明](docs/agent-guide.md#mac-安裝由-agent-執行)安裝。
 
 Windows 有 NVIDIA 顯卡但 GPU 套件未安裝、下載中或損毀時，助理會呼叫 `open_settings(section=gpu)`，再請你按畫面亮起來的地方；套件已安裝就直接開始轉錄，不用打開設定頁。沒有 NVIDIA 時直接選 small，Mac 選 medium 並自動使用 Metal，也不用打開 GPU 設定頁。套件從 [whisper.cpp 官方 GitHub release](https://github.com/ggml-org/whisper.cpp)直接下載，Meeting Desk 不重新包裝或散布。套件含 NVIDIA CUDA runtime、cuBLAS、NVRTC 的 `cudart64_12.dll`、`cublas64_12.dll`、`cublasLt64_12.dll`、`nvrtc64_120_0.dll`、`nvrtc-builtins64_124.dll`，均屬 [NVIDIA CUDA Toolkit EULA](https://docs.nvidia.com/cuda/eula/index.html) Attachment A 可再散布元件。需要 NVIDIA 驅動 551.61 以上，不需安裝 CUDA Toolkit。未下載或 GPU 執行失敗時會用安裝檔內建的 CPU 版轉錄。
 
@@ -42,6 +44,10 @@ Windows 有 NVIDIA 顯卡但 GPU 套件未安裝、下載中或損毀時，助�
 
 GPU 套件來自 whisper.cpp 官方 release，下載約 736 MB、解壓後約 1.3 GB，下載前約需 2.1 GB 可用空間。套件位於 `%LOCALAPPDATA%\WhisperScript\accelerators\cuda\b5907\`，可在「環境與設定」下載或移除；轉錄中或下載中不能移除。下載可續傳，完成會核對 SHA-256，不需另外安裝 CUDA Toolkit。
 
+第一次使用 GPU 時，開始約需 1 分鐘準備；畫面會顯示「準備中」，等進度較穩定後才顯示剩餘時間。下載套件中途取消時，已下載的部分會保留，可按「下載套件」續傳。
+
+在既有會議按「用目前模型重新轉錄」，Meeting Desk 會先把舊逐字稿、時間軸、預清洗稿、訂正稿及清洗稿備份到該會議的「轉錄前備份」，再重新產生逐字稿；新稿要重新清洗及確認。按「刪除會議」會刪掉該會議資料夾及其中的音檔副本、稿件、備份與筆記，操作前會再次確認。
+
 ## 安裝與啟動
 
 1. 從上方連結下載安裝檔並執行。第一版沒有程式碼簽章；若 SmartScreen 顯示「Windows 已保護您的電腦」，請先核對雜湊，再按「其他資訊」→「仍要執行」。
@@ -60,7 +66,7 @@ Get-FileHash .\MeetingDesk-Setup-win64.exe -Algorithm SHA256
 
 ## 提示詞與 AI 助理
 
-安裝版不附任何個人提示詞，但內建「不用提示詞／只順一次」校字選項。轉錄完成後可直接按「清洗」交給 AI 助理；不清洗、直接使用 TXT／SRT 也可以。在工作台的「提示詞」頁，可用通用範例開始、從舊電腦匯入、開啟資料夾自行新增 Markdown，也可匯出後搬到新電腦。建立範例後請依自己的需求改寫並重新整理清單。詳見[操作指南](docs/agent-guide.md)。
+安裝版不附任何個人提示詞，但內建「不用提示詞／只順一次」校字選項。會議記錄另選格式，預設由 agent 依內容整理；背景提示詞可留空，只有專有名詞或團隊習慣等額外背景才需要選用。轉錄完成後可直接按「清洗」交給 AI 助理；不清洗、直接使用 TXT／SRT 也可以。在工作台的「提示詞」頁，可用通用範例開始、從舊電腦匯入、開啟資料夾自行新增 Markdown，也可匯出後搬到新電腦。建立範例後請依自己的需求改寫並重新整理清單。詳見[操作指南](docs/agent-guide.md)。
 
 ## 常見問題
 
