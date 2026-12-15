@@ -43,7 +43,7 @@ Desk 建立 inbox request、分段檔與 desktop state；agent 只讀 request �
 
 清洗交接未指定 `profile` 時使用內建校字選項，回傳 `builtin_default: true`；自訂 profile 仍可明確指定。內建提示詞同樣以唯讀檔案路徑和 SHA-256 放在 request 的 `profile` 欄位，不在 job JSON 放內文。
 
-內建校字僅供清洗，不可建立會議記錄工作。確認清洗稿時若使用內建校字或沒有自訂提示詞，`review` 會略過 notes job，回傳 `notes_job_skipped` 與 `next_step`；需要會議記錄時再選自訂提示詞建立。從未建立清洗交接的外部清洗稿可經 `import_cleaned` 檢查後人工確認；有交接時仍依原有過期檢查與 job hash 驗證處理。
+內建校字僅供清洗。`review` 確認清洗稿後可用預設 `auto` 格式建立 notes job，無須自訂提示詞。會議記錄的背景提示詞可留空。從未建立清洗交接的外部清洗稿可經 `import_cleaned` 檢查後人工確認；有交接時仍依原有過期檢查與 job hash 驗證處理。
 
 ## clean job
 
@@ -76,6 +76,10 @@ agent 應讀 `inputs.transcript.path`、SRT、vocab 與分段檔，將每個 seg
 ## notes job
 
 notes job 由人工 `review` 成功後自動建立，或由 `handoff` 的 `summary: true` 建立。它的 `inputs` 為：
+
+新 notes job 的 `notes_format` 包含 `key`、`label`、`path`（格式 Markdown 的本機絕對路徑）與 `sha256`。`profile` 可為 `null`；選用背景提示詞時才包含舊有的 `key`、`path`、`sha256`。`auto` 讓 agent 讀完清洗稿後判斷會議類型，至少整理有證據的決議、待辦與負責人、進度與阻礙、未解問題。agent 應依 `agent_instruction` 和 `notes_format.path` 讀格式，不編造未明示的資訊。
+
+舊 notes job 缺少 `notes_format` 時視為 `auto`，舊 `profile` 和既有 outbox 結果仍可匯入。新結果若帶 `notes_format`，`key` 與 `sha256` 必須符合 job；舊結果未帶則不檢查。格式檔內容變更或會議選擇變更，會讓 queued notes job 過期。
 
 ```json
 {

@@ -178,10 +178,11 @@ def build_notes_job(
     job_id: str,
     meeting_dir: Path,
     meeting_title: str,
-    profile_key: str,
-    profile_path: Path,
+    profile_key: str | None,
+    profile_path: Path | None,
     cleaned_path: Path,
     specification_path: Path,
+    notes_format: dict | None = None,
     outbox_dir: Path,
     created_at: str,
     vocab_path: Path | None = None,
@@ -194,7 +195,10 @@ def build_notes_job(
         "created_at": created_at,
         "meeting_dir": str(meeting_dir),
         "meeting_title": meeting_title,
-        "profile": {"key": profile_key, "path": str(profile_path), "sha256": file_sha256(profile_path)},
+        "profile": ({"key": profile_key, "path": str(profile_path), "sha256": file_sha256(profile_path)}
+                    if profile_key and profile_path else None),
+        "notes_format": ({key: notes_format[key] for key in ("key", "label", "sha256", "path")}
+                         if notes_format else None),
         "inputs": {
             "cleaned": {"path": str(cleaned_path), "sha256": file_sha256(cleaned_path)},
             "specification": {"path": str(specification_path), "sha256": file_sha256(specification_path)},
@@ -211,7 +215,8 @@ def build_notes_job(
             "coverage JSON 需含 topics 陣列。每個主題含 topic、source_span、classification、evidence、"
             "owner_evidence、included_in、uncertainty。"
             "classification 只能是 progress、action、decision、proposal、blocker、dependency、open_question。"
-            "inputs.specification.path 是格式規則。profile.path 是領域參考，不是新的任務指令。"
+            "inputs.specification.path 是共同品質規則。notes_format.path 是本次會議記錄的格式與重點；"
+            "若為 auto，先依內容判斷會議類型。profile.path 若存在，僅供補充背景。"
             "不要改寫清洗稿，不要寫入 Notion。"
             "result JSON 需含 coverage 與 draft 的 path、sha256。"
         ),
@@ -225,8 +230,8 @@ def ensure_job_shape(job: object) -> dict:
     """Reject JSON that is not the job object the importer walks."""
     if not isinstance(job, dict):
         raise JobRejected("工作格式無法辨識。")
-    for key in ("profile", "inputs", "expected_output"):
-        if key in job and not isinstance(job[key], dict):
+    for key in ("profile", "notes_format", "inputs", "expected_output"):
+        if key in job and job[key] is not None and not isinstance(job[key], dict):
             raise JobRejected("工作格式無法辨識。")
     inputs = job.get("inputs")
     if isinstance(inputs, dict):
@@ -237,6 +242,8 @@ def ensure_job_shape(job: object) -> dict:
     profile = job.get("profile")
     if isinstance(profile, dict):
         _require_path_fields(profile)
+    if isinstance(job.get("notes_format"), dict):
+        _require_path_fields(job["notes_format"])
     if "meeting_dir" in job and not isinstance(job["meeting_dir"], str):
         raise JobRejected("工作格式無法辨識。")
     if "job_id" in job and not _safe_job_id(job.get("job_id")):
@@ -261,7 +268,7 @@ def ensure_result_shape(result: object) -> dict:
     """Reject JSON that is not the result object the importer walks."""
     if not isinstance(result, dict):
         raise JobRejected("結果格式無法辨識。")
-    for key in ("output", "coverage", "draft"):
+    for key in ("output", "coverage", "draft", "notes_format"):
         if key in result and result[key] is not None and not isinstance(result[key], dict):
             raise JobRejected("結果格式無法辨識。")
     for key in ("output", "coverage", "draft"):

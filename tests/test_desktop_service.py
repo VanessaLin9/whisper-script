@@ -15,6 +15,7 @@ from unittest.mock import patch
 
 from src.common.cancellation import CancellationController, OperationCancelled
 from src.desktop.service import ACTION_REGISTRY, HANDLERS, DesktopService, DuplicateImportError, digest, dispatch, meeting_lock, public_error, read_json
+from src.desktop.jobs import contract_digest
 from src.output_manager import SourceKind
 from src.output_manager.types import WorkspaceError, WorkspaceStage
 from src.platform_support import find_executable as real_find_executable
@@ -146,11 +147,11 @@ class DesktopTests(unittest.TestCase):
         self.service.import_job(str(folder))
         result = self.service.review(str(folder))
         self.assertTrue(result["meeting"]["reviewed"])
-        self.assertTrue(result["notes_job_skipped"])
+        self.assertFalse(result["notes_job_skipped"])
         self.assertFalse(result["notes_job_error"])
-        self.assertIn("已完成", result["next_step"])
+        self.assertIn("會議記錄工作已建立", result["next_step"])
         self.assertFalse(read_json(folder / "desktop_state.json").get("error"))
-        self.assertFalse(read_json(folder / "desktop_state.json").get("handoffs", {}).get("notes"))
+        self.assertTrue(read_json(folder / "desktop_state.json").get("handoffs", {}).get("notes"))
 
     def test_legacy_reviewed_builtin_error_is_hidden_without_rewriting_state(self):
         folder = self.prepared()
@@ -170,7 +171,7 @@ class DesktopTests(unittest.TestCase):
         for meeting in (self.service.row(folder), dispatch(self.service, {"action": "list"})["meetings"][0]):
             self.assertTrue(meeting["reviewed"])
             self.assertEqual(meeting["error"], "")
-            self.assertIn("清洗稿已確認，已完成", meeting["next_step"])
+            self.assertIn("選擇格式", meeting["next_step"])
         self.assertEqual(state_path.read_bytes(), before)
 
         state["profile"] = ""
@@ -236,26 +237,143 @@ class DesktopTests(unittest.TestCase):
         source.write_text(self.service.paths(folder)["prepared"].read_text(encoding="utf-8"), encoding="utf-8")
         self.service.import_cleaned(str(folder), str(source))
         result = self.service.review(str(folder))
-        self.assertTrue(result["notes_job_skipped"])
+        self.assertFalse(result["notes_job_skipped"])
         self.assertFalse(result["notes_job_error"])
         self.assertTrue(result["meeting"]["reviewed"])
-        self.assertFalse(read_json(folder / "desktop_state.json").get("handoffs", {}).get("notes"))
+        self.assertTrue(read_json(folder / "desktop_state.json").get("handoffs", {}).get("notes"))
         self.assertTrue(self.service.handoff(str(folder), "test", summary=True)["job_id"])
 
-    def test_builtin_cannot_create_notes_job_even_with_custom_profiles(self):
+    def test_builtin_clean_can_create_notes_without_background(self):
         folder = self.prepared()
         packet = self.service.handoff(str(folder), "builtin-proofread")
         body = self.service.paths(folder)["prepared"].read_text(encoding="utf-8")
         self.write_outbox(packet, body)
         self.service.import_job(str(folder))
         result = self.service.review(str(folder))
-        self.assertTrue(result["notes_job_skipped"])
-        with self.assertRaisesRegex(ValueError, "自訂提示詞"):
-            self.service.handoff(str(folder), "builtin-proofread", summary=True)
-        with self.assertRaisesRegex(ValueError, "自訂提示詞"):
-            self.service.handoff(str(folder), summary=True)
-        self.assertFalse(read_json(folder / "desktop_state.json").get("handoffs", {}).get("notes"))
-        self.assertTrue(self.service.handoff(str(folder), "test", summary=True)["job_id"])
+        self.assertFalse(result["notes_job_skipped"])
+        job = read_json(Path(result["notes_job"]["path"]))
+        self.assertIsNone(job["profile"])
+        self.assertEqual(job["notes_format"]["key"], "auto")
+        self.assertIn("會議記錄格式", result["notes_job"]["agent_instruction"])
+        self.assertTrue(self.service.handoff(str(folder), "builtin-proofread", summary=True)["deduplicated"])
+        coverage = Path(job["expected_output"]["coverage_path"])
+        draft = Path(job["expected_output"]["draft_path"])
+        coverage.parent.mkdir(parents=True, exist_ok=True)
+        coverage.write_text(json.dumps({"topics": [{
+            "topic": "示範議題", "source_span": "開頭", "classification": "progress",
+            "evidence": body, "owner_evidence": "", "included_in": "進度", "uncertainty": "",
+        }]}), encoding="utf-8")
+        draft.write_text("# 會議記錄\n示範議題。\n", encoding="utf-8")
+        Path(job["expected_output"]["result_path"]).write_text(json.dumps({
+            "schema_version": 1, "job_id": job["job_id"], "stage": "notes", "status": "done",
+            "coverage": {"path": str(coverage), "sha256": digest(coverage)},
+            "draft": {"path": str(draft), "sha256": digest(draft)},
+        }), encoding="utf-8")
+        self.assertTrue(Path(self.service.import_notes(str(folder))["draft_path"]).is_file())
+
+    def test_legacy_state_profile_still_supplies_notes_background(self):
+        folder = self.prepared()
+        source = self.home / "clean.txt"
+        source.write_text(self.service.paths(folder)["prepared"].read_text(encoding="utf-8"), encoding="utf-8")
+        self.service.import_cleaned(str(folder), str(source))
+        path = folder / "desktop_state.json"
+        state = read_json(path)
+        state["profile"] = "test"
+        state.pop("notes_profile", None)
+        path.write_text(json.dumps(state), encoding="utf-8")
+        job = read_json(Path(self.service.review(str(folder))["notes_job"]["path"]))
+        self.assertEqual(job["profile"]["key"], "test")
+
+    def test_notes_formats_and_custom_path_safety(self):
+        formats = dispatch(self.service, {"action": "list_notes_formats"})["formats"]
+        self.assertEqual([item["key"] for item in formats[:5]],
+                         ["auto", "standup", "decision", "interview", "one-on-one"])
+        self.assertTrue(all(item["built_in"] and Path(item["path"]).is_file() for item in formats[:5]))
+        saved = dispatch(self.service, {"action": "save_notes_format", "key": "team-sync",
+                                        "label": "示範格式", "description": "## 待辦\n只記明確事項。"})["format"]
+        self.assertFalse(saved["built_in"])
+        self.assertTrue(Path(saved["path"]).is_file())
+        updated = self.service.save_notes_format("team-sync", "新名稱", "## 決議\n不可編造。")["format"]
+        self.assertNotEqual(updated["sha256"], saved["sha256"])
+        for key in ("../escape", "auto", "team/sync", "CON", "has space"):
+            normalized = self.service.save_notes_format(key, "名稱", "內容", mode="create")["format"]
+            self.assertFalse(normalized["built_in"])
+            self.assertNotEqual(normalized["key"], "auto")
+        with self.assertRaises(ValueError):
+            self.service.delete_notes_format("auto")
+        self.assertTrue(self.service.delete_notes_format("team-sync")["deleted"])
+        self.assertFalse(Path(saved["path"]).exists())
+
+    def test_notes_format_suggestions_and_safe_save(self):
+        suggest = self.service.suggest_notes_format("auto")
+        self.assertEqual(suggest["name"], "我的格式")
+        self.assertEqual(suggest["key"], "format-1")
+        self.assertIn("## 待辦", suggest["description"])
+        self.assertIn("不可編造", suggest["description"])
+        first = self.service.save_notes_format("", suggest["name"], suggest["description"], mode="create")["format"]
+        self.assertEqual(first["key"], "format-1")
+        self.assertEqual(self.service.suggest_notes_format("standup")["name"], "我的格式 2")
+        standup = self.service.suggest_notes_format("standup")
+        self.assertIn("## 已完成與進度", standup["description"])
+        self.assertFalse(standup["description"].startswith("# "))
+        decision = self.service.suggest_notes_format("decision")
+        self.assertIn("## 討論與選項", decision["description"])
+        self.assertFalse(decision["description"].startswith("# "))
+        self.assertEqual(standup["key"], "format-2")
+        self.assertEqual(self.service.normalize_notes_format_key("Team Sync!")["key"], "team-sync")
+        self.assertEqual(self.service.normalize_notes_format_key("中文名稱")["key"], "format-2")
+        self.assertEqual(self.service.normalize_notes_format_key("我的格式 2")["key"], "format-2")
+        self.assertLessEqual(len(self.service.normalize_notes_format_key("1" * 80)["key"]), 64)
+        second = self.service.save_notes_format("auto", "Other", "Second", mode="create")["format"]
+        self.assertNotEqual(second["key"], "auto")
+        duplicate = self.service.save_notes_format(first["key"], "Third", "Third", mode="create")["format"]
+        self.assertEqual(duplicate["key"], "format-2")
+        self.assertEqual(self.service.normalize_notes_format_key("我的格式 3")["key"], "format-3")
+        self.assertEqual(self.service.normalize_notes_format_key("Team Sync!")["key"], "team-sync")
+        self.service.save_notes_format("team-sync", "Team Sync", "Notes", mode="create")
+        self.assertEqual(self.service.normalize_notes_format_key("Team Sync!")["key"], "team-sync-2")
+        self.assertEqual(self.service.save_notes_format("team-sync", "Again", "Notes", mode="create")["format"]["key"], "team-sync-2")
+        self.assertIn("我的格式", Path(first["path"]).read_text(encoding="utf-8"))
+        edit_draft = self.service.suggest_notes_format(mode="update", edit_key=first["key"])
+        self.assertEqual(edit_draft["name"], "我的格式")
+        self.assertEqual(edit_draft["key"], first["key"])
+        self.assertEqual(edit_draft["description"], first["description"])
+        self.assertEqual(self.service.suggest_notes_format(first["key"])["description"], first["description"])
+        custom = self.service.save_notes_format("custom-agenda", "自訂議程", "## 自訂段落\n整理有證據的內容。", mode="create")["format"]
+        custom_draft = self.service.suggest_notes_format(custom["key"])
+        self.assertIn("## 自訂段落", custom_draft["description"])
+        self.assertFalse(custom_draft["description"].startswith("# "))
+        self.assertEqual(custom_draft["description"], "## 自訂段落\n整理有證據的內容。")
+        name_only = self.service.save_notes_format(edit_draft["key"], "新格式名稱", edit_draft["description"],
+                                                   mode="update", original_key=first["key"])["format"]
+        self.assertEqual(name_only["key"], first["key"])
+        self.assertEqual(self.service.save_notes_format("", "再改名稱", "Notes", mode="update",
+                                                       original_key=first["key"])["format"]["key"], first["key"])
+        conflict = self.service.save_notes_format(second["key"], "Conflict", "Safe", mode="update",
+                                                   original_key=duplicate["key"])["format"]
+        self.assertNotEqual(conflict["key"], second["key"])
+        self.assertIn("Second", Path(second["path"]).read_text(encoding="utf-8"))
+        renamed = self.service.save_notes_format("New Name!", "Renamed", "Changed", mode="update",
+                                                 original_key=first["key"])["format"]
+        self.assertEqual(renamed["key"], "new-name")
+        self.assertFalse(Path(first["path"]).exists())
+        self.assertIn("new-name", [item["key"] for item in self.service.list_notes_formats()["formats"]])
+
+    def test_format_selection_stales_queued_notes_and_rebuilds(self):
+        folder = self.prepared()
+        source = self.home / "clean.txt"
+        source.write_text(self.service.paths(folder)["prepared"].read_text(encoding="utf-8"), encoding="utf-8")
+        self.service.import_cleaned(str(folder), str(source))
+        first = self.service.review(str(folder))["notes_job"]
+        self.assertEqual(read_json(Path(first["path"]))["notes_format"]["key"], "auto")
+        self.service.select_notes_options(str(folder), "standup")
+        rows = self.service.list_jobs(stage="notes")["jobs"]
+        self.assertIn("notes_format", rows[0]["stale_reasons"])
+        second = self.service.handoff(str(folder), "", summary=True, notes_format="standup")
+        self.assertNotEqual(first["job_id"], second["job_id"])
+        self.assertEqual(read_json(Path(second["path"]))["notes_format"]["key"], "standup")
+        self.assertEqual(read_json(folder / "desktop_state.json")["notes_format"], "standup")
+        self.assertEqual(read_json(self.root / ".llm_jobs" / "archive" / Path(first["path"]).name)["status"], "stale")
 
     def test_builtin_remains_selectable_with_custom_profiles(self):
         folder = self.add()
@@ -298,7 +416,7 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual(set(listed), {"help", "environment", "agent_connection", "settings", "list", "list_jobs", "inspect",
                                        "import", "process", "handoff", "import_cleaned", "import_job",
                                        "import_notes", "review", "preview", "rename", "save_edit", "select_raw", "prompts_info",
-                                       "export_prompts", "import_prompts", "create_prompt_template", "open_prompts_dir"})
+                                       "export_prompts", "import_prompts", "create_prompt_template", "open_prompts_dir", "list_notes_formats", "suggest_notes_format", "normalize_notes_format_key", "save_notes_format", "delete_notes_format", "select_notes_options"})
 
     def test_prompt_actions_and_immediate_profile_reload(self):
         info = dispatch(self.service, {"action": "prompts_info"})
@@ -734,12 +852,12 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual(read_json(old)["status"], "stale")
         new_job = read_json(Path(second["path"]))
         state = read_json(folder / "desktop_state.json")
-        self.assertEqual(state["profile"], new_job["profile"]["key"])
-        self.assertEqual(state["prompt_hash"], new_job["profile"]["sha256"])
+        self.assertEqual(state["notes_profile"], new_job["profile"]["key"])
+        self.assertEqual(state["profile"], "test")
 
     def test_summary_reuses_notes_job_when_profile_matches(self):
         folder, first = self._reviewed_folder_with_notes_job()
-        second = self.service.handoff(str(folder), "test", summary=True)
+        second = self.service.handoff(str(folder), "", summary=True)
 
         self.assertTrue(second["deduplicated"])
         self.assertEqual(first["job_id"], second["job_id"])
@@ -752,7 +870,7 @@ class DesktopTests(unittest.TestCase):
         job["status"] = "running"
         job_path.write_text(json.dumps(job), encoding="utf-8")
 
-        with self.assertRaisesRegex(ValueError, "不同提示詞.*正在執行"):
+        with self.assertRaisesRegex(ValueError, "不同格式或背景提示詞.*正在執行"):
             self.service.handoff(str(folder), "other", summary=True)
         self.assertEqual(read_json(job_path)["status"], "running")
         self.assertEqual(read_json(folder / "desktop_state.json")["profile"], "test")
@@ -1283,9 +1401,16 @@ class DesktopTests(unittest.TestCase):
             "schema_version": 1, "job_id": job["job_id"], "stage": "notes", "status": "done",
             "coverage": {"path": str(coverage_path), "sha256": digest(coverage_path)},
             "draft": {"path": str(draft_path), "sha256": digest(draft_path)},
+            "notes_format": {"key": "wrong", "sha256": job["notes_format"]["sha256"]},
         }), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "格式與工作不符"):
+            self.service.import_notes(str(folder))
+        result = read_json(Path(job["expected_output"]["result_path"]))
+        result.pop("notes_format")
+        Path(job["expected_output"]["result_path"]).write_text(json.dumps(result), encoding="utf-8")
         imported = self.service.import_notes(str(folder))
         self.assertEqual(cleaned.read_bytes(), before)
+
         self.assertIn("會議記錄", Path(imported["draft_path"]).read_text(encoding="utf-8"))
         state = read_json(folder / "desktop_state.json")
         self.assertEqual(state["handoffs"]["notes"]["status"], "imported")
@@ -1306,6 +1431,33 @@ class DesktopTests(unittest.TestCase):
             self.service.import_notes(str(folder))
         self.assertEqual(cleaned.read_bytes(), before)
 
+    def test_legacy_notes_job_without_format_imports(self):
+        folder = self.prepared()
+        source = self.home / "clean.txt"
+        source.write_text(self.service.paths(folder)["prepared"].read_text(encoding="utf-8"), encoding="utf-8")
+        self.service.import_cleaned(str(folder), str(source))
+        self.service.review(str(folder))
+        packet = self.service.handoff(str(folder), "test", summary=True)
+        job_path = Path(packet["path"])
+        job = read_json(job_path)
+        job.pop("notes_format")
+        job_path.write_text(json.dumps(job), encoding="utf-8")
+        state_path = folder / "desktop_state.json"
+        state = read_json(state_path)
+        state["handoffs"]["notes"]["contract_sha256"] = contract_digest(job)
+        state.pop("notes_format", None)
+        state_path.write_text(json.dumps(state), encoding="utf-8")
+        coverage = Path(job["expected_output"]["coverage_path"])
+        draft = Path(job["expected_output"]["draft_path"])
+        coverage.parent.mkdir(parents=True, exist_ok=True)
+        coverage.write_text(json.dumps({"topics": [{"topic": "測試議題", "source_span": "開頭", "classification": "progress", "evidence": "測試", "owner_evidence": "", "included_in": "進度", "uncertainty": ""}]}), encoding="utf-8")
+        draft.write_text("# 會議記錄\n待確認。\n", encoding="utf-8")
+        Path(job["expected_output"]["result_path"]).write_text(json.dumps({
+            "schema_version": 1, "job_id": job["job_id"], "stage": "notes", "status": "done",
+            "coverage": {"path": str(coverage), "sha256": digest(coverage)},
+            "draft": {"path": str(draft), "sha256": digest(draft)},
+        }), encoding="utf-8")
+        self.assertTrue(Path(self.service.import_notes(str(folder))["draft_path"]).is_file())
     def test_notes_import_retries_after_partial_copy(self):
         folder = self.prepared()
         body = self.service.paths(folder)["prepared"].read_text(encoding="utf-8")
@@ -1615,7 +1767,7 @@ class DesktopTests(unittest.TestCase):
         self.assertIn("profile", clean_row["stale_reasons"])
         self.assertTrue(notes_row["stale"])
         self.assertIn("cleaned", notes_row["stale_reasons"])
-        self.assertIn("profile", notes_row["stale_reasons"])
+        self.assertIsNone(notes_row["profile"])
         self.assertEqual(len(result["invalid"]), 1)
         self.assertIn("broken.json", result["invalid"][0]["job_path"])
 
