@@ -78,6 +78,13 @@ class CudaTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, '正在轉錄'):
             worker.remove(transcription_active=True)
 
+    def test_cancelled_partial_is_reported_for_resume(self):
+        worker = self.downloader(self.archive())
+        (self.root / 'cuda.zip.part').write_bytes(b'partial')
+        worker._set(status='cancelled')
+        self.assertEqual(worker.snapshot()['partial_bytes'], 7)
+        self.assertEqual(cuda.package_status(spec=self.spec, folder=self.root / 'test'), '未下載')
+
     def test_invalid_archives_and_hash(self):
         for name in ('../escape', '/absolute'):
             with self.subTest(name=name):

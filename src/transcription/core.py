@@ -37,9 +37,11 @@ from .whisper import parse_whisper_progress, run_whisper
 logger = logging.getLogger(__name__)
 
 
-def transcription_progress_detail(percent: int, elapsed_seconds: float) -> str:
+def transcription_progress_detail(percent: int, elapsed_seconds: float, *, gpu: bool = False) -> str:
     detail = f"轉錄中 {percent}%"
-    if 0 < percent < 100 and elapsed_seconds >= 1:
+    if gpu and (elapsed_seconds < 90 or percent < 50):
+        return detail + "，準備中；第一次使用 GPU 約需 1 分鐘暖機"
+    if 0 < percent < 100 and elapsed_seconds >= (30 if gpu else 1):
         minutes = math.ceil(elapsed_seconds * (100 - percent) / percent / 60)
         detail += f"，估計還要約 {minutes} 分鐘"
     return detail
@@ -157,6 +159,9 @@ def transcribe(
         active_stage = Stage.TRANSCRIBE
         _throw_if_cancelled(cancellation, Stage.TRANSCRIBE)
         _emit(on_progress, Stage.TRANSCRIBE, ProgressStatus.STARTED)
+        if request.gpu_whisper_cli is not None and is_windows():
+            _emit(on_progress, Stage.TRANSCRIBE, ProgressStatus.PROGRESS,
+                  "GPU 準備中；第一次使用約需 1 分鐘，請稍候")
         transcribe_started = time.monotonic()
         last_percent = -1
         cuda_seen = False
@@ -175,7 +180,7 @@ def transcribe(
             last_percent = percent
             elapsed = time.monotonic() - transcribe_started
             _emit(on_progress, Stage.TRANSCRIBE, ProgressStatus.PROGRESS,
-                  transcription_progress_detail(percent, elapsed))
+                  transcription_progress_detail(percent, elapsed, gpu=request.gpu_whisper_cli is not None and is_windows()))
         base = output_base(request)
         if not is_windows():
             for kind in request.outputs:

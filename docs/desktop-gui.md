@@ -64,7 +64,7 @@ GUI 清單可以讀取 legacy raw workspace；單一資料夾損壞／多份 raw
 8. 已存在的 cleaned 不覆寫。可選取同一個 cleaned 檔做重新驗證／採納 legacy 產物；若匯入不同檔案，會另存人工版本目錄並更新目前路徑，舊版仍保留。
 9. Notion 明確保留 pending。會議記錄 job 只引用已確認的清洗稿與 meeting-summary-spec，要求 coverage、證據、決議／提案區分；匯入草稿不授權遠端發布。
 
-Settings 僅寫 `.local/desktop_settings.json`，不改 `.env`。模型切換不重做既有 raw；切換資料根目錄只切換清單，不搬移既有檔案。
+Settings 僅寫 `.local/desktop_settings.json`，不改 `.env`。模型切換不會自動重做既有 raw；使用者可在既有會議選「用目前模型重新轉錄」，先將舊逐字稿、時間軸、預清洗稿、訂正稿及清洗稿備份在該會議的「轉錄前備份」，再重新處理。轉錄期間不可再觸發重轉或刪除。刪除會議只刪所選會議資料夾，操作前明確確認。切換資料根目錄只切換清單，不搬移既有檔案；僅根目錄改變時詢問確認。
 
 ## 驗證
 

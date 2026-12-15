@@ -64,7 +64,7 @@ STAGING_DIR="${MEETING_RECORDS_DIR}/.incoming"
 mkdir -p "$STAGING_DIR"
 
 ts="$(TZ=Asia/Taipei date +'%Y%m%d_%H%M%S')"
-recorded_at="$(TZ=Asia/Taipei date +'%Y-%m-%dT%H:%M:%S+08:00')"
+recorded_at="$(python3 -c 'from datetime import datetime; print(datetime.now().astimezone().isoformat(timespec="seconds"))')"
 stem="meeting_${ts}_$$"
 wav="${STAGING_DIR}/${stem}.wav"
 ffmpeg_log="${STAGING_DIR}/ffmpeg_${ts}_$$.log"
