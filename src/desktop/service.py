@@ -1,7 +1,7 @@
 """File-backed desktop workflow shared by the native UI and offline tests.
 
-Desktop state is additive: legacy pipeline snapshots and raw artifacts are never
-rewritten. Each mutation holds a per-workspace flock, including transcription.
+Desktop state is additive. A user-confirmed retranscription archives old artifacts
+before generating new ones. Each mutation holds a per-workspace lock.
 """
 from __future__ import annotations
 
@@ -15,6 +15,7 @@ import shutil
 import subprocess
 import tempfile
 import time
+import uuid
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
@@ -30,7 +31,6 @@ from src.desktop.jobs import (
     build_clean_job,
     build_notes_job,
     contract_digest,
-    created_timestamp,
     ensure_job_shape,
     file_sha256,
     merged_segment_text,
@@ -55,7 +55,11 @@ from src.cuda_accelerator import detect_nvidia, package_folder, package_status, 
 from src.agent_connection import connection_info, recent_seen
 
 REPO = Path(__file__).resolve().parents[2]
-TZ = taipei_timezone()
+def local_timestamp() -> str:
+    return datetime.now().astimezone().isoformat()
+
+
+TZ = taipei_timezone()  # Recording-time interpretation remains Taipei time.
 AUDIO_EXTENSIONS = {".m4a", ".mp3", ".wav", ".aac", ".flac", ".aiff", ".aif", ".mp4", ".caf", ".ogg"}
 STATE_NAME = "desktop_state.json"
 logger = logging.getLogger(__name__)
@@ -332,11 +336,77 @@ class DesktopService:
         atomic_json(self.settings_path, self.settings)
         return self.environment()
 
+    def settings_root_changed(self, value: str) -> dict:
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError("請填寫會議資料夾位置。")
+        return {"changed": Path(value).expanduser().resolve() != self.root}
+
     def folder(self, value: str) -> Path:
-        path = Path(value).expanduser().resolve()
+        candidate = Path(value).expanduser()
+        if candidate.is_symlink():
+            raise ValueError("會議資料夾不可是捷徑，請選擇真正的會議資料夾。")
+        path = candidate.resolve()
         if path.parent != self.root or not path.is_dir():
             raise ValueError("請選擇目前會議資料夾內的會議。")
         return path
+
+    def delete_meeting(self, value: str) -> dict:
+        folder = self.folder(value)
+        with meeting_lock(folder):
+            # Recheck after acquiring the lock; rmtree unlinks nested symlinks without following them.
+            if folder.is_symlink() or folder.parent != self.root or not folder.is_dir():
+                raise ValueError("會議資料夾位置已改變，請重新整理清單。")
+            if not ((folder / "source_meta.json").is_file() or list(folder.glob("*_transcription.txt"))):
+                raise ValueError("這不是會議資料夾，不會刪除。")
+            shutil.rmtree(folder)
+        return {"deleted": str(folder)}
+
+    def retranscribe_warning(self, value: str) -> dict:
+        folder = self.folder(value)
+        state = read_json(folder / STATE_NAME)
+        paths = self.paths(folder)
+        if not paths["raw"].is_file():
+            raise ValueError("這場會議還沒有逐字稿，請直接開始轉錄。")
+        edited = bool(state.get("edits")) or (folder / "manual_revisions").exists()
+        cleaned = paths["cleaned"].exists() or bool(state.get("quality"))
+        return {"edited": edited, "cleaned": cleaned,
+                "message": "會重新產生逐字稿、時間軸及預清洗稿。"
+                + ("這場會議已有人工訂正或清洗稿，舊稿和筆記會先備份在會議資料夾的「轉錄前備份」內。" if edited or cleaned else
+                   "舊的轉錄檔會先備份在會議資料夾的「轉錄前備份」內。")
+                + " 新逐字稿需要重新清洗及確認。"}
+
+    def _backup_transcription(self, folder: Path, state: dict) -> Path:
+        paths = self.paths(folder)
+        stem = paths["raw"].name.removesuffix("_transcription.txt")
+        names = [f"{stem}_transcription{suffix}" for suffix in
+                 (".txt", ".srt", ".json", "_prepared.txt", "_prepared.txt.manifest.json", "_cleaned.txt")]
+        names += [f"{stem}_norm16k.wav", "manual_revisions", "meeting_notes", STATE_NAME]
+        existing = [folder / name for name in names if (folder / name).exists() or (folder / name).is_symlink()]
+        if any(path.is_symlink() for path in existing):
+            raise ValueError("會議產出含捷徑，請先自行檢查；不會覆蓋檔案。")
+        backup = folder / "轉錄前備份" / (datetime.now().strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:8])
+        backup.mkdir(parents=True)
+        try:
+            for path in existing:
+                if path.is_dir():
+                    shutil.copytree(path, backup / path.name, symlinks=True)
+                else:
+                    shutil.copy2(path, backup / path.name)
+        except Exception:
+            shutil.rmtree(backup)
+            raise
+        self._retire_previous_clean_job(state)
+        self._retire_previous_notes_job(state)
+        for path in existing:
+            if path.name == STATE_NAME:
+                continue
+            if path.is_dir():
+                shutil.rmtree(path)
+            else:
+                path.unlink()
+        for key in ("edits", "edit_history", "quality", "handoff", "handoffs", "raw_hash", "prepared_hash", "warnings", "profile", "prompt_hash"):
+            state.pop(key, None)
+        return backup
 
     def paths(self, folder: Path) -> dict[str, Path]:
         meta = read_json(folder / "source_meta.json")
@@ -465,7 +535,7 @@ class DesktopService:
                 "timeline_hash": file_hash(paths["srt"]),
                 "input_chars": len(original.strip()), "cleaned_chars": len(text.strip()),
                 "semantic_input_bytes": paths["input"].stat().st_size, "cleaned_bytes": paths["cleaned"].stat().st_size,
-                "reduction_ratio": reduction, "checked_at": datetime.now(TZ).isoformat(),
+                "reduction_ratio": reduction, "checked_at": local_timestamp(),
                 "profile": state.get("profile", ""), "prompt_hash": state.get("prompt_hash", "")}
 
     def rename(self, value: str, title: str, expected_title: str) -> dict:
@@ -649,7 +719,7 @@ class DesktopService:
     def _job_listing(self, job: dict, path: Path, location: str) -> dict:
         input_key = "transcript" if job["stage"] == "clean" else "cleaned"
         main_input = job["inputs"][input_key]
-        updated_at = datetime.fromtimestamp(path.stat().st_mtime, TZ).isoformat()
+        updated_at = datetime.fromtimestamp(path.stat().st_mtime).astimezone().isoformat()
         stale, stale_detail = self._list_job_stale_info(job)
         result_path = Path(job["expected_output"]["result_path"])
         created_at = datetime.fromisoformat(job["created_at"])
@@ -788,14 +858,24 @@ class DesktopService:
             prepare_file(raw, prepared)
         return paths
 
-    def process(self, value: str, cancellation=None, progress=lambda value: None) -> dict:
+    def process(self, value: str, cancellation=None, progress=lambda value: None, *, retranscribe=False) -> dict:
         validate_model_language(self.settings["model"], self.settings["language"])
         folder = self.folder(value)
         with meeting_lock(folder):
             state = read_json(folder / STATE_NAME)
+            if retranscribe:
+                if not self.paths(folder)["raw"].is_file():
+                    raise ValueError("這場會議還沒有逐字稿，請直接開始轉錄。")
+                self.require_model()
+                missing = [item["name"] for item in self.environment()["checks"] if not item["ok"]]
+                if missing:
+                    raise ValueError("缺少：" + "、".join(missing) + "。請到設定確認路徑與模型。")
+                backup = self._backup_transcription(folder, state)
+            else:
+                backup = None
             state.update(status="running", error="")
             language = self.settings["language"]
-            attempt = {"started_at": datetime.now(TZ).isoformat(), "model": self.settings["model"], "language": language}
+            attempt = {"started_at": local_timestamp(), "model": self.settings["model"], "language": language}
             state.setdefault("attempts", []).append(attempt)
             atomic_json(folder / STATE_NAME, state)
             try:
@@ -841,9 +921,10 @@ class DesktopService:
                 attempt["outcome"] = state["status"]
                 raise
             finally:
-                attempt["finished_at"] = datetime.now(TZ).isoformat()
+                attempt["finished_at"] = local_timestamp()
                 atomic_json(folder / STATE_NAME, state)
-        return {"meeting": self.row(folder), "backend": attempt.get("backend", "CPU"),
+        return {"meeting": self.row(folder), "backup": str(backup) if backup else None,
+                "backend": attempt.get("backend", "CPU"),
                 "language": attempt.get("result_language", language),
                 "files": {key: str(paths[key]) for key in ("raw", "srt") if paths[key].is_file()}}
 
@@ -886,7 +967,7 @@ class DesktopService:
             document = build_clean_job(
                 job_id=job_id, meeting_dir=folder, meeting_title=self.row(folder)["title"],
                 profile_key=profile, profile_path=note, paths=paths, outbox_dir=outbox,
-                created_at=created_timestamp(datetime.now(TZ)), segments=segments,
+                created_at=local_timestamp(), segments=segments,
             )
             # 先完成切段與 job 內容，再封存上一份。切段失敗時上一份仍留在 inbox（PR #13）。
             self._retire_previous_clean_job(state)
@@ -971,7 +1052,7 @@ class DesktopService:
             profile_key=profile_key, profile_path=note, cleaned_path=cleaned,
             notes_format=format_info,
             specification_path=specification, outbox_dir=outbox,
-            created_at=created_timestamp(datetime.now(TZ)), vocab_path=folder / "meeting_vocab.md",
+            created_at=local_timestamp(), vocab_path=folder / "meeting_vocab.md",
         )
         job_path = inbox / f"{job_id}.json"
         atomic_json(job_path, document)
@@ -1382,7 +1463,7 @@ class DesktopService:
             if (quality.get("status") != "pending_review" or not paths["cleaned"].is_file()
                     or not self.quality_matches(quality, paths)):
                 raise ValueError("清洗稿沒有有效的匯入檢查，或檔案已變更。請重新確認來源。")
-            quality.update(status="passed", reviewed_at=datetime.now(TZ).isoformat(), reviewer="user")
+            quality.update(status="passed", reviewed_at=local_timestamp(), reviewer="user")
             state["status"] = "reviewed"
             notes_job_error = ""
             notes_job_skipped = False
@@ -1480,6 +1561,9 @@ ACTION_REGISTRY = [
     {"name": "settings", "summary": "儲存並回傳 Meeting Desk 設定。",
      "required": {"settings": "object"}, "optional": {}, "returns": ["settings", "checks", "profiles", "gpu", "auto_threads", "recommended_model", "advice"],
      "read_only": False, "long_running": False, "cancellable": False, "handler": "settings"},
+    {"name": "settings_root_changed", "summary": "確認會議資料夾位置是否真的改變。",
+     "required": {"output_root": "string"}, "optional": {}, "returns": ["changed"],
+     "read_only": True, "long_running": False, "cancellable": False, "handler": "settings_root_changed"},
     {"name": "list", "summary": "列出會議資料夾與目前處理狀態。",
      "required": {}, "optional": {}, "returns": ["meetings", "warnings"],
      "read_only": True, "long_running": False, "cancellable": False, "handler": "list"},
@@ -1500,6 +1584,15 @@ ACTION_REGISTRY = [
     {"name": "process", "summary": "轉錄音訊並產生預清洗稿。",
      "required": {"folder": "string"}, "optional": {}, "returns": ["meeting", "backend", "files"],
      "read_only": False, "long_running": True, "cancellable": True, "handler": "process"},
+    {"name": "retranscribe_warning", "summary": "預覽重新轉錄的備份與警告。",
+     "required": {"folder": "string"}, "optional": {}, "returns": ["edited", "cleaned", "message"],
+     "read_only": True, "long_running": False, "cancellable": False, "handler": "retranscribe_warning"},
+    {"name": "retranscribe", "summary": "備份舊稿後用目前模型重新轉錄。",
+     "required": {"folder": "string"}, "optional": {}, "returns": ["meeting", "backup", "backend", "files"],
+     "read_only": False, "long_running": True, "cancellable": True, "handler": "retranscribe"},
+    {"name": "delete_meeting", "summary": "刪除指定會議的資料夾與內容。",
+     "required": {"folder": "string"}, "optional": {}, "returns": ["deleted"],
+     "read_only": False, "long_running": False, "cancellable": False, "handler": "delete_meeting"},
     {"name": "handoff", "summary": "建立清洗或會議記錄的 LLM 工作。",
      "required": {"folder": "string"}, "optional": {"profile": {"type": "string"}, "summary": {"type": "boolean", "default": False}, "notes_format": {"type": "string", "default": "auto"}},
      "returns": ["path", "text", "meeting", "job_id", "profile", "notes_format", "builtin_default", "deduplicated", "agent_instruction"], "read_only": False,
@@ -1555,6 +1648,7 @@ HANDLERS = {
     "open_prompts_dir": lambda service, request, cancellation, progress: service.open_prompts_dir(),
     "environment": lambda service, request, cancellation, progress: service.environment(),
     "settings": lambda service, request, cancellation, progress: service.save_settings(request["settings"]),
+    "settings_root_changed": lambda service, request, cancellation, progress: service.settings_root_changed(request["output_root"]),
     "list": lambda service, request, cancellation, progress: service.meetings(),
     "select_raw": lambda service, request, cancellation, progress: service.select_raw(
         request["folder"], request["filename"]),
@@ -1566,6 +1660,10 @@ HANDLERS = {
         request["path"], request["title"], request["meeting_time"]),
     "process": lambda service, request, cancellation, progress: service.process(
         request["folder"], cancellation, progress),
+    "retranscribe_warning": lambda service, request, cancellation, progress: service.retranscribe_warning(request["folder"]),
+    "retranscribe": lambda service, request, cancellation, progress: service.process(
+        request["folder"], cancellation, progress, retranscribe=True),
+    "delete_meeting": lambda service, request, cancellation, progress: service.delete_meeting(request["folder"]),
     "handoff": lambda service, request, cancellation, progress: service.handoff(
         request["folder"], request.get("profile"), request.get("summary", False), request.get("notes_format")),
     "import_cleaned": lambda service, request, cancellation, progress: service.import_cleaned(

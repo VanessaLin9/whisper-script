@@ -134,12 +134,12 @@ class WebServer(ThreadingHTTPServer):
     def start_process(self, request: dict) -> str:
         # Validate the folder before starting the worker, including its root boundary.
         service = self.service_factory()
-        service.folder(request.get("folder", ""))
+        folder = service.folder(request.get("folder", ""))
         with self.process_lock:
             if any(not item["done"] for item in self.processes.values()):
                 raise ValueError("已有轉錄工作正在執行，請等待或取消。")
             job_id = secrets.token_urlsafe(18)
-            state = {"done": False, "events": [], "result": None,
+            state = {"done": False, "folder": str(folder), "events": [], "result": None,
                      "controller": CancellationController()}
             self.processes = {job_id: state}
 
@@ -405,7 +405,14 @@ class RequestHandler(BaseHTTPRequestHandler):
             elif path == "/api/action":
                 # 提示詞管理沿用此受驗證的 action 入口，以本機路徑搬移，不接收上傳。
                 request = self._read_json()
-                if request.get("action") == "process":
+                if request.get("action") == "delete_meeting":
+                    target = str(self.server.service_factory().folder(request.get("folder", "")))
+                    with self.server.process_lock:
+                        active = any(not item["done"] and item["folder"] == target
+                                     for item in self.server.processes.values())
+                    if active:
+                        raise ValueError("這場會議仍在轉錄，請等完成或取消後再刪除。")
+                if request.get("action") in {"process", "retranscribe"}:
                     raise ValueError("轉錄請使用可取消的工作介面。")
                 if request.get("action") == "settings" and is_frozen():
                     values = request.get("settings", {})
@@ -419,7 +426,7 @@ class RequestHandler(BaseHTTPRequestHandler):
                 self._json(200, {"type": "result", "ok": True, **result})
             elif path == "/api/process":
                 request = self._read_json()
-                if request.get("action") != "process":
+                if request.get("action") not in {"process", "retranscribe"}:
                     raise ValueError("此介面只接受轉錄工作。")
                 self._json(202, {"ok": True, "id": self.server.start_process(request)})
             elif path == "/api/model/start":

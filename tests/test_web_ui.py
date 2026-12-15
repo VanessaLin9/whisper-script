@@ -163,6 +163,17 @@ class WebUITests(unittest.TestCase):
         js = (Path(__file__).resolve().parents[1] / 'src/web_ui/static/app.js').read_text(encoding='utf-8')
         self.assertIn('const files=selected.files||{}', js)
         self.assertIn("$('outputFiles').hidden=!files.raw&&!files.srt", js)
+
+    def test_delete_active_meeting_is_rejected_before_worker_takes_lock(self):
+        audio = Path(self.temp.name) / 'sample.wav'
+        audio.write_bytes(b'audio')
+        service = self.server.service_factory()
+        folder = Path(service.import_audio(str(audio), 'sample', '2026-05-06 14:30')['meeting']['id'])
+        self.server.processes['pending'] = {'done': False, 'folder': str(folder)}
+        status, body = self.request('POST', '/api/action', {'action': 'delete_meeting', 'folder': str(folder)}, self.server.token)
+        self.assertEqual(status, 400)
+        self.assertIn('仍在轉錄', json.loads(body)['error'])
+        self.assertTrue(folder.exists())
     def request(self, method, path, body=None, token=None, host=None, origin=None):
         from src.web_ui.server import RequestHandler
         headers = {'Host':host or self.host}
