@@ -132,9 +132,14 @@ class PlatformSupportTests(unittest.TestCase):
             self.assertEqual(run.call_args.kwargs["input"], "中文".encode("utf-16le"))
             target = Path(tmp) / "a.txt"
             target.write_text("x", encoding="utf-8")
+            run.return_value.returncode = 1  # explorer.exe commonly reports 1 after opening successfully.
             platform_support.show_in_folder(target)
             self.assertEqual(run.call_args.args[0][0], "explorer")
             self.assertIn("/select,", run.call_args.args[0][1])
+            self.assertFalse(run.call_args.kwargs["check"])
+            run.side_effect = FileNotFoundError("explorer missing")
+            with self.assertRaises(FileNotFoundError):
+                platform_support.show_in_folder(target)
 
 
 if __name__ == "__main__":

@@ -51,6 +51,9 @@ class ThreadsProgressTests(unittest.TestCase):
         self.assertEqual(transcription_progress_detail(0, 100), '轉錄中 0%')
         self.assertEqual(transcription_progress_detail(35, 0.2), '轉錄中 35%')
         self.assertIn('估計還要約', transcription_progress_detail(35, 120))
+        self.assertIn('準備中', transcription_progress_detail(1, 75, gpu=True))
+        self.assertNotIn('估計還要', transcription_progress_detail(30, 100, gpu=True))
+        self.assertIn('估計還要', transcription_progress_detail(60, 120, gpu=True))
 
     def test_concurrent_pipes_progress_and_private_stdout(self):
         lines = []

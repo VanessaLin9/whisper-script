@@ -14,7 +14,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from src.common.cancellation import CancellationController, OperationCancelled
-from src.desktop.service import ACTION_REGISTRY, HANDLERS, DesktopService, DuplicateImportError, digest, dispatch, meeting_lock, public_error, read_json
+from src.desktop.service import ACTION_REGISTRY, HANDLERS, DesktopService, DuplicateImportError, digest, dispatch, local_timestamp, meeting_lock, public_error, read_json
 from src.desktop.jobs import contract_digest
 from src.output_manager import SourceKind
 from src.output_manager.types import WorkspaceError, WorkspaceStage
@@ -413,8 +413,8 @@ class DesktopTests(unittest.TestCase):
         help_result = dispatch(self.service, {"action": "help"})
         listed = [item["name"] for item in help_result["actions"]]
         self.assertEqual(listed, [item["name"] for item in ACTION_REGISTRY])
-        self.assertEqual(set(listed), {"help", "environment", "agent_connection", "settings", "list", "list_jobs", "inspect",
-                                       "import", "process", "handoff", "import_cleaned", "import_job",
+        self.assertEqual(set(listed), {"help", "environment", "agent_connection", "settings", "settings_root_changed", "list", "list_jobs", "inspect",
+                                       "import", "process", "retranscribe_warning", "retranscribe", "delete_meeting", "handoff", "import_cleaned", "import_job",
                                        "import_notes", "review", "preview", "rename", "save_edit", "select_raw", "prompts_info",
                                        "export_prompts", "import_prompts", "create_prompt_template", "open_prompts_dir", "list_notes_formats", "suggest_notes_format", "normalize_notes_format_key", "save_notes_format", "delete_notes_format", "select_notes_options"})
 
@@ -553,6 +553,78 @@ class DesktopTests(unittest.TestCase):
         folder = self.add()
         result = self.service.process(str(folder))
         self.assertEqual(result["language"], "auto")
+
+    def test_retranscribe_backs_up_edits_and_cleaned_then_uses_current_model(self):
+        folder = self.add()
+        self.service.process(str(folder))
+        paths = self.service.paths(folder)
+        old_raw = paths["raw"].read_bytes()
+        paths["cleaned"].write_text("short cleaned", encoding="utf-8")
+        revisions = folder / "manual_revisions"
+        revisions.mkdir()
+        (revisions / "edit.txt").write_text("short correction", encoding="utf-8")
+        state = read_json(folder / "desktop_state.json")
+        state["edits"] = {"raw": {"path": str(revisions / "edit.txt")}}
+        inbox = self.root / '.llm_jobs' / 'inbox'
+        inbox.mkdir(parents=True)
+        job = inbox / 'old-job.json'
+        job.write_text(json.dumps({'status': 'queued'}), encoding='utf-8')
+        state['handoffs'] = {'clean': {'status': 'queued', 'job_path': str(job)}}
+        (folder / "desktop_state.json").write_text(json.dumps(state), encoding="utf-8")
+        warning = self.service.retranscribe_warning(str(folder))
+        self.assertTrue(warning["edited"] and warning["cleaned"])
+        self.assertIn("備份", warning["message"])
+        self.service.settings["model"] = "small"
+        result = self.service.process(str(folder), retranscribe=True)
+        backup = Path(result["backup"])
+        self.assertEqual((backup / paths["raw"].name).read_bytes(), old_raw)
+        self.assertEqual((backup / paths["cleaned"].name).read_text(), "short cleaned")
+        self.assertEqual((backup / "manual_revisions/edit.txt").read_text(), "short correction")
+        self.assertFalse(paths["cleaned"].exists())
+        self.assertEqual(read_json(self.root / '.llm_jobs/archive/old-job.json')['status'], 'stale')
+        self.assertEqual(read_json(folder / "desktop_state.json")["attempts"][-1]["model"], "small")
+        self.assertTrue(paths["raw"].is_file())
+
+    def test_delete_meeting_only_removes_selected_folder(self):
+        first = self.add()
+        other = self.root / "other"
+        other.mkdir()
+        (other / "keep.txt").write_text("keep", encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, '不是會議資料夾'):
+            self.service.delete_meeting(str(other))
+        outside = self.home / "outside"
+        outside.mkdir()
+        (outside / "keep.txt").write_text("keep", encoding="utf-8")
+        (first / "link").symlink_to(outside, target_is_directory=True)
+        with self.assertRaises(ValueError):
+            self.service.delete_meeting(str(self.root))
+        shortcut = self.root / "shortcut"
+        shortcut.symlink_to(first, target_is_directory=True)
+        with self.assertRaises(ValueError):
+            self.service.delete_meeting(str(shortcut))
+        with meeting_lock(first), self.assertRaisesRegex(ValueError, "正在另一個視窗"):
+            self.service.delete_meeting(str(first))
+        self.service.delete_meeting(str(first))
+        self.assertFalse(first.exists())
+        self.assertTrue((other / "keep.txt").exists())
+        self.assertTrue((outside / "keep.txt").exists())
+
+    def test_state_timestamp_uses_system_timezone_and_accepts_old_offset(self):
+        from datetime import datetime
+        stamp = datetime.fromisoformat(local_timestamp())
+        self.assertEqual(stamp.utcoffset(), datetime.now().astimezone().utcoffset())
+        old = datetime.fromisoformat('2026-09-07T09:30:00+08:00')
+        self.assertLess(old, datetime.fromisoformat('2026-09-07T10:30:00+08:00'))
+        folder = self.add()
+        self.service.process(str(folder))
+        saved = read_json(folder / 'desktop_state.json')['attempts'][-1]
+        self.assertEqual(datetime.fromisoformat(saved['started_at']).utcoffset(), stamp.utcoffset())
+
+    def test_settings_root_change_compares_resolved_paths(self):
+        self.root.mkdir()
+        self.assertFalse(self.service.settings_root_changed(str(self.root / '..' / self.root.name))['changed'])
+        self.assertFalse(self.service.settings_root_changed(str(self.root))['changed'])
+        self.assertTrue(self.service.settings_root_changed(str(self.home / 'elsewhere'))['changed'])
 
     def test_recommended_default_preserves_saved_model(self):
         with patch("src.platform_support.is_windows", return_value=True), \

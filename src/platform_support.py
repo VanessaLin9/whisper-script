@@ -240,6 +240,8 @@ def show_in_folder(path: Path) -> None:
     target = Path(path).expanduser().resolve()
     if is_windows():
         command = ["explorer", f"/select,{target}"] if target.is_file() else ["explorer", str(target)]
+        subprocess.run(command, check=False, **subprocess_window_flags())
+        return
     elif is_macos():
         command = ["open", "-R", str(target)] if target.is_file() else ["open", str(target)]
     else:

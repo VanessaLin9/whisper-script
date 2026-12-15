@@ -140,6 +140,15 @@ class CudaDownloader(ModelDownloader):
             fields["status"] = "extracting"
         super()._set(**fields)
 
+    def snapshot(self) -> dict:
+        state = super().snapshot()
+        archive = self.folder / (self.package["filename"] + ".part")
+        try:
+            state["partial_bytes"] = archive.stat().st_size if archive.is_file() else 0
+        except OSError:
+            state["partial_bytes"] = 0
+        return state
+
     def check_space(self, name="cuda", existing=0):
         free = self.disk_usage(self.folder.parent if self.folder.parent.exists() else self.folder.parent.parent).free
         needed = self.package["size"] - existing + self.package["max_unpacked_size"]
