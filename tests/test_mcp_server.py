@@ -14,10 +14,22 @@ from src.mcp_server.registry import (
     ALLOWED_ACTIONS, action_tool_specs, transcription_tool_specs, open_settings_tool_spec, schema_for_action, validate_arguments,
 )
 from src.mcp_server.server import _guide_result
+from src.agent_connection import mark_mcp_seen, last_seen, recent_seen
 from src.web_ui import ui_control
 
 
 class MCPRegistryTests(unittest.TestCase):
+    def test_last_seen_uses_config_override_and_expires(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {'WHISPER_SCRIPT_CONFIG_DIR':tmp}):
+            repo = Path(tmp) / 'repo'
+            mark_mcp_seen(repo)
+            path = Path(tmp) / 'mcp-last-seen.json'
+            self.assertEqual(set(json.loads(path.read_text())), {'at'})
+            self.assertIsNotNone(last_seen(repo))
+            path.write_text(json.dumps({'at':'2020-01-01T00:00:00+00:00'}))
+            self.assertEqual(last_seen(repo), '2020-01-01T00:00:00+00:00')
+            self.assertFalse(recent_seen(repo))
+
     def test_open_settings_is_read_only_and_section_is_restricted(self):
         spec = open_settings_tool_spec()
         self.assertEqual(spec['name'], 'open_settings')
@@ -205,7 +217,7 @@ class MCPRegistryTests(unittest.TestCase):
 
     def test_cli_help_remains_complete(self):
         expected = [action["name"] for action in ACTION_REGISTRY]
-        self.assertEqual(len(expected), 22)
+        self.assertEqual(len(expected), 23)
         self.assertEqual([action["name"] for action in action_help()["actions"]], expected)
         self.assertEqual(
             [action["name"] for action in dispatch(object(), {"action": "help"})["actions"]],
@@ -283,6 +295,8 @@ class MCPSDKTests(unittest.IsolatedAsyncioTestCase):
             jobs = await session.call_tool("list_jobs", {})
             self.assertFalse(jobs.is_error)
             self.assertEqual(jobs.structured_content["jobs"], [])
+            self.assertIsNotNone(last_seen(Path(self.temp.name)))
+            self.assertEqual(set(json.loads((self.config / 'mcp-last-seen.json').read_text())), {'at'})
             invalid_path = await session.call_tool("transcribe_start", {"path": "file:///tmp/audio.wav"})
             self.assertTrue(invalid_path.is_error)
             self.assertIn("next_step", invalid_path.structured_content)

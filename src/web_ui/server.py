@@ -283,7 +283,9 @@ class RequestHandler(BaseHTTPRequestHandler):
             if not self._authorized():
                 return
             parts = path.split("/")
-            if path == "/api/setup":
+            if path == "/api/agent-connection":
+                self._json(200, {"ok": True, **self.server.service_factory().agent_connection()})
+            elif path == "/api/setup":
                 service = self.server.service_factory()
                 models = dependencies()["models"]
                 folder = model_folder()

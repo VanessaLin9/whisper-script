@@ -35,3 +35,4 @@
 @keyframes next-highlight-blink{to{opacity:1}}
 .notice details{margin-top:6px}.notice pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:180px;overflow:auto;font-size:11px}
 @media(prefers-reduced-motion:reduce){.next-highlight::after{animation:none;opacity:1}}
+.agent-settings{margin:16px 0;padding:14px;border:1px solid var(--line);border-radius:10px}.agent-copy-row{position:relative;margin:12px 0}.agent-copy-row strong{display:block;margin-bottom:5px}.agent-copy-row .handoff-copy-button{z-index:1}.agent-code{max-height:130px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;background:#f4f7f5;padding:10px 42px 10px 10px;border-radius:8px;font-size:11px}

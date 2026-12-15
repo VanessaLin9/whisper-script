@@ -290,7 +290,7 @@ class WebUITests(unittest.TestCase):
         busy.assert_not_called()
 
     def test_model_apis_require_token_and_same_origin(self):
-        paths = [('GET', '/api/setup', None), ('GET', '/api/model/status', None),
+        paths = [('GET', '/api/setup', None), ('GET', '/api/agent-connection', None), ('GET', '/api/model/status', None),
                  ('POST', '/api/model/start', {'model':'small'}),
                  ('POST', '/api/model/cancel', {}),
                  ('POST', '/api/model/delete', {'model':'small'}),
@@ -301,6 +301,14 @@ class WebUITests(unittest.TestCase):
             status, _ = self.request(method, path, body, token=self.server.token,
                                      origin='https://evil.example')
             self.assertEqual(status, 403, path)
+
+    def test_agent_connection_endpoint_is_read_only(self):
+        status, raw = self.request('GET', '/api/agent-connection', token=self.server.token)
+        self.assertEqual(status, 200)
+        data = json.loads(raw)
+        self.assertIn(data['status'], ('尚未接上', '可以接上'))
+        self.assertIn('meeting-desk', json.loads(data['config_json'])['mcpServers'])
+        self.assertFalse((Path(self.temp.name) / 'config/desktop_settings.json').exists())
 
     def test_gpu_status_and_settings(self):
         with patch('src.web_ui.server.detect_nvidia', return_value=True), \

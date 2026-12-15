@@ -51,6 +51,7 @@ from src.prompt_profiles import BUILTIN_PROFILE_KEY, default_prompt_notes_dir, l
 from src.transcription.core import transcribe
 from src.transcription.types import ArtifactKind, TranscribeRequest, TranscriptionError
 from src.cuda_accelerator import detect_nvidia, package_folder, package_status, recommended_model, selected_backend, transcriptions_active
+from src.agent_connection import connection_info, recent_seen
 
 REPO = Path(__file__).resolve().parents[2]
 TZ = taipei_timezone()
@@ -212,6 +213,9 @@ class DesktopService:
         root = Path(self.settings["whisper_root"]).expanduser()
         if not (root / f"models/ggml-{model}.bin").is_file():
             raise ValueError(f"{model} 模型尚未下載。請在 Meeting Desk 完成模型下載，再重新開始轉錄。")
+
+    def agent_connection(self) -> dict:
+        return {**connection_info(self.repo), "first_run": not self.settings_path.is_file()}
 
     def environment(self) -> dict:
         root = Path(self.settings["whisper_root"]).expanduser()
@@ -387,7 +391,8 @@ class DesktopService:
                 "date": display_date, "status": status, "needs_organization": False,
                 "organization_message": "", "raw_candidates": [],
                 "error": error, "warnings": state.get("warnings", []),
-                "next_step": OPTIONAL_NOTES_NEXT_STEP if optional_notes else "",
+                "next_step": OPTIONAL_NOTES_NEXT_STEP if optional_notes else
+                             "先到「接上 AI 助理」設定，才能請助理清洗。" if paths["prepared"].exists() and not paths["cleaned"].exists() and not recent_seen(self.repo) else "",
                 "profile": state.get("profile", ""),
                 "raw": paths["raw"].exists(), "prepared": paths["prepared"].exists(),
                 "corrected": paths["corrected"].exists(),
@@ -1360,6 +1365,9 @@ ACTION_REGISTRY = [
     {"name": "environment", "summary": "選模型與 GPU 前先呼叫。language／settings.language 是目前設定的轉錄語言（預設 auto 自動偵測）。讀 gpu.detected（有無 NVIDIA）、gpu.package_status（未下載／已安裝／損毀）、gpu.backend、gpu.offer、settings.model／accelerator／threads、auto_threads、recommended_model 與 advice。沒有 NVIDIA：選 small，直接轉錄；套件已安裝：直接轉錄；Mac：選 medium，會自動用 Metal。只有 NVIDIA 套件未安裝、下載中或損毀時才呼叫 open_settings（section=gpu），請使用者按亮起來的地方操作；調整模型或執行緒時可指定對應 section。",
      "required": {}, "optional": {}, "returns": ["settings", "language", "checks", "profiles", "gpu", "auto_threads", "recommended_model", "advice"],
      "read_only": True, "long_running": False, "cancellable": False, "handler": "environment"},
+    {"name": "agent_connection", "summary": "唯讀檢查本機 MCP 安裝與最近連線，提供可複製的設定與指令；不透過 MCP。",
+     "required": {}, "optional": {}, "returns": ["status", "hint", "dependency_installed", "server_ok", "paths_ok", "last_seen", "config_json", "instruction", "install_command", "first_run"],
+     "read_only": True, "long_running": False, "cancellable": False, "handler": "agent_connection"},
     {"name": "prompts_info", "summary": "取得本機提示詞目錄與可用提示詞數量（不透過 MCP）。",
      "required": {}, "optional": {}, "returns": ["path", "count"],
      "read_only": True, "long_running": False, "cancellable": False, "handler": "prompts_info"},
@@ -1436,6 +1444,7 @@ ACTION_REGISTRY = [
 
 
 HANDLERS = {
+    "agent_connection": lambda service, request, cancellation, progress: service.agent_connection(),
     "prompts_info": lambda service, request, cancellation, progress: service.prompts_info(),
     "export_prompts": lambda service, request, cancellation, progress: service.export_prompts(
         request["destination"], dry_run=request.get("dry_run", True), on_warning=request.get("on_warning", "all"),

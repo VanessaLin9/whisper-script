@@ -4,6 +4,9 @@ from __future__ import annotations
 import asyncio
 import json
 import sys
+import logging
+from src.agent_connection import mark_mcp_seen
+from src.desktop.service import REPO
 
 from .transcription import AudioPathError, TranscriptionManager, safe_error_summary
 from src.web_ui.ui_control import open_settings
@@ -176,6 +179,10 @@ def create_server():
                 if params.name.startswith("transcribe_"):
                     raise ValueError(str(exc).replace("integer", "整數").replace("string", "文字").replace("object", "資料物件")) from exc
                 raise
+            try:
+                mark_mcp_seen(REPO)
+            except OSError:
+                logging.getLogger(__name__).warning("無法記錄 MCP 最近連線時間")
             if params.name == "help" and arguments.get("name") is not None:
                 _filter_help_result({}, arguments["name"])
             if params.name == "open_settings":

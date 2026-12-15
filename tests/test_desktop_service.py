@@ -18,6 +18,8 @@ from src.desktop.service import ACTION_REGISTRY, HANDLERS, DesktopService, Dupli
 from src.output_manager import SourceKind
 from src.output_manager.types import WorkspaceError, WorkspaceStage
 from src.platform_support import find_executable as real_find_executable
+from src.agent_connection import mark_mcp_seen
+from src.agent_connection import connection_info
 from src.transcription import Stage, TranscriptionError
 from src.web_ui.__main__ import _configure_packaged_log
 
@@ -72,6 +74,45 @@ class DesktopTests(unittest.TestCase):
     def add(self):
         result = self.service.import_audio(str(self.audio), "中文 AI 會議", "2026-09-07 09:30")
         return Path(result["meeting"]["id"])
+
+    def test_agent_connection_config_and_recent_call(self):
+        result = dispatch(self.service, {"action": "agent_connection"})
+        config = json.loads(result["config_json"])["mcpServers"]["meeting-desk"]
+        self.assertEqual(config["cwd"], str(self.repo.resolve()))
+        self.assertEqual(config["args"], ["-m", "src.mcp_server"])
+        self.assertIn(result["status"], ("尚未接上", "可以接上"))
+        self.assertTrue(result["first_run"])
+        self.assertNotIn("token", result["config_json"].lower())
+        mark_mcp_seen(self.repo)
+        connected = self.service.agent_connection()
+        self.assertEqual(connected["status"], "已接上" if connected["server_ok"] else "尚未接上")
+        self.assertIsNotNone(connected["last_seen"])
+        self.assertEqual(set(json.loads((self.home / "config/mcp-last-seen.json").read_text())), {"at"})
+
+    def test_prepared_meeting_guides_to_agent_setup_until_seen(self):
+        folder = self.add()
+        paths = self.service.paths(folder)
+        paths["raw"].write_text("test", encoding="utf-8")
+        paths["prepared"].write_text("test", encoding="utf-8")
+        self.assertIn("接上 AI 助理", self.service.row(folder)["next_step"])
+        mark_mcp_seen(self.repo)
+        self.assertEqual(self.service.row(folder)["next_step"], "")
+
+    def test_packaged_agent_config_uses_executable_entry(self):
+        executable = self.home / "app" / "Meeting Desk Web.exe"
+        executable.parent.mkdir()
+        executable.write_bytes(b"binary")
+        with patch("src.agent_connection.is_frozen", return_value=True), \
+             patch("src.agent_connection.sys.executable", str(executable)), \
+             patch("src.agent_connection.subprocess.run", return_value=SimpleNamespace(returncode=0)) as run:
+            result = connection_info(self.repo)
+        config = json.loads(result["config_json"])["mcpServers"]["meeting-desk"]
+        self.assertEqual(config, {"command": str(executable.resolve()), "args": ["--mcp-server"],
+                                  "cwd": str(executable.parent.resolve())})
+        self.assertEqual(run.call_args.args[0], [str(executable.resolve()), "--check-mcp"])
+        self.assertTrue(result["server_ok"])
+        self.assertEqual(result["status"], "可以接上")
+        self.assertEqual(result["install_command"], "")
 
     def test_builtin_handoff_without_custom_notes_and_optional_mcp_profile(self):
         for note in self.notes.glob("*.md"):
@@ -254,7 +295,7 @@ class DesktopTests(unittest.TestCase):
         help_result = dispatch(self.service, {"action": "help"})
         listed = [item["name"] for item in help_result["actions"]]
         self.assertEqual(listed, [item["name"] for item in ACTION_REGISTRY])
-        self.assertEqual(set(listed), {"help", "environment", "settings", "list", "list_jobs", "inspect",
+        self.assertEqual(set(listed), {"help", "environment", "agent_connection", "settings", "list", "list_jobs", "inspect",
                                        "import", "process", "handoff", "import_cleaned", "import_job",
                                        "import_notes", "review", "preview", "rename", "save_edit", "select_raw", "prompts_info",
                                        "export_prompts", "import_prompts", "create_prompt_template", "open_prompts_dir"})

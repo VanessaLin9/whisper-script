@@ -7,7 +7,7 @@ root = Path(SPECPATH).parent
 app_name = 'Meeting Desk Web'
 icon = (root / '.local' / 'pkg-build' / 'MeetingDesk.icns' if sys.platform == 'darwin'
         else root / 'desktop' / 'assets' / 'MeetingDesk.ico')
-modules = collect_submodules('src') + collect_submodules('scripts')
+modules = collect_submodules('src') + collect_submodules('scripts') + collect_submodules('mcp') + collect_submodules('mcp_types')
 a = Analysis(
     [str(root / 'packaging' / 'entry.py')],
     pathex=[str(root)],
