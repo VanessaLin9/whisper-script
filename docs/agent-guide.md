@@ -1,5 +1,23 @@
 # 接上 AI 助理
 
+## Mac 安裝（由 agent 執行）
+
+使用者只需說「幫我安裝 Meeting Desk」並提供官方 repo：<https://github.com/VanessaLin9/whisper-script>。Agent 在使用者家目錄選擇一個尚不存在的專案資料夾（例如 `~/whisper-script`）；若已有 clone，就在該 clone 內繼續，先確認使用者既有設定。接著執行：
+
+```bash
+git clone https://github.com/VanessaLin9/whisper-script.git ~/whisper-script
+cd ~/whisper-script
+bash scripts/install-mac.sh
+```
+
+腳本會檢查 Xcode 命令列工具、Python 3.10+、FFmpeg、CMake，必要時才需要 Homebrew；然後從 ggml-org 官方來源取得 whisper.cpp，以 Metal 編譯 whisper-cli，從官方 Hugging Face 來源下載 medium 多語言模型並核對大小與 SHA-256，建立 `.venv`、安裝 MCP 依賴、編譯並開啟原生 App。所有步驟都可重跑。Agent 可先用 `--dry-run` 只檢查，`--no-open` 只安裝不開 App；進階參數 `--repo`、`--whisper-root`、`--model-dir` 接絕對路徑，`--model small|medium` 可選模型，`--skip-model` 略過模型但首次轉錄前仍須下載。`--help` 列出用法。自訂安裝位置時，先確認 Meeting Desk 目前設定的 whisper.cpp 路徑；腳本不覆寫既有設定。
+
+讀取最後一行 `RESULT: ok|needs_user|failed` 並核對退出碼：`0` 表示成功，`10` 表示要使用者完成系統操作後重跑，其他非零表示失敗。`--dry-run` 的 `ok` 只代表檢查完成，尚未安裝。遇到 `needs_user`，先用白話告訴使用者要看哪個視窗、按哪裡，等使用者完成後再執行同一腳本。遇到 `failed`，向使用者說明腳本顯示的原因與下一步；不要把逐字稿、錄音或本機設定內容貼進聊天。
+
+使用者可能需要自己操作的視窗：Xcode 命令列工具安裝視窗（按「安裝」並等待）；Homebrew 官方安裝流程或系統密碼提示（使用者自行操作或輸入密碼）；首次開 App 的 macOS 權限提示（依用途決定允許）。Agent 不索取密碼、金鑰或 token，不繞過系統視窗，不覆寫 `.env` 或既有 `desktop_settings.json`，也不讀寫真實會議資料。
+
+安裝完成後，腳本會呼叫 `agent_connection` 並印出狀態、MCP 設定和給 agent 的指示。若顯示「可以接上」或「已接上」，agent 將 `config_json` 加入自己所用的 MCP 客戶端設定，重新載入，再呼叫 `meeting-desk` 的唯讀 `environment` 驗證；腳本本身不修改 agent 設定。若 MCP 檢查失敗，依畫面上的 `hint` 與安裝指令處理後再驗證。App 位於 repo 的 `.local/Meeting Desk.app`，可執行 `open ".local/Meeting Desk.app"` 再開啟。Windows 使用者請改用 [README 的 Windows 安裝檔](../README.md#下載)。
+
 Meeting Desk 在這台電腦轉錄音檔。清洗逐字稿和製作筆記需要你自己的 AI 助理接手；程式本身不帶金鑰，也不會自行呼叫 AI。
 
 首次啟動的「接上 AI 助理」會填好這台電腦的路徑。複製「給 AI 助理的一句話指令」貼給自己的助理，它會加入 MCP 設定、重新載入並呼叫唯讀的 `environment` 確認。也可複製「MCP 設定」自己貼。按「測試連線」可查看本機套件、啟動能力和最近連線；這一步可略過，轉錄照常使用。之後到「環境與設定 → 接上 AI 助理」重開。
