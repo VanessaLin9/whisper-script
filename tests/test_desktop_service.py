@@ -9,6 +9,7 @@ import sys
 import tempfile
 import time
 import unittest
+from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -1752,12 +1753,15 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual(row["stale_reasons"], ["meeting_dir"])
         self.assertIsNone(row["stale_detail"])
 
-    def test_list_jobs_result_ready_false_before_outbox_result_and_updated_at_is_taipei(self):
+    def test_list_jobs_result_ready_false_before_outbox_result_and_updated_at_has_local_offset(self):
         folder = self.prepared()
         packet = self.service.handoff(str(folder), "test")
         row = next(item for item in self.service.list_jobs()["jobs"] if item["job_id"] == Path(packet["path"]).stem)
         self.assertFalse(row["result_ready"])
-        self.assertIn("+08:00", row["updated_at"])
+        self.assertEqual(
+            datetime.fromisoformat(row["updated_at"]).utcoffset(),
+            datetime.now().astimezone().utcoffset(),
+        )
         result_path = Path(row["expected_output"]["result_path"])
         result_path.write_text("{}", encoding="utf-8")
         row = next(item for item in self.service.list_jobs()["jobs"] if item["job_id"] == Path(packet["path"]).stem)
