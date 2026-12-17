@@ -126,6 +126,9 @@ def main(argv=None):
     if argv == ["--mcp-server"]:
         from src.mcp_server.server import main as mcp_main
         return mcp_main()
+    if len(argv) == 2 and argv[0] == "--mcp-transcribe-worker":
+        from src.mcp_server.transcription_worker import main as worker_main
+        return worker_main([argv[1]])
     if argv in (["--self-test"], ["--self-test", "--expect-first-run"]):
         return _self_test(expect_first_run=argv == ["--self-test", "--expect-first-run"])
     parser = argparse.ArgumentParser(description="啟動 Meeting Desk 本機介面")

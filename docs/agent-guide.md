@@ -2,7 +2,16 @@
 
 ## Mac 安裝（由 agent 執行）
 
-使用者只需說「幫我安裝 Meeting Desk」並提供官方 repo：<https://github.com/VanessaLin9/whisper-script>。Agent 在使用者家目錄選擇一個尚不存在的專案資料夾（例如 `~/whisper-script`）；若已有 clone，就在該 clone 內繼續，先確認使用者既有設定。接著執行：
+使用者只需說「幫我安裝 Meeting Desk」並提供官方 repo：<https://github.com/VanessaLin9/whisper-script>。Agent 在使用者家目錄選一個新的專案資料夾（例如 `~/whisper-script`）。
+
+安裝範例資料夾若已經存在，先看它是什麼，不要直接沿用：
+
+- 不是 git 資料夾，或 remote 不是官方 repo `https://github.com/VanessaLin9/whisper-script`：換一個新資料夾名稱，不可沿用。
+- 是官方 repo，但裡面已有未提交的修改，或使用者說這是自己在開發的 checkout：換一個新資料夾（例如 `~/MeetingDesk`），不可沿用，以免安裝和編譯蓋到開發中的檔案。
+- 是乾淨的 Meeting Desk clone，而且使用者就是要在這裡安裝：可以在該資料夾繼續，並先確認既有設定。
+- 不確定時，改用新資料夾。
+
+接著執行：
 
 ```bash
 git clone https://github.com/VanessaLin9/whisper-script.git ~/whisper-script
@@ -14,15 +23,46 @@ bash scripts/install-mac.sh
 
 讀取最後一行 `RESULT: ok|needs_user|failed` 並核對退出碼：`0` 表示成功，`10` 表示要使用者完成系統操作後重跑，其他非零表示失敗。`--dry-run` 的 `ok` 只代表檢查完成，尚未安裝。遇到 `needs_user`，先用白話告訴使用者要看哪個視窗、按哪裡，等使用者完成後再執行同一腳本。遇到 `failed`，向使用者說明腳本顯示的原因與下一步；不要把逐字稿、錄音或本機設定內容貼進聊天。
 
-使用者可能需要自己操作的視窗：Xcode 命令列工具安裝視窗（按「安裝」並等待）；Homebrew 官方安裝流程或系統密碼提示（使用者自行操作或輸入密碼）；首次開 App 的 macOS 權限提示（依用途決定允許）。Agent 不索取密碼、金鑰或 token，不繞過系統視窗，不覆寫 `.env` 或既有 `desktop_settings.json`，也不讀寫真實會議資料。
+全新的 Mac 可能會跳出這些視窗，都屬正常，請用白話先告訴使用者再讓他操作：
 
-安裝完成後，腳本會呼叫 `agent_connection` 並印出狀態、MCP 設定和給 agent 的指示。若顯示「可以接上」或「已接上」，agent 將 `config_json` 加入自己所用的 MCP 客戶端設定，重新載入，再呼叫 `meeting-desk` 的唯讀 `environment` 驗證；腳本本身不修改 agent 設定。若 MCP 檢查失敗，依畫面上的 `hint` 與安裝指令處理後再驗證。App 位於 repo 的 `.local/Meeting Desk.app`，可執行 `open ".local/Meeting Desk.app"` 再開啟。Windows 使用者請改用 [README 的 Windows 安裝檔](../README.md#下載)。
+- Xcode 命令列工具安裝視窗：按「安裝」並等待完成。
+- Homebrew 尚未安裝時，依 <https://brew.sh> 的官方說明安裝；系統若要求輸入電腦密碼，只在那個系統視窗輸入，不要把密碼貼給助理。
+- 編譯 whisper.cpp 時，終端機會出現大量訊息和警告。這是正常的，只要最後一行是 `RESULT: ok` 就代表成功。
+
+Agent 不索取密碼、金鑰或 token，不繞過系統視窗，不覆寫 `.env` 或既有 `desktop_settings.json`，也不讀寫真實會議資料。首次開 App 若 macOS 詢問權限，依用途由使用者決定是否允許。
+
+安裝完成後，腳本會呼叫 `agent_connection` 並印出狀態、MCP 設定和給 agent 的指示。若顯示「可以接上」或「已接上」，agent 將 `config_json` 加入自己所用的 MCP 客戶端設定，重新載入，再呼叫 `meeting-desk` 的唯讀 `environment` 驗證；腳本本身不修改 agent 設定。若 MCP 檢查失敗，依畫面上的 `hint` 與安裝指令處理後再驗證。Windows 使用者請改用 [README 的 Windows 安裝檔](../README.md#下載)。
+
+### App 放在哪裡、之後怎麼打開
+
+App 裝在專案資料夾裡的 `.local/Meeting Desk.app`，例如 `~/whisper-script/.local/Meeting Desk.app`。它不在「應用程式」資料夾，Launchpad 裡也找不到。`.local` 以點開頭，Finder 預設會隱藏。
+
+之後要再開：
+
+1. 請助理執行 `open "<專案路徑>/.local/Meeting Desk.app"`。
+2. 或在 Finder 按 Command+Shift+. 顯示隱藏項目，打開專案資料夾裡的 `.local`，雙擊 `Meeting Desk.app`。
+3. 想以後好找，把 `Meeting Desk.app` 拖到 Dock，之後從 Dock 打開。助理也可以在桌面做一個替身，方便雙擊。
+
+### Mac 畫面上的按鈕
+
+Mac 原生 App 沒有 Windows 那種首次啟動精靈。模型由安裝腳本下載。打開後：
+
+- 左上角是「匯入音檔」。還沒有會議時，中間空白頁是「選擇音訊檔案」。也可以把音檔拖進視窗。
+- 左下齒輪旁的文字是「本機設定」。裡面可以改會議資料夾、whisper.cpp、模型、執行緒，以及「進階：轉錄語言」。
+- 左側有「接上 AI 助理」。還沒接上時，這個按鈕會比較醒目，畫面上方也會出現一句簡短提示，可以關掉。這一步可略過，不影響轉錄。
+- 「本機設定」裡同樣有「接上 AI 助理」按鈕，不用再往下展開才找得到。
+
+標題列顯示目前的語言設定（預設「自動偵測」）和模型名稱。上次 MCP 連線時間以這台 Mac 的本地時區顯示。經由 MCP 匯入或建立的會議會自動出現在左側清單，不必手動按重新整理；清單大約每 5 秒更新一次，會議資料夾有新增時也會再更新。
+
+### 把助理接上這台 Mac
 
 Meeting Desk 在這台電腦轉錄音檔。清洗逐字稿和製作筆記需要你自己的 AI 助理接手；程式本身不帶金鑰，也不會自行呼叫 AI。
 
-首次啟動的「接上 AI 助理」會填好這台電腦的路徑。複製「給 AI 助理的一句話指令」貼給自己的助理，它會加入 MCP 設定、重新載入並呼叫唯讀的 `environment` 確認。也可複製「MCP 設定」自己貼。按「測試連線」可查看本機套件、啟動能力和最近連線；這一步可略過，轉錄照常使用。之後到「環境與設定 → 接上 AI 助理」重開。
+按「接上 AI 助理」會顯示這台電腦的路徑。複製「給 AI 助理的一句話指令」貼給自己的助理，它會加入 MCP 設定、重新載入並呼叫唯讀的 `environment` 確認。也可複製「MCP 設定」自己貼。按「測試連線」可查看本機套件、啟動能力和最近連線。
 
-以下是原始碼安裝的手動範例。若缺少 MCP 套件，App 會提供可複製的安裝指令。打包版會使用安裝好的程式啟動 MCP，請直接複製 App 產生的設定。在 Cursor 的 MCP 設定檔加入以下內容，把佔位路徑換成你電腦上這個專案的實際路徑：
+有些助理每次呼叫工具都會關掉 MCP 連線。轉錄改由獨立背景程序繼續，連線中斷不會取消。下一次連線請用同一個 `job_id` 呼叫 `transcribe_status`。只有 `transcribe_cancel` 會取消。
+
+以下是原始碼安裝的設定範例。若缺少 MCP 套件，App 會提供可複製的安裝指令。打包版請直接複製 App 產生的設定。把佔位路徑換成這台電腦上的專案路徑。Cursor 的 MCP 設定（`mcp.json`）加入：
 
 ```json
 {
@@ -45,7 +85,19 @@ args = ["-m", "src.mcp_server"]
 cwd = "<專案路徑>"
 ```
 
-Windows 請把執行檔路徑改成 `<專案路徑>\\.venv\\Scripts\\python.exe`。接好後，助理可以列出會議與待辦工作、讀取預覽、建立清洗或筆記交接、匯入結果。你可以把音檔拖入或附給助理，也可以在 Meeting Desk 按「一鍵轉錄」，選檔或拖入音檔後按「開始轉錄」。助理會定期查進度，完成後接著帶你清洗。
+Claude Desktop 的設定檔與 Cursor 使用同一種 `mcpServers` JSON。macOS 路徑是 `~/Library/Application Support/Claude/claude_desktop_config.json`，Windows 是 `%APPDATA%\Claude\claude_desktop_config.json`。
+
+Claude Code 可把同一段 `mcpServers` 放進使用者設定 `~/.claude.json`，或專案裡的 `.mcp.json`。`cwd` 要填專案路徑。這是本機設定，不要把含有自己電腦路徑的檔案提交進 git。
+
+Windows 請把執行檔路徑改成 `<專案路徑>\\.venv\\Scripts\\python.exe`。接好後，助理可以列出會議與待辦工作、讀取預覽、建立清洗或筆記交接、匯入結果。你可以把音檔拖入或附給助理。Mac App 按「匯入音檔」或「選擇音訊檔案」。Windows 網頁工作台按「一鍵轉錄」，選檔或拖入音檔後按「開始轉錄」。助理會定期查進度，完成後接著帶你清洗。
+
+### Mac 解除安裝
+
+1. 先關掉 Meeting Desk 視窗。若 Dock 上還有圖示，在圖示上按右鍵選「退出」。
+2. 刪除專案資料夾（例如 `~/whisper-script`）。App 在這個資料夾的 `.local` 裡，會一起刪掉；不用另外到「應用程式」資料夾找。
+3. whisper.cpp 和模型預設在 `~/whisper.cpp`，不在專案資料夾裡。問使用者要不要保留：還可能再安裝就留著；確定不要了再刪除整個 `~/whisper.cpp`。
+4. 從助理的 MCP 設定移除 `meeting-desk` 這一筆即可，不要刪掉整個設定檔。Cursor 是 `mcp.json`，Codex 是 `config.toml`，Claude Desktop 是 `claude_desktop_config.json`，Claude Code 是 `~/.claude.json` 或專案 `.mcp.json`。
+5. 會議錄音與逐字稿在會議資料夾（預設是家目錄的 `MeetingRecords`）。解除安裝不會刪它們。只有使用者明確要求時才刪。
 
 助理若看得到音檔的本機絕對路徑（例如終端機拖曳貼上的路徑或 IDE 附件路徑），會還原外層引號與 `\ ` 等 shell 跳脫，直接用 `transcribe_start` 轉錄，無須你重打。若附件只有檔案內容、看不到路徑，MCP 只能讀這台電腦上的檔案；助理會用自己的檔案工具在設定的會議資料夾、`~/Downloads`、語音備忘錄匯出位置找最近音檔，列出候選請你選，支援確認框時會使用確認框。若仍找不到，請在 Finder 對檔案按右鍵、按住 Option，選「拷貝為路徑名稱」並貼上。
 
@@ -68,13 +120,13 @@ Windows 請把執行檔路徑改成 `<專案路徑>\\.venv\\Scripts\\python.exe`
 | Windows 沒有 NVIDIA，只能用 CPU | 使用 small。medium 沒有顯卡加速會明顯變慢；只有使用者明確很在意準確度且能等待時才改選 medium。 |
 | Mac | 使用 medium；whisper-cli 自動用 Metal（Apple GPU），不用 CUDA 套件。 |
 
-讀 `gpu.detected` 判斷有無 NVIDIA；`gpu.package_status` 是「未下載／已安裝／損毀」；`gpu.backend` 是目前設定下預計使用的後端；`gpu.offer` 表示介面是否還會詢問下載。`recommended_model` 是依電腦選出的模型，`advice` 是可直接轉述的下一步。也要核對 `settings.model`、`settings.accelerator`（`auto`／`cpu`）、`settings.threads`（0 或空代表自動）與 `auto_threads`（自動值）。若模型或執行緒設定需要調整，可呼叫對應 section 的 `open_settings` 標亮欄位，清楚說明建議。
+讀 `gpu.detected` 判斷有無 NVIDIA；`gpu.package_status` 是「未下載／已安裝／損毀」；`gpu.backend` 是目前設定下預計使用的後端，Mac 為 `metal`（與建議文字的 Metal 一致），Windows 為 `gpu` 或 `cpu`；`gpu.offer` 表示介面是否還會詢問下載。`recommended_model` 是依電腦選出的模型，`advice` 是可直接轉述的下一步。也要核對 `settings.model`、`settings.accelerator`（`auto`／`cpu`）、`settings.threads`（0 或空代表自動）與 `auto_threads`（自動值）。若模型或執行緒設定需要調整，可呼叫對應 section 的 `open_settings` 標亮欄位，清楚說明建議。
 
 「自動使用 GPU」是建議預設：有 NVIDIA 且套件已安裝時用 GPU，否則用 CPU。「改用 CPU」會強制用 CPU，只有 GPU 不穩或對照速度時才改。執行緒建議留空，自動取邏輯核心數一半、最多 8；除非使用者明確要求，無須更動。small 約 488 MB、較快；medium 約 1.5 GB、中文較準，但約需兩倍時間。一般會議不要主動建議 tiny、base 或 large-v3。
 
 GPU 套件從官方 whisper.cpp release 下載，約 736 MB，解壓後約 1.3 GB，下載前約需 2.1 GB 可用空間；存於 `%LOCALAPPDATA%\WhisperScript\accelerators\cuda\b5907\`。可在「環境與設定」下載或「移除套件」；轉錄中或下載中不能移除。下載可續傳並核對 SHA-256，不需另裝 CUDA Toolkit。多數情況照建議設定即可。
 
-透過 MCP 只要把本機絕對路徑傳給 `transcribe_start(path=...)`；標題和時間由 Desk 推定，已儲存的模型、CPU／GPU 和執行緒設定保留。轉錄中用 `transcribe_status` 讀進度百分比、估計剩餘時間和這次的 `backend`；完成時 `files.raw` 與 `files.srt` 是可直接告訴使用者的 TXT／SRT 路徑；畫面進度文字也會顯示後端。`backend` 會是「GPU（NVIDIA CUDA）」、「CPU」、「Mac（Metal）」或「GPU 失敗，已改用 CPU 完成」。最後一種表示結果仍可用，不必重跑；之後可建議更新 NVIDIA 驅動（CUDA 12.4 需 551.61 以上），或暫時在設定改用 CPU，不必重裝程式。若要核對執行紀錄，在「環境與設定」按「開啟 log 資料夾」，Windows 路徑是 `%LOCALAPPDATA%\WhisperScript\logs\`。stderr 需出現 `whisper_backend_init_gpu: using CUDA<數字> backend` 才算真的用 GPU；只有 `ggml_cuda_init: found … CUDA devices` 或 `use gpu = 1` 不夠。不要把逐字稿貼進聊天。
+透過 MCP 只要把本機絕對路徑傳給 `transcribe_start(path=...)`；標題和時間由 Desk 推定，已儲存的模型、CPU／GPU 和執行緒設定保留。用戶端斷線不會取消進行中的轉錄，下一次連線用同一個 `job_id` 呼叫 `transcribe_status`；只有 `transcribe_cancel` 會取消。轉錄中用 `transcribe_status` 讀進度百分比、估計剩餘時間和這次的 `backend`；完成時 `files.raw` 與 `files.srt` 是可直接告訴使用者的 TXT／SRT 路徑；畫面進度文字也會顯示後端。`backend` 會是「GPU（NVIDIA CUDA）」、「CPU」、「Mac（Metal）」或「GPU 失敗，已改用 CPU 完成」。最後一種表示結果仍可用，不必重跑；之後可建議更新 NVIDIA 驅動（CUDA 12.4 需 551.61 以上），或暫時在設定改用 CPU，不必重裝程式。若要核對執行紀錄，在「環境與設定」按「開啟 log 資料夾」，Windows 路徑是 `%LOCALAPPDATA%\WhisperScript\logs\`。stderr 需出現 `whisper_backend_init_gpu: using CUDA<數字> backend` 才算真的用 GPU；只有 `ggml_cuda_init: found … CUDA devices` 或 `use gpu = 1` 不夠。不要把逐字稿貼進聊天。
 
 遇到空間不足，請使用者清出空間後重試；模型或套件都會先檢查空間。下載中斷就重新開啟續傳；SHA-256 驗證失敗或檔案不完整，移除後重新下載。會議根目錄若在 OneDrive 同步的「文件」裡，清理暫存可能被鎖住而顯示失敗，即使逐字稿已產生；建議改到非 OneDrive 路徑。「轉錄警告」表示同一句重複太多次，後段可能沒轉出來；請檢查並換模型或再轉一次，會議不會被標成失敗。SmartScreen 可先核對 SHA-256，再按「其他資訊」→「仍要執行」。其他錯誤請照畫面的白話下一步處理。
 

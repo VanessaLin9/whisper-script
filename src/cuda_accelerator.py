@@ -14,7 +14,7 @@ import zipfile
 from pathlib import Path
 
 from src.model_download import ModelDownloader, DownloadCancelled, dependencies
-from src.platform_support import data_dir, is_windows, subprocess_window_flags
+from src.platform_support import data_dir, is_macos, is_windows, subprocess_window_flags
 
 REPO = Path(__file__).resolve().parents[1]
 _GPU_LOG = re.compile(r"whisper_backend_init_gpu:\s*using\s+CUDA\d+\s+backend", re.I)
@@ -104,6 +104,9 @@ def package_status(*, spec=None, folder=None) -> str:
 
 
 def selected_backend(accelerator="auto", *, detected=None, status=None) -> str:
+    """Windows 回傳 gpu 或 cpu。Mac 的 whisper-cli 使用 Metal，回傳 metal，與 environment 的建議文字一致。"""
+    if is_macos():
+        return "metal"
     if detected is None:
         detected = detect_nvidia()
     if status is None:

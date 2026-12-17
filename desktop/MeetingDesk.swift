@@ -1,6 +1,57 @@
 import SwiftUI
 import AppKit
+import Darwin
 import UniformTypeIdentifiers
+
+func transcriptionLanguageLabel(_ settings: [String: Any]) -> String {
+    switch settings["language"] as? String ?? "auto" {
+    case "zh": return "中文"
+    case "en": return "英文"
+    case "ja": return "日文"
+    case "ko": return "韓文"
+    default: return "自動偵測"
+    }
+}
+
+func readableLocalTime(_ value: String) -> String {
+    let iso = ISO8601DateFormatter()
+    iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+    var date = iso.date(from: value)
+    if date == nil {
+        iso.formatOptions = [.withInternetDateTime]
+        date = iso.date(from: value)
+    }
+    if date == nil {
+        let fallback = DateFormatter()
+        fallback.locale = Locale(identifier: "en_US_POSIX")
+        fallback.timeZone = TimeZone(secondsFromGMT: 0)
+        fallback.dateFormat = "yyyy-MM-dd'T'HH:mm:ssXXXXX"
+        date = fallback.date(from: value)
+    }
+    guard let date else { return value }
+    let formatter = DateFormatter()
+    formatter.locale = Locale.current
+    formatter.timeZone = TimeZone.current
+    formatter.dateStyle = .medium
+    formatter.timeStyle = .short
+    return formatter.string(from: date)
+}
+
+final class MeetingListWatch {
+    private let source: DispatchSourceFileSystemObject
+    init?(root: String, onChange: @escaping () -> Void) {
+        let fd = Darwin.open(root, Darwin.O_EVTONLY)
+        guard fd >= 0 else { return nil }
+        let source = DispatchSource.makeFileSystemObjectSource(
+            fileDescriptor: fd, eventMask: [.write, .rename, .delete], queue: .main)
+        source.setEventHandler(handler: onChange)
+        source.setCancelHandler { Darwin.close(fd) }
+        source.resume()
+        self.source = source
+    }
+    func cancel() { source.cancel() }
+    deinit { source.cancel() }
+}
 
 struct Meeting: Identifiable {
     let id: String
@@ -119,7 +170,14 @@ final class Desk: ObservableObject {
     @Published var importDraft: [String: String]?
     @Published var showSettings = false
     @Published var showAgentWizard = false
+    @Published var showAgentSetup = false
+    @Published var agentHintDismissed = UserDefaults.standard.bool(forKey: "MeetingDesk.agentHintDismissed")
     @Published var agentConnection: [String: Any] = [:]
+    private var meetingListTimer: Timer?
+    private var listWatch: MeetingListWatch?
+    private var watchedRoot = ""
+    private var listRefreshInFlight = false
+    private var listRefreshPending = false
     @Published var showReview = false
     @Published var handoffNotice: HandoffNotice?
     var active: Process?
@@ -216,7 +274,16 @@ final class Desk: ObservableObject {
         }
     }
 
+    var showAgentHint: Bool {
+        !showAgentWizard && !agentHintDismissed && !agentConnection.isEmpty
+            && (agentConnection["status"] as? String) != "已接上"
+    }
+    func dismissAgentHint() {
+        agentHintDismissed = true
+        UserDefaults.standard.set(true, forKey: "MeetingDesk.agentHintDismissed")
+    }
     func load() {
+        ensureMeetingListUpdates()
         call(["action": "environment"]) { value in
             self.settings = value["settings"] as? [String: Any] ?? [:]
             self.checks = value["checks"] as? [[String: Any]] ?? []
@@ -246,6 +313,122 @@ final class Desk: ObservableObject {
             if let warnings = value["warnings"] as? [String], !warnings.isEmpty { self.notice = warnings.joined(separator: "\n") }
             if let selected = self.selected, !self.meetings.contains(where: { $0.id == selected }) { self.selected = nil }
             self.readPreview()
+        }
+    }
+    func ensureMeetingListUpdates() {
+        if meetingListTimer == nil {
+            let timer = Timer(timeInterval: 5, repeats: true) { [weak self] _ in
+                self?.refreshMeetingsQuietly()
+            }
+            RunLoop.main.add(timer, forMode: .common)
+            meetingListTimer = timer
+        }
+        watchMeetingRoot()
+    }
+    func watchMeetingRoot() {
+        let root = ((settings["output_root"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !root.isEmpty else { return }
+        let expanded = (root as NSString).expandingTildeInPath
+        guard expanded != watchedRoot else { return }
+        listWatch?.cancel()
+        if let watch = MeetingListWatch(root: expanded, onChange: { [weak self] in self?.refreshMeetingsQuietly() }) {
+            listWatch = watch
+            watchedRoot = expanded
+        } else {
+            listWatch = nil
+        }
+    }
+    func meetingSignature(_ rows: [Meeting]) -> String {
+        rows.map { "\($0.id)|\($0.status)|\($0.title)|\($0.date)|\($0.prepared)|\($0.cleaned)|\($0.reviewed)|\($0.error)" }.joined(separator: "\n")
+    }
+    func refreshMeetingsQuietly() {
+        watchMeetingRoot()
+        if busy {
+            return
+        }
+        if listRefreshInFlight {
+            listRefreshPending = true
+            return
+        }
+        listRefreshInFlight = true
+        let selectedId = selected
+        let previous = meeting
+        launchQuiet(["action": "list"]) { [weak self] value in
+            guard let self = self else { return }
+            self.listRefreshInFlight = false
+            if let value = value, value["ok"] as? Bool == true {
+                let next = (value["meetings"] as? [[String: Any]] ?? []).map(Meeting.init)
+                if self.meetingSignature(next) != self.meetingSignature(self.meetings) {
+                    self.meetings = next
+                    if let selectedId, !next.contains(where: { $0.id == selectedId }) { self.selected = nil }
+                    let current = self.meetings.first { $0.id == selectedId }
+                    if self.editor == nil, self.selected == selectedId, let current,
+                       previous == nil || previous?.status != current.status || previous?.prepared != current.prepared
+                        || previous?.cleaned != current.cleaned || previous?.reviewed != current.reviewed {
+                        self.loadPreviewQuietly()
+                    }
+                }
+            }
+            if self.listRefreshPending {
+                self.listRefreshPending = false
+                self.refreshMeetingsQuietly()
+            }
+        }
+    }
+    func loadPreviewQuietly() {
+        guard let meeting = meeting, !meeting.needsOrganization else { return }
+        launchQuiet(["action": "preview", "folder": meeting.id, "kind": previewKind]) { [weak self] value in
+            guard let self = self, let value = value, value["ok"] as? Bool == true, self.editor == nil, !self.busy else { return }
+            self.preview = value["text"] as? String ?? ""
+            self.previewPath = value["path"] as? String ?? ""
+            self.previewToken = value["token"] as? String ?? ""
+            self.previewEditable = value["editable"] as? Bool ?? false
+            self.previewEditError = value["edit_error"] as? String ?? ""
+            self.previewCues = (value["cues"] as? [[String: Any]] ?? []).map(SubtitleCue.init)
+        }
+    }
+    func launchQuiet(_ request: [String: Any], done: @escaping ([String: Any]?) -> Void) {
+        let process = Process()
+        let input = Pipe(), output = Pipe(), errors = Pipe()
+        process.executableURL = URL(fileURLWithPath: python)
+        process.arguments = ["-m", "src.desktop"]
+        process.currentDirectoryURL = URL(fileURLWithPath: repo)
+        var environment = ProcessInfo.processInfo.environment
+        environment["PYTHONPATH"] = repo
+        environment["PYTHONUNBUFFERED"] = "1"
+        environment["PATH"] = "/opt/homebrew/bin:/usr/local/bin:" + (environment["PATH"] ?? "/usr/bin:/bin")
+        process.environment = environment
+        process.standardInput = input
+        process.standardOutput = output
+        process.standardError = errors
+        errors.fileHandleForReading.readabilityHandler = { handle in _ = handle.availableData }
+        do {
+            try process.run()
+            input.fileHandleForWriting.write(try JSONSerialization.data(withJSONObject: request))
+            try input.fileHandleForWriting.close()
+        } catch {
+            errors.fileHandleForReading.readabilityHandler = nil
+            DispatchQueue.main.async { done(nil) }
+            return
+        }
+        DispatchQueue.global(qos: .utility).async {
+            var buffer = Data()
+            var result: [String: Any]?
+            while true {
+                let data = output.fileHandleForReading.availableData
+                if data.isEmpty { break }
+                buffer.append(data)
+                while let newline = buffer.firstIndex(of: 10) {
+                    let line = buffer.prefix(upTo: newline)
+                    buffer.removeSubrange(...newline)
+                    guard let event = try? JSONSerialization.jsonObject(with: line) as? [String: Any] else { continue }
+                    if event["type"] as? String == "result" { result = event }
+                }
+            }
+            process.waitUntilExit()
+            errors.fileHandleForReading.readabilityHandler = nil
+            let final = result
+            DispatchQueue.main.async { done(final) }
         }
     }
     func readPreview() {
@@ -325,7 +508,7 @@ final class Desk: ObservableObject {
         notice = ""
         call(["action": retranscribe ? "retranscribe" : "process", "folder": selected]) { result in
             let files = result["files"] as? [String: String] ?? [:]
-            let next = self.agentConnection["status"] as? String == "已接上" ? "下一步：按「清洗」交給 AI 助理；不清洗、直接使用 TXT／SRT 也可以。" : "下一步：先到「接上 AI 助理」設定，才能請助理清洗；也可直接使用 TXT／SRT。"
+            let next = self.agentConnection["status"] as? String == "已接上" ? "下一步：按「清洗」交給 AI 助理；不清洗、直接使用 TXT／SRT 也可以。" : "下一步：按左側「接上 AI 助理」，才能請助理清洗；也可直接使用 TXT／SRT。"
             let backup = result["backup"] as? String
             self.notice = "轉錄完成。TXT：\(files["raw"] ?? "")　SRT：\(files["srt"] ?? "")。可按資料夾開啟。\(backup.map { "舊稿已備份至：\($0)。" } ?? "")\(next)"
             self.previewKind = "prepared"
@@ -603,13 +786,29 @@ struct ContentView: View {
                 HStack {
                     VStack(alignment: .leading, spacing: 5) {
                         Text("讓每場討論，留下完整記錄。").font(.system(size: 23, weight: .semibold))
-                        Text("本機轉錄  /  繁體中文與英文  /  \(desk.settings["model"] as? String ?? "medium")")
+                        Text("本機轉錄  /  \(transcriptionLanguageLabel(desk.settings))  /  \(desk.settings["model"] as? String ?? "medium")")
                             .font(.system(size: 12)).foregroundStyle(.secondary)
                     }
                     Spacer()
                     Button(action: desk.chooseAudio) { Label("匯入音檔", systemImage: "plus") }
                         .buttonStyle(.borderedProminent).tint(accent).disabled(desk.busy)
                 }.padding(28)
+                if desk.showAgentHint {
+                    HStack(alignment: .top, spacing: 10) {
+                        Image(systemName: "sparkles")
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("還沒接上 AI 助理").font(.system(size: 13, weight: .semibold))
+                            Text("轉錄可以先用。要讓助理清洗逐字稿時，按左側「接上 AI 助理」。這一步可稍後再做。")
+                                .font(.system(size: 12)).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Button("接上 AI 助理") { desk.showAgentSetup = true }
+                            .buttonStyle(.borderedProminent).tint(accent)
+                        Button { desk.dismissAgentHint() } label: { Image(systemName: "xmark") }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("關閉提示")
+                    }.padding(.horizontal, 28).padding(.bottom, 16)
+                }
                 Divider()
                 if let meeting = desk.meeting { detail(meeting) } else { welcome }
                 if !desk.notice.isEmpty {
@@ -669,6 +868,19 @@ struct ContentView: View {
             ImportView(desk: desk, draft: desk.importDraft ?? [:])
         }
         .sheet(isPresented: $desk.showSettings) { SettingsView(desk: desk) }
+        .sheet(isPresented: $desk.showAgentSetup) {
+            VStack(alignment: .leading, spacing: 16) {
+                Text("接上 AI 助理").font(.title2.bold())
+                Text("把下面的設定貼給 AI 助理，它會接上這台電腦的 Meeting Desk。可略過，不影響轉錄。")
+                AgentSetupContent(desk: desk)
+                HStack {
+                    Spacer()
+                    Button("關閉") { desk.showAgentSetup = false }
+                        .buttonStyle(.borderedProminent)
+                        .keyboardShortcut(.defaultAction)
+                }
+            }.padding(24).frame(width: 580)
+        }
         .sheet(isPresented: $desk.showAgentWizard) {
             VStack(alignment: .leading, spacing: 16) {
                 Text("接上 AI 助理").font(.title2.bold())
@@ -746,10 +958,24 @@ struct ContentView: View {
                 }
             }
             Divider()
-            HStack {
+            VStack(alignment: .leading, spacing: 8) {
+                Button {
+                    desk.showAgentSetup = true
+                    desk.loadAgentConnection()
+                } label: {
+                    Label(desk.agentConnection["status"] as? String == "已接上" ? "AI 助理已接上" : "接上 AI 助理",
+                          systemImage: desk.agentConnection["status"] as? String == "已接上" ? "checkmark.circle" : "sparkles")
+                        .font(.system(size: 12, weight: .semibold))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(8)
+                        .background((desk.agentConnection["status"] as? String == "已接上") ? Color.clear : accent.opacity(0.16))
+                        .cornerRadius(8)
+                }.buttonStyle(.plain).disabled(desk.busy)
+                Button { desk.showSettings = true } label: {
+                    Label("本機設定", systemImage: "gearshape").font(.system(size: 12))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }.buttonStyle(.plain).disabled(desk.busy)
                 Label("音訊留在這台 Mac", systemImage: "internaldrive").font(.system(size: 10)).foregroundStyle(.secondary)
-                Spacer()
-                Button { desk.showSettings = true } label: { Image(systemName: "gearshape") }.buttonStyle(.plain).disabled(desk.busy)
             }
         }.padding(20).frame(width: 242).background(Color(nsColor: .controlBackgroundColor))
     }
@@ -813,7 +1039,7 @@ struct ContentView: View {
                 step("03", "LLM 清洗", meeting.cleaned)
                 step("04", "內容確認", meeting.reviewed)
             }.padding(15).background(Color(nsColor: .controlBackgroundColor)).cornerRadius(12)
-            nextAction(!meeting.prepared ? "轉錄並整理，產生 TXT／SRT" : meeting.cleaned && !meeting.reviewed ? "對照清洗稿並確認" : meeting.reviewed ? "清洗稿已確認；選格式後可準備會議記錄交接" : desk.agentConnection["status"] as? String != "已接上" ? "先到「接上 AI 助理」設定，才能請助理清洗" : meeting.cleanHandoff ? "把剪貼簿裡的指令貼給你的 AI 助理，完成後匯入清洗稿" : "按清洗交給 AI 助理；也可直接使用 TXT／SRT")
+            nextAction(!meeting.prepared ? "轉錄並整理，產生 TXT／SRT" : meeting.cleaned && !meeting.reviewed ? "對照清洗稿並確認" : meeting.reviewed ? "清洗稿已確認；選格式後可準備會議記錄交接" : desk.agentConnection["status"] as? String != "已接上" ? "按左側「接上 AI 助理」，才能請助理清洗" : meeting.cleanHandoff ? "把剪貼簿裡的指令貼給你的 AI 助理，完成後匯入清洗稿" : "按清洗交給 AI 助理；也可直接使用 TXT／SRT")
             if !meeting.error.isEmpty { Text(meeting.error).font(.system(size: 12)).foregroundStyle(.red).textSelection(.enabled) }
             HStack(spacing: 10) {
                 if !meeting.prepared {
@@ -1116,13 +1342,13 @@ private struct AgentSetupContent: View {
                 Text("\(info["status"] as? String ?? "尚未接上")。\(info["hint"] as? String ?? "")")
                     .font(.callout)
                 if let lastSeen = info["last_seen"] as? String {
-                    Text("上次連線：\(lastSeen)").font(.caption).foregroundStyle(.secondary)
+                    Text("上次連線：\(readableLocalTime(lastSeen))").font(.caption).foregroundStyle(.secondary)
                 }
                 AgentCopyLine(title: "MCP 設定", value: info["config_json"] as? String ?? "")
                 AgentCopyLine(title: "給 AI 助理的一句話指令", value: info["instruction"] as? String ?? "")
                 AgentCopyLine(title: "安裝指令", value: info["install_command"] as? String ?? "")
                 DisclosureGroup("貼到哪裡？") {
-                    Text("Cursor：MCP 設定的 mcp.json。Codex：請助理加入 config.toml。Claude Desktop：設定的 claude_desktop_config.json。")
+                    Text("Cursor：MCP 設定的 mcp.json。Codex：請助理加入 config.toml。Claude Desktop：claude_desktop_config.json。Claude Code：~/.claude.json 或專案的 .mcp.json。")
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 Button("測試連線") { desk.loadAgentConnection() }.disabled(desk.busy)
@@ -1174,7 +1400,12 @@ struct SettingsView: View {
                 Label(desk.checks[i]["name"] as? String ?? "", systemImage: desk.checks[i]["ok"] as? Bool == true ? "checkmark.circle.fill" : "exclamationmark.triangle")
                     .foregroundStyle(desk.checks[i]["ok"] as? Bool == true ? .green : .orange)
             }
-            DisclosureGroup("接上 AI 助理") { AgentSetupContent(desk: desk) }
+            Button("接上 AI 助理") {
+                dismiss()
+                DispatchQueue.main.async { desk.showAgentSetup = true }
+            }.disabled(desk.busy)
+            Text("左側也有「接上 AI 助理」。這裡不用再展開。")
+                .font(.caption).foregroundStyle(.secondary)
             Text("模型需已存在於 whisper.cpp/models。設定只套用新轉錄，不會重做既有逐字稿。變更會議資料夾會切換清單，不會搬移舊資料。")
                 .font(.caption).foregroundStyle(.secondary)
             HStack {

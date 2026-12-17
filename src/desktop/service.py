@@ -1509,7 +1509,7 @@ ACTION_REGISTRY = [
      "returns": ["actions", "name", "summary", "required", "optional", "returns", "read_only", "long_running", "cancellable"],
      "read_only": True, "long_running": False, "cancellable": False,
      "handler": "help"},
-    {"name": "environment", "summary": "選模型與 GPU 前先呼叫。language／settings.language 是目前設定的轉錄語言（預設 auto 自動偵測）。讀 gpu.detected（有無 NVIDIA）、gpu.package_status（未下載／已安裝／損毀）、gpu.backend、gpu.offer、settings.model／accelerator／threads、auto_threads、recommended_model 與 advice。沒有 NVIDIA：選 small，直接轉錄；套件已安裝：直接轉錄；Mac：選 medium，會自動用 Metal。只有 NVIDIA 套件未安裝、下載中或損毀時才呼叫 open_settings（section=gpu），請使用者按亮起來的地方操作；調整模型或執行緒時可指定對應 section。",
+    {"name": "environment", "summary": "選模型與 GPU 前先呼叫。language／settings.language 是目前設定的轉錄語言（預設 auto 自動偵測）。讀 gpu.detected（有無 NVIDIA）、gpu.package_status（未下載／已安裝／損毀）、gpu.backend（Mac 為 metal，與建議文字的 Metal 一致；Windows 為 gpu 或 cpu）、gpu.offer、settings.model／accelerator／threads、auto_threads、recommended_model 與 advice。沒有 NVIDIA：選 small，直接轉錄；套件已安裝：直接轉錄；Mac：選 medium，會自動用 Metal。只有 NVIDIA 套件未安裝、下載中或損毀時才呼叫 open_settings（section=gpu），請使用者按亮起來的地方操作；調整模型或執行緒時可指定對應 section。",
      "required": {}, "optional": {}, "returns": ["settings", "language", "checks", "profiles", "gpu", "auto_threads", "recommended_model", "advice"],
      "read_only": True, "long_running": False, "cancellable": False, "handler": "environment"},
     {"name": "agent_connection", "summary": "唯讀檢查本機 MCP 安裝與最近連線，提供可複製的設定與指令；不透過 MCP。",

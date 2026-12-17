@@ -1,5 +1,7 @@
 """MCP 轉錄包裝測試；不使用正式會議資料或真正 Whisper。"""
 import asyncio
+import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -10,10 +12,13 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from src.desktop.service import DesktopService
+from src.desktop.service import DesktopService, REPO
 from src.mcp_server.registry import transcription_tool_specs, validate_arguments
 from src.mcp_server.server import _completed_status, _failure_step, _guide_result, _serve_stdio, TRANSCRIPTION_HELP
-from src.mcp_server.transcription import TranscriptionManager, local_audio_path, safe_error_summary
+from src.mcp_server.transcription import (
+    TranscriptionManager, _pid_alive, local_audio_path, run_transcription_job, safe_error_summary,
+    spawn_detached, worker_command,
+)
 from src.transcription.types import Stage, TranscriptionError
 from src.transcription.subprocess_runner import DefaultSubprocessRunner
 
@@ -97,12 +102,31 @@ class ManagerTests(unittest.TestCase):
         self.audio.write_bytes(b'audio')
         self.folder = self.root / 'meetings' / 'meeting'
         self.folder.mkdir(parents=True)
-        self.manager = TranscriptionManager()
-        self.addCleanup(self.manager.close)
+        self.threads = []
+
+        def inline(job_path):
+            thread = threading.Thread(target=run_transcription_job, args=(job_path,), daemon=True)
+            thread.start()
+            self.threads.append(thread)
+            return os.getpid()
+
+        self.manager = TranscriptionManager(jobs_dir=self.root / 'jobs', spawn=inline)
         self.started = threading.Event()
         self.release = threading.Event()
         self.calls = []
         self.worker_languages = []
+        self.addCleanup(self._stop_workers)
+
+    def _stop_workers(self):
+        self.release.set()
+        for thread in self.threads:
+            thread.join(2)
+        self.manager.close()
+
+    def join_worker(self):
+        self.assertTrue(self.threads)
+        self.threads[-1].join(2)
+        self.assertFalse(self.threads[-1].is_alive())
 
     def fake_dispatch(self, service, request, cancellation=None, progress=None):
         self.calls.append(request['action'])
@@ -139,7 +163,7 @@ class ManagerTests(unittest.TestCase):
             self.assertEqual(status['stage'], 'transcribe')
             self.assertTrue(status['progress_events'])
             self.release.set()
-            self.manager._jobs[start['job_id']]['thread'].join(2)
+            self.join_worker()
             completed = self.manager.status(start['job_id'])
             self.assertEqual(completed['language'], 'auto')
             self.assertEqual(completed['status'], 'completed')
@@ -155,10 +179,9 @@ class ManagerTests(unittest.TestCase):
                 service_type.return_value.settings = {'model': 'small', 'language': configured_language}
                 started = self.manager.start(str(self.audio))
                 job_id = started['job_id']
-                self.assertEqual(self.manager._jobs[job_id]['language'], configured_language)
                 self.assertEqual(self.manager.status(job_id)['language'], configured_language)
                 self.release.set()
-                self.manager._jobs[job_id]['thread'].join(2)
+                self.join_worker()
                 self.assertEqual(self.worker_languages[-1], configured_language)
                 self.assertEqual(self.manager.status(job_id)['language'], configured_language)
                 service_type.return_value.save_settings.assert_not_called()
@@ -170,10 +193,9 @@ class ManagerTests(unittest.TestCase):
             service_type.return_value.settings = {'model': 'small', 'language': 'auto'}
             started = self.manager.start(str(self.audio), language='zh')
             self.assertEqual(service_type.return_value.settings['language'], 'zh')
-            self.assertEqual(self.manager._jobs[started['job_id']]['language'], 'zh')
             self.assertEqual(self.manager.status(started['job_id'])['language'], 'zh')
             self.release.set()
-            self.manager._jobs[started['job_id']]['thread'].join(2)
+            self.join_worker()
             self.assertEqual(self.worker_languages, ['zh'])
             self.assertEqual(self.manager.status(started['job_id'])['language'], 'zh')
             service_type.return_value.save_settings.assert_not_called()
@@ -184,21 +206,24 @@ class ManagerTests(unittest.TestCase):
                 self.manager.start(str(self.audio), language='invalid')
             service_type.assert_not_called()
 
-    def test_cancel_and_shutdown_stop_worker(self):
+    def test_explicit_cancel_stops_worker_but_close_does_not(self):
         with patch('src.mcp_server.transcription.DesktopService'), patch('src.mcp_server.transcription.dispatch', self.fake_dispatch):
             start = self.manager.start(str(self.audio))
             self.assertTrue(self.started.wait(1))
             self.assertEqual(self.manager.cancel(start['job_id'])['status'], 'cancelling')
             self.release.set()
-            self.manager._jobs[start['job_id']]['thread'].join(2)
+            self.join_worker()
             self.assertEqual(self.manager.status(start['job_id'])['status'], 'cancelled')
             self.release.clear()
             self.started.clear()
             second = self.manager.start(str(self.audio))
             self.assertTrue(self.started.wait(1))
-            self.release.set()
             self.manager.close()
-            self.assertEqual(self.manager.status(second['job_id'])['status'], 'cancelled')
+            self.assertEqual(self.manager.status(second['job_id'])['status'], 'running')
+            self.assertIn('連線中斷不會取消', second['next_step'])
+            self.release.set()
+            self.join_worker()
+            self.assertEqual(self.manager.status(second['job_id'])['status'], 'completed')
 
     def test_failed_status_includes_bounded_safe_diagnostic(self):
         def failing_dispatch(service, request, cancellation=None, progress=None):
@@ -208,7 +233,7 @@ class ManagerTests(unittest.TestCase):
                                      diagnostic='banner\nInvalid data found when processing input\x1b\n')
         with patch('src.mcp_server.transcription.DesktopService'), patch('src.mcp_server.transcription.dispatch', failing_dispatch):
             started = self.manager.start(str(self.audio))
-            self.manager._jobs[started['job_id']]['thread'].join(2)
+            self.join_worker()
         status = self.manager.status(started['job_id'])
         self.assertEqual(status['status'], 'failed')
         self.assertIn('請檢查音檔', status['error'])
@@ -217,17 +242,22 @@ class ManagerTests(unittest.TestCase):
         self.assertLessEqual(len(safe_error_summary(RuntimeError('x' * 500))), 300)
         self.assertNotIn('secret', safe_error_summary(RuntimeError('TOKEN=secret --command /Users/user/audio.wav')))
 
-    def test_close_has_shared_join_deadline(self):
-        worker = Mock()
-        worker.join.side_effect = lambda timeout: time.sleep(0.02)
-        controller = Mock()
-        self.manager._jobs['hung'] = {'status': 'running', 'controller': controller, 'thread': worker}
-        self.manager.close()
-        controller.cancel.assert_called_once()
-        self.assertGreaterEqual(worker.join.call_args.args[0], 0)
-        self.assertLessEqual(worker.join.call_args.args[0], 5)
+    def test_close_does_not_cancel_or_join_background_work(self):
+        with patch('src.mcp_server.transcription.DesktopService'), patch('src.mcp_server.transcription.dispatch', self.fake_dispatch):
+            started = self.manager.start(str(self.audio))
+            self.assertTrue(self.started.wait(1))
+            before = time.monotonic()
+            self.manager.close()
+            self.assertLess(time.monotonic() - before, 0.5)
+            self.assertEqual(self.manager.status(started['job_id'])['status'], 'running')
+            other = TranscriptionManager(jobs_dir=self.manager.jobs_dir, spawn=lambda _path: os.getpid())
+            self.assertEqual(other.status(started['job_id'])['status'], 'running')
+            self.assertEqual(other.status(started['job_id'])['stage'], 'transcribe')
+            self.release.set()
+            self.join_worker()
+            self.assertEqual(self.manager.status(started['job_id'])['status'], 'completed')
 
-    def test_close_reaps_running_child_process(self):
+    def test_explicit_cancel_reaps_running_child_process(self):
         children = []
         def create_process(**kwargs):
             child = subprocess.Popen(**kwargs)
@@ -244,9 +274,11 @@ class ManagerTests(unittest.TestCase):
             with patch('src.mcp_server.transcription.DesktopService'), patch('src.mcp_server.transcription.dispatch', subprocess_dispatch):
                 started = self.manager.start(str(self.audio))
                 self.assertTrue(self.started.wait(2))
-                before = time.monotonic()
                 self.manager.close()
-                self.assertLess(time.monotonic() - before, 5.5)
+                self.assertIsNone(children[0].poll())
+                self.assertEqual(self.manager.status(started['job_id'])['status'], 'running')
+                self.assertEqual(self.manager.cancel(started['job_id'])['status'], 'cancelling')
+                self.threads[-1].join(5)
                 self.assertEqual(self.manager.status(started['job_id'])['status'], 'cancelled')
                 self.assertIsNotNone(children[0].poll())
         finally:
@@ -254,6 +286,114 @@ class ManagerTests(unittest.TestCase):
                 if child.poll() is None:
                     child.kill()
                 child.wait(timeout=2)
+
+
+    def test_worker_command_and_detached_spawn_flags(self):
+        job = self.root / 'queued.json'
+        with patch('src.mcp_server.transcription.is_frozen', return_value=False):
+            command = worker_command(job)
+        self.assertEqual(command[1:], ['-m', 'src.mcp_server.transcription_worker', str(job)])
+        with patch('src.mcp_server.transcription.is_frozen', return_value=True), \
+             patch('src.mcp_server.transcription.sys.executable', '/tmp/MeetingDesk'):
+            frozen = worker_command(job)
+        self.assertEqual(frozen[1:], ['--mcp-transcribe-worker', str(job)])
+        with patch('src.mcp_server.transcription.subprocess.Popen') as popen, \
+             patch('src.mcp_server.transcription.is_windows', return_value=False), \
+             patch('src.mcp_server.transcription.is_frozen', return_value=False):
+            popen.return_value.pid = 321
+            popen.return_value.wait.return_value = 0
+            pid = spawn_detached(job, command=['/bin/echo', 'ok'])
+        self.assertEqual(pid, 321)
+        self.assertTrue(popen.call_args.kwargs['start_new_session'])
+        self.assertTrue(popen.call_args.kwargs['close_fds'])
+        self.assertIs(popen.call_args.kwargs['stdin'], subprocess.DEVNULL)
+        with patch('src.mcp_server.transcription.subprocess.Popen') as popen, \
+             patch('src.mcp_server.transcription.is_windows', return_value=True), \
+             patch('src.mcp_server.transcription.is_frozen', return_value=False):
+            popen.return_value.pid = 7
+            popen.return_value.wait.return_value = 0
+            spawn_detached(job, command=['/bin/echo', 'ok'])
+        self.assertTrue(popen.call_args.kwargs['creationflags'] & 0x00000008)
+        self.assertNotIn('start_new_session', popen.call_args.kwargs)
+
+    def test_detached_worker_outlives_parent_and_new_session_can_cancel(self):
+        jobs = self.root / 'detached-jobs'
+        jobs.mkdir()
+        job_id = 'detach-job'
+        job_path = jobs / f'{job_id}.json'
+        job_path.write_text(json.dumps({
+            'job_id': job_id, 'meeting': {'id': str(self.folder), 'title': '示範'},
+            'status': 'running', 'language': 'auto', 'stage': 'queued', 'progress_events': [],
+            'error': None, 'error_summary': None, 'backend': 'Mac（Metal）', 'files': {},
+            'handoff': None, 'handoff_error': None, 'asked': False, 'pid': None,
+            'cancel_requested': False, 'updated_at': time.time(),
+        }), encoding='utf-8')
+        worker = self.root / 'worker_stub.py'
+        worker.write_text(
+            "import os, sys, time\n"
+            "from pathlib import Path\n"
+            "sys.path.insert(0, sys.argv[1])\n"
+            "from src.mcp_server.transcription import _read_job, _update_job\n"
+            "path = Path(sys.argv[2])\n"
+            "def begin(job):\n"
+            "    job['pid'] = os.getpid()\n"
+            "    job['stage'] = 'transcribe'\n"
+            "    job.setdefault('progress_events', []).append({'stage': 'transcribe', 'status': 'started'})\n"
+            "_update_job(path, begin)\n"
+            "for _ in range(300):\n"
+            "    if _read_job(path).get('cancel_requested'):\n"
+            "        def stop(job):\n"
+            "            job['status'] = 'cancelled'\n"
+            "            job['error'] = '轉錄已取消。'\n"
+            "        _update_job(path, stop)\n"
+            "        raise SystemExit(0)\n"
+            "    time.sleep(0.05)\n"
+            "def finish(job):\n"
+            "    if job.get('status') == 'running':\n"
+            "        job['status'] = 'completed'\n"
+            "        job['stage'] = 'completed'\n"
+            "_update_job(path, finish)\n",
+            encoding='utf-8',
+        )
+        launcher = self.root / 'launch.py'
+        pidfile = self.root / 'pid.txt'
+        launcher.write_text(
+            "import sys\n"
+            "from pathlib import Path\n"
+            "sys.path.insert(0, sys.argv[1])\n"
+            "from src.mcp_server.transcription import spawn_detached\n"
+            "pid = spawn_detached(Path(sys.argv[2]), command=[sys.executable, sys.argv[3], sys.argv[1], sys.argv[2]])\n"
+            "Path(sys.argv[4]).write_text(str(pid), encoding='utf-8')\n",
+            encoding='utf-8',
+        )
+        completed = subprocess.run(
+            [sys.executable, str(launcher), str(REPO), str(job_path), str(worker), str(pidfile)],
+            check=False, text=True, capture_output=True,
+        )
+        self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
+        pid = int(pidfile.read_text(encoding='utf-8'))
+        self.addCleanup(lambda: os.kill(pid, 15) if _pid_alive(pid) else None)
+        self.assertTrue(_pid_alive(pid))
+        follower = TranscriptionManager(jobs_dir=jobs, spawn=lambda _path: os.getpid())
+        deadline = time.monotonic() + 5
+        stage = 'queued'
+        while time.monotonic() < deadline and stage != 'transcribe':
+            stage = follower.status(job_id)['stage']
+            time.sleep(0.05)
+        self.assertEqual(follower.status(job_id)['status'], 'running')
+        self.assertEqual(stage, 'transcribe')
+        self.assertTrue(_pid_alive(pid))
+        self.assertEqual(follower.cancel(job_id)['status'], 'cancelling')
+        deadline = time.monotonic() + 5
+        status = follower.status(job_id)
+        while time.monotonic() < deadline and status['status'] == 'running':
+            time.sleep(0.05)
+            status = follower.status(job_id)
+        self.assertEqual(status['status'], 'cancelled')
+        deadline = time.monotonic() + 2
+        while time.monotonic() < deadline and _pid_alive(pid):
+            time.sleep(0.05)
+        self.assertFalse(_pid_alive(pid))
 
 
 class ShutdownTests(unittest.IsolatedAsyncioTestCase):
@@ -273,12 +413,25 @@ class ShutdownTests(unittest.IsolatedAsyncioTestCase):
 
 class ElicitationTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
-        self.manager = TranscriptionManager()
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.manager = TranscriptionManager(jobs_dir=Path(self.temp.name))
         self.job_id = 'test-job'
-        self.manager._jobs[self.job_id] = {'status': 'completed', 'asked': False, 'handoff': None}
         self.meeting = {'id': '/tmp/fake-meeting'}
+        self.seed_job()
         self.profiles = [{'key': 'example', 'label': '示範提示詞', 'available': True}]
         self.calls = []
+
+    def seed_job(self, **overrides):
+        payload = {
+            'job_id': self.job_id, 'meeting': self.meeting, 'status': 'completed',
+            'language': 'auto', 'stage': 'completed', 'progress_events': [],
+            'error': None, 'backend': 'CPU', 'files': {}, 'handoff': None,
+            'handoff_error': None, 'asked': False, 'pid': None, 'cancel_requested': False,
+        }
+        payload.update(overrides)
+        path = self.manager.jobs_dir / f'{self.job_id}.json'
+        path.write_text(json.dumps(payload), encoding='utf-8')
 
     async def check(self, action, supported=True, profiles=None):
         selected = self.profiles if profiles is None else profiles
@@ -348,7 +501,7 @@ class ElicitationTests(unittest.IsolatedAsyncioTestCase):
                                             {'meeting': self.meeting, 'status': 'completed'})
             again = await _completed_status(self.manager, self.job_id, SimpleNamespace(session=session),
                                             {'meeting': self.meeting, 'status': 'completed',
-                                             'handoff_error': self.manager._jobs[self.job_id]['handoff_error']})
+                                             'handoff_error': self.manager.status(self.job_id)['handoff_error']})
         self.assertEqual(len(asked), 1)
         for result in (first, again):
             self.assertIn('使用者已選擇清洗，但建立交接失敗：原始逐字稿不存在', result['next_step'])

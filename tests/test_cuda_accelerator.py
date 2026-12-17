@@ -183,7 +183,8 @@ class CudaTests(unittest.TestCase):
             with self.assertRaises(OperationCancelled):
                 transcribe(request)
         self.assertEqual(seen, ['gpu.exe'])
-        self.assertEqual(cuda.selected_backend('auto', detected=True, status='已安裝'), 'cpu')
+        with patch('src.cuda_accelerator.is_macos', return_value=False):
+            self.assertEqual(cuda.selected_backend('auto', detected=True, status='已安裝'), 'cpu')
 
     def test_streamed_gpu_log_and_cpu_retry(self):
         audio = self.root / 'audio.wav'
@@ -252,6 +253,7 @@ class CudaTests(unittest.TestCase):
         with patch.dict(os.environ, {'WHISPER_SCRIPT_CONFIG_DIR': str(self.root / 'config'),
                                      'WHISPER_SCRIPT_DATA_DIR': str(self.root / 'data'),
                                      'MEETING_RECORDS_DIR': str(self.root / 'meetings')}), \
+             patch('src.cuda_accelerator.is_macos', return_value=False), \
              patch('src.desktop.service.is_windows', return_value=True), \
              patch('src.desktop.service.package_status', return_value='未下載'):
             service = DesktopService(repo=self.root, settings={'output_root': str(self.root / 'meetings')})
@@ -263,15 +265,35 @@ class CudaTests(unittest.TestCase):
                 environment = service.environment()
                 self.assertEqual(environment['recommended_model'], 'small')
                 self.assertIn('沒有偵測到 NVIDIA', environment['advice'])
+                self.assertEqual(environment['gpu']['backend'], 'cpu')
+
+    def test_mac_environment_backend_matches_metal_advice(self):
+        with patch.dict(os.environ, {'WHISPER_SCRIPT_CONFIG_DIR': str(self.root / 'config'),
+                                     'WHISPER_SCRIPT_DATA_DIR': str(self.root / 'data'),
+                                     'MEETING_RECORDS_DIR': str(self.root / 'meetings')}), \
+             patch('src.cuda_accelerator.is_macos', return_value=True), \
+             patch('src.desktop.service.is_windows', return_value=False), \
+             patch('src.desktop.service.detect_nvidia', return_value=False), \
+             patch('src.desktop.service.package_status', return_value='未下載'):
+            service = DesktopService(repo=self.root, settings={'output_root': str(self.root / 'meetings')})
+            environment = service.environment()
+        self.assertEqual(environment['gpu']['backend'], 'metal')
+        self.assertIn('Metal', environment['advice'])
+        self.assertNotIn('cpu', environment['gpu']['backend'])
 
     def test_selection_and_log(self):
         cuda._gpu_unavailable = False
         self.assertEqual(cuda.recommended_model(windows=True, detected=True), 'medium')
         self.assertEqual(cuda.recommended_model(windows=True, detected=False), 'small')
         self.assertEqual(cuda.recommended_model(windows=False, detected=False), 'medium')
-        self.assertEqual(cuda.selected_backend('auto', detected=True, status='已安裝'), 'gpu')
-        self.assertEqual(cuda.selected_backend('cpu', detected=True, status='已安裝'), 'cpu')
-        self.assertEqual(cuda.selected_backend('auto', detected=True, status='未下載'), 'cpu')
+        with patch('src.cuda_accelerator.is_macos', return_value=False):
+            self.assertEqual(cuda.selected_backend('auto', detected=True, status='已安裝'), 'gpu')
+            self.assertEqual(cuda.selected_backend('cpu', detected=True, status='已安裝'), 'cpu')
+            self.assertEqual(cuda.selected_backend('auto', detected=True, status='未下載'), 'cpu')
+        with patch('src.cuda_accelerator.is_macos', return_value=True):
+            self.assertEqual(cuda.selected_backend('auto', detected=False, status='未下載'), 'metal')
+            self.assertEqual(cuda.selected_backend('cpu', detected=True, status='已安裝'), 'metal')
+            self.assertNotEqual(cuda.selected_backend('auto'), 'cpu')
         self.assertTrue(cuda.cuda_log_seen('whisper_backend_init_gpu: using CUDA0 backend'))
         self.assertFalse(cuda.cuda_log_seen('ggml_cuda_init: found 1 CUDA devices'))
         self.assertFalse(cuda.cuda_log_seen('whisper_backend_init_gpu: using CUDA backend'))
