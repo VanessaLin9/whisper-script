@@ -6,5 +6,6 @@ from src.platform_support import safe_console
 if __name__ == "__main__":
     safe_console()
     args = sys.argv[1:]
-    raise SystemExit(main(args if args in (["--self-test"], ["--self-test", "--expect-first-run"],
-                                         ["--mcp-server"], ["--check-mcp"]) else ["--app"]))
+    known = args in (["--self-test"], ["--self-test", "--expect-first-run"], ["--mcp-server"], ["--check-mcp"])
+    worker = len(args) == 2 and args[0] == "--mcp-transcribe-worker"
+    raise SystemExit(main(args if known or worker else ["--app"]))

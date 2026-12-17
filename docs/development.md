@@ -489,7 +489,7 @@ whisper-script/
 
 ## 平台相關設定
 
-首次安裝引導及「環境與設定」共用 `agent_connection` 唯讀 action。它回傳本機 MCP JSON、給助理的指令、安裝指令、路徑與啟動檢查及最近七日的 MCP 呼叫時間。Web 的 `/api/agent-connection` 使用原有本機 token 驗證；Mac 原生首次顯示後沿用 `desktop_settings.json` 記錄已看過，略過不影響轉錄。最近呼叫只在設定目錄的 `mcp-last-seen.json` 記 UTC 時間，不含會議內容。
+首次安裝引導及「環境與設定」共用 `agent_connection` 唯讀 action。它回傳本機 MCP JSON、給助理的指令、安裝指令、路徑與啟動檢查及最近七日的 MCP 呼叫時間。Web 的 `/api/agent-connection` 使用原有本機 token 驗證。Mac 原生 App 在尚未接上時，左側「接上 AI 助理」與畫面提示會引導設定；已有 `desktop_settings.json` 時不會再走首次精靈，略過不影響轉錄。最近呼叫只在設定目錄的 `mcp-last-seen.json` 記 UTC 時間，不含會議內容；Mac 畫面再以本地時區顯示。
 
 原始碼模式使用 `.venv` 的 Python（不存在時用目前 Python）與 `-m src.mcp_server`；打包版使用安裝程式的 `--mcp-server` 入口，`--check-mcp` 短暫檢查啟動能力。打包建置環境須安裝 `requirements-mcp.txt` 並收集 MCP 模組。Web 首次精靈的接線步驟在模型與資料夾後，`setup/complete` 在略過或完成此步時才儲存設定。
 

@@ -67,6 +67,24 @@ class PackagingTests(unittest.TestCase):
         self.assertNotIn('.buttonBorderShape(', highlight)
         self.assertNotIn('.scaleEffect(', highlight)
 
+    def test_mac_meeting_list_follows_disk_and_agent_entry_is_visible(self):
+        source = (Path(__file__).resolve().parents[1] / 'desktop' / 'MeetingDesk.swift').read_text(encoding='utf-8')
+        quiet = source.split('func launchQuiet(', 1)[1].split('func readPreview(', 1)[0]
+        self.assertIn('func refreshMeetingsQuietly()', source)
+        self.assertIn('timeInterval: 5', source)
+        self.assertIn('makeFileSystemObjectSource', source)
+        self.assertIn('O_EVTONLY', source)
+        self.assertIn('readableLocalTime', source)
+        self.assertIn('ISO8601DateFormatter', source)
+        self.assertIn('TimeZone.current', source)
+        self.assertIn('transcriptionLanguageLabel', source)
+        self.assertIn('Label("本機設定", systemImage: "gearshape")', source)
+        self.assertIn('"接上 AI 助理"', source)
+        self.assertIn('還沒接上 AI 助理', source)
+        self.assertIn('MeetingDesk.agentHintDismissed', source)
+        self.assertNotIn('繁體中文與英文', source)
+        self.assertNotIn('self.busy = true', quiet)
+
     def test_development_paths_and_env_remain_unchanged(self):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)

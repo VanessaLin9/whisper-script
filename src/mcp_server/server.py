@@ -258,6 +258,7 @@ async def _serve_stdio(server, read_stream, write_stream):
     try:
         await server.run(read_stream, write_stream, server.create_initialization_options())
     finally:
+        # 斷線只結束這個 stdio 工作階段。進行中的轉錄在獨立背景程序，不在這裡取消。
         await asyncio.to_thread(server.transcription_manager.close)
 
 
