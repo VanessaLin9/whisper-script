@@ -14,6 +14,7 @@ from src.common.error_log import exception_log_summary
 from src.platform_support import data_dir, file_lock, find_executable, is_frozen, is_windows, safe_console, show_instance_message
 from .ui_control import read_session, send_reveal, take_pending, try_focus_macos, write_pending
 from .server import WebServer
+from .windows_webview import bind_windows_webview_lifecycle
 
 
 def _configure_packaged_log(folder: Path) -> None:
@@ -58,6 +59,7 @@ def _serve_app(server, webview) -> None:
                     return False
                 return True
             window.events.closing += closing
+            bind_windows_webview_lifecycle(window)
             def request_close():
                 nonlocal close_requested
                 close_requested = True

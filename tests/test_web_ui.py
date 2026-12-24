@@ -778,5 +778,178 @@ class WebUITests(unittest.TestCase):
         self.assertIn('瀏覽器模式', output.getvalue())
 
 
+class FakeWindowEvent:
+    def __init__(self):
+        self.handlers = []
+
+    def __iadd__(self, handler):
+        self.handlers.append(handler)
+        return self
+
+    def fire(self):
+        for handler in list(self.handlers):
+            handler()
+
+
+class FakeSize:
+    def __init__(self, width, height):
+        self.Width = width
+        self.Height = height
+
+
+class FakeController:
+    def __init__(self):
+        self.IsVisible = True
+        self.notified = 0
+
+    def NotifyParentWindowPositionChanged(self):
+        self.notified += 1
+
+
+class FakeWebViewControl:
+    def __init__(self):
+        self.Visible = True
+        self.Width = 1200
+        self.Height = 760
+        self.Dock = 5
+        self.visible_history = []
+        self.size_history = []
+        self.CoreWebView2Controller = FakeController()
+        self.Invalidate_calls = 0
+        self.Refresh_calls = 0
+        self.Update_calls = 0
+
+    def __setattr__(self, name, value):
+        object.__setattr__(self, name, value)
+        if name == 'Visible' and hasattr(self, 'visible_history'):
+            self.visible_history.append(value)
+        if name in {'Width', 'Height'} and hasattr(self, 'size_history'):
+            self.size_history.append((getattr(self, 'Width', None), getattr(self, 'Height', None)))
+
+    def Invalidate(self):
+        self.Invalidate_calls += 1
+
+    def Refresh(self):
+        self.Refresh_calls += 1
+
+    def Update(self):
+        self.Update_calls += 1
+
+
+class FakeNativeForm:
+    def __init__(self, control):
+        self.webview = control
+        self.ClientSize = FakeSize(1200, 760)
+        self.InvokeRequired = False
+        self.layout_calls = 0
+
+    def PerformLayout(self):
+        self.layout_calls += 1
+
+
+class WindowsWebViewLifecycleTests(unittest.TestCase):
+    def _window(self):
+        control = FakeWebViewControl()
+        native = FakeNativeForm(control)
+        window = types.SimpleNamespace(
+            native=native,
+            events=types.SimpleNamespace(
+                minimized=FakeWindowEvent(),
+                restored=FakeWindowEvent(),
+                maximized=FakeWindowEvent(),
+            ),
+            run_js=Mock(),
+        )
+        return window, control, native
+
+    def test_non_windows_does_not_bind_restore_handlers(self):
+        from src.web_ui.windows_webview import bind_windows_webview_lifecycle
+        window, _, _ = self._window()
+        with patch('src.web_ui.windows_webview.is_windows', return_value=False):
+            bind_windows_webview_lifecycle(window)
+        self.assertEqual(window.events.minimized.handlers, [])
+        self.assertEqual(window.events.restored.handlers, [])
+        self.assertEqual(window.events.maximized.handlers, [])
+
+    def test_minimize_hides_webview_and_restore_repaints(self):
+        from src.web_ui import windows_webview
+        window, control, native = self._window()
+        with patch.object(windows_webview, 'is_windows', return_value=True), \
+             patch.object(windows_webview, '_RESTORE_REFRESH_DELAY_SEC', 0.01):
+            windows_webview.bind_windows_webview_lifecycle(window)
+            window.events.minimized.fire()
+            self.assertFalse(control.Visible)
+            self.assertFalse(control.CoreWebView2Controller.IsVisible)
+            window.events.restored.fire()
+            self.assertTrue(control.Visible)
+            self.assertTrue(control.CoreWebView2Controller.IsVisible)
+            self.assertGreaterEqual(native.layout_calls, 1)
+            self.assertGreaterEqual(control.Invalidate_calls, 1)
+            window.run_js.assert_called_with("window.dispatchEvent(new Event('resize'));")
+            self.assertEqual(control.Dock, 5)
+            threading.Event().wait(0.05)
+            self.assertTrue(control.Visible)
+            self.assertGreaterEqual(control.CoreWebView2Controller.notified, 1)
+
+    def test_repeated_minimize_restore_and_maximize_after_restore(self):
+        from src.web_ui import windows_webview
+        window, control, native = self._window()
+        with patch.object(windows_webview, 'is_windows', return_value=True), \
+             patch.object(windows_webview, '_RESTORE_REFRESH_DELAY_SEC', 0.01):
+            windows_webview.bind_windows_webview_lifecycle(window)
+            for _ in range(3):
+                window.events.minimized.fire()
+                self.assertFalse(control.Visible)
+                window.events.restored.fire()
+                self.assertTrue(control.Visible)
+            window.events.maximized.fire()
+            self.assertTrue(control.Visible)
+            self.assertTrue(control.CoreWebView2Controller.IsVisible)
+            self.assertGreaterEqual(native.layout_calls, 3)
+            threading.Event().wait(0.05)
+
+    def test_restore_to_maximized_recovers_without_restored_event(self):
+        from src.web_ui import windows_webview
+        window, control, _ = self._window()
+        with patch.object(windows_webview, 'is_windows', return_value=True), \
+             patch.object(windows_webview, '_RESTORE_REFRESH_DELAY_SEC', 0.01):
+            windows_webview.bind_windows_webview_lifecycle(window)
+            window.events.minimized.fire()
+            window.events.maximized.fire()
+            self.assertTrue(control.Visible)
+            self.assertTrue(control.CoreWebView2Controller.IsVisible)
+            threading.Event().wait(0.05)
+
+    def test_missing_native_webview_is_safe(self):
+        from src.web_ui import windows_webview
+        window = types.SimpleNamespace(
+            native=None,
+            events=types.SimpleNamespace(
+                minimized=FakeWindowEvent(),
+                restored=FakeWindowEvent(),
+                maximized=FakeWindowEvent(),
+            ),
+        )
+        with patch.object(windows_webview, 'is_windows', return_value=True), \
+             patch.object(windows_webview, '_RESTORE_REFRESH_DELAY_SEC', 0.01):
+            windows_webview.bind_windows_webview_lifecycle(window)
+            window.events.minimized.fire()
+            window.events.restored.fire()
+            window.events.maximized.fire()
+            threading.Event().wait(0.05)
+
+    def test_serve_app_binds_windows_webview_lifecycle(self):
+        from src.web_ui import __main__ as entry
+        window = Mock()
+        window.events.closing = FakeWindowEvent()
+        server = Mock()
+        server.url = 'http://127.0.0.1:7777/'
+        webview = Mock()
+        webview.create_window.return_value = window
+        with patch.object(entry, 'bind_windows_webview_lifecycle') as bind:
+            entry._serve_app(server, webview)
+        bind.assert_called_once_with(window)
+
+
 if __name__ == '__main__':
     unittest.main()
