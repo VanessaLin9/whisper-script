@@ -17,7 +17,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Callable, Iterable
 
-from src.platform_support import default_meeting_root, safe_console
+from src.platform_support import default_meeting_root, local_timezone_name, safe_console
 from src.postprocessing.preparer import prepare_file
 from src.prompt_profiles import PROMPT_PROFILES
 
@@ -230,7 +230,7 @@ def build_state(candidate: MeetingCandidate, prompt_profile: str, mode: str) -> 
             "date": candidate.meeting_date,
             "start_time": candidate.start_time,
             "end_time": end_time,
-            "timezone": "Asia/Taipei",
+            "timezone": local_timezone_name(),
             "folder": str(candidate.folder),
         },
         "prompt_profile": {

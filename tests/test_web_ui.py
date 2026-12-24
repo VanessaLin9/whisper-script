@@ -7,6 +7,7 @@ import tempfile
 import threading
 import unittest
 import types
+from datetime import datetime
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -104,7 +105,10 @@ class WebUITests(unittest.TestCase):
              patch.object(self.server, 'start_process', return_value='job'):
             result = self.server.one_click(path)
         self.assertEqual(result['meeting']['title'], 'discussion')
-        self.assertEqual(result['meeting']['date'], '2023-11-15 06:13')
+        self.assertEqual(
+            result['meeting']['date'],
+            datetime.fromtimestamp(1_700_000_000).astimezone().strftime('%Y-%m-%d %H:%M'),
+        )
 
     def test_one_click_windows_without_nvidia_simulation(self):
         path = self.server.upload_audio(io.BytesIO(b'audio'), 5, '2026-05-06_1430_討論.wav')

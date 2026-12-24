@@ -213,7 +213,7 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate, AVCaptureAudio
         let origin = CMTimeGetSeconds(CMClockGetTime(CMClockGetHostTimeClock()))
         if let metadataPath {
             let formatter = ISO8601DateFormatter()
-            formatter.timeZone = TimeZone(identifier: "Asia/Taipei")
+            formatter.timeZone = TimeZone.current
             var metadata: [String: Any] = ["recorded_at": formatter.string(from: Date()),
                 "host_clock_start_seconds": origin, "source": source]
             if let micDevice {

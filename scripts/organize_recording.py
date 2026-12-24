@@ -68,6 +68,12 @@ def parse_datetime(value: str) -> Optional[datetime]:
     return parsed
 
 
+def parse_recorded_at(value: str) -> datetime:
+    """Parse an explicit capture timestamp, preserving any caller-supplied offset."""
+    parsed = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+    return parsed
+
+
 def ffprobe_creation_time(audio_file: Path) -> Optional[datetime]:
     try:
         ffprobe = find_executable("ffprobe")
@@ -240,7 +246,7 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("audio_file", type=Path)
     parser.add_argument("--records-dir", required=True, type=Path)
-    parser.add_argument("--recorded-at", type=datetime.fromisoformat, help="explicit capture start (ISO 8601)")
+    parser.add_argument("--recorded-at", type=parse_recorded_at, help="explicit capture start (ISO 8601)")
     parser.add_argument("--yes", action="store_true", help="accept detected time")
     parser.add_argument(
         "--retain-source",

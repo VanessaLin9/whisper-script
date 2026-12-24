@@ -11,6 +11,7 @@ from src.meeting_pipeline import (
     run_pipeline,
     select_meeting,
 )
+from src.platform_support import local_timezone_name
 
 
 class MeetingPipelineTests(unittest.TestCase):
@@ -51,6 +52,7 @@ class MeetingPipelineTests(unittest.TestCase):
         self.assertTrue(candidate.prepared.exists())
         self.assertTrue(state_path.exists())
         self.assertEqual(state["prompt_profile"]["name"], "example")
+        self.assertEqual(state["meeting"]["timezone"], local_timezone_name())
         self.assertEqual(state["pipeline"]["next_stage"], "clean_transcript")
         self.assertEqual(state["artifacts"]["cleaning_input"], str(candidate.prepared))
         payload = json.loads(state_path.read_text(encoding="utf-8"))

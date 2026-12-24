@@ -189,7 +189,7 @@ For a single-user local MVP, an internal Notion integration token is the likely 
 The current controller writes `<stem>_pipeline_state.json` with:
 
 - `schema_version`;
-- meeting metadata and timezone (`Asia/Taipei`);
+- meeting metadata and timezone (the machine's local timezone);
 - selected prompt profile and source ID;
 - raw/SRT/prepared/cleaned artifact paths;
 - the semantic-cleaning input path (normally the prepared transcript; raw only when prepared is unavailable);

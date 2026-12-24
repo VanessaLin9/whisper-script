@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import io
 import os
-import importlib
 import sys
 import tempfile
 import types
@@ -47,14 +46,19 @@ class PlatformSupportTests(unittest.TestCase):
             self.assertEqual(platform_support.config_dir(repo), local)
 
     def test_taipei_timezone_falls_back_when_iana_data_is_missing(self) -> None:
-        import src.desktop.service as service
         with patch.object(platform_support, "ZoneInfo", side_effect=ZoneInfoNotFoundError("Asia/Taipei")):
             self.assertEqual(datetime(2026, 12, 2, tzinfo=platform_support.taipei_timezone()).utcoffset(), timedelta(hours=8))
-            try:
-                importlib.reload(service)
-                self.assertEqual(datetime(2026, 12, 2, tzinfo=service.TZ).utcoffset(), timedelta(hours=8))
-            finally:
-                importlib.reload(service)
+
+    def test_local_timezone_matches_system_offset(self) -> None:
+        import src.desktop.service as service
+        self.assertEqual(
+            datetime(2026, 12, 2, tzinfo=platform_support.local_timezone()).utcoffset(),
+            datetime.now().astimezone().utcoffset(),
+        )
+        self.assertEqual(
+            datetime(2026, 12, 2, tzinfo=service.recording_timezone()).utcoffset(),
+            datetime.now().astimezone().utcoffset(),
+        )
 
     def test_taipei_timezone_keeps_iana_when_available(self) -> None:
         try:
