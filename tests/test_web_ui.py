@@ -544,6 +544,96 @@ class WebUITests(unittest.TestCase):
             self.assertNotIn(simplified, source)
         self.assertIn('選擇辨識模型', source)
 
+    def test_settings_save_closes_modal_before_model_download(self):
+        static = Path(__file__).resolve().parents[1] / 'src' / 'web_ui' / 'static'
+        js = (static / 'app.js').read_text(encoding='utf-8')
+        html = (static / 'index.html').read_text(encoding='utf-8')
+        save = js.split("bind('saveSettings'", 1)[1].split('async function saveCurrentSettings()', 1)[0]
+        self.assertIn("closeDialog('settingsDialog')", save)
+        self.assertLess(save.index("closeDialog('settingsDialog')"), save.index('showWizard(3)'))
+        self.assertIn('id="wizardResume"', html)
+        self.assertIn('繼續下載', html)
+        self.assertIn('id="wizardReturn"', html)
+        self.assertIn('返回工作台', html)
+
+    def test_download_cancel_resume_and_workbench_return_contract(self):
+        source = (Path(__file__).resolve().parents[1] / 'src' / 'web_ui' / 'static' / 'app.js').read_text(encoding='utf-8')
+        self.assertIn('function cancelledDownloadMessage(downloaded)', source)
+        self.assertIn('已取消下載。已下載 ', source)
+        self.assertIn('可以稍後續傳。', source)
+        self.assertIn("$('wizardCancel').disabled=!active", source)
+        self.assertIn("$('wizardCancel').hidden=!active", source)
+        self.assertIn("if($('wizardCancel').disabled||$('wizardCancel').hidden)", source)
+        self.assertIn('downloadCancelling=true', source)
+        self.assertIn("if(downloadCancelling){$('wizardDownloadText').textContent='正在取消下載…'", source)
+        self.assertIn("$('wizardCancel').disabled=!active||cancelling", source)
+        self.assertIn("await pollModelDownload();", source.split('async function cancelModelDownload()', 1)[1])
+        self.assertIn("wizardResume').addEventListener('click'", source)
+        self.assertIn('function usableWorkbenchModelFrom(models, previous)', source)
+        self.assertIn("mode==='settings'||!wizardNeeded", source)
+        self.assertIn("await action('settings'", source.split('async function returnToWorkbench()', 1)[1])
+
+    def test_download_ui_helpers_cover_cancel_size_and_fallback_model(self):
+        source = Path(__file__).resolve().parents[1] / 'src' / 'web_ui' / 'static' / 'app.js'
+        script = r'''
+const fs = require('fs');
+const src = fs.readFileSync(process.argv[1], 'utf8');
+function grab(name) {
+  const start = src.indexOf('function ' + name);
+  if (start < 0) throw new Error('missing ' + name);
+  let i = src.indexOf('{', start), depth = 0;
+  for (; i < src.length; i++) {
+    if (src[i] === '{') depth++;
+    else if (src[i] === '}') { depth--; if (!depth) return src.slice(start, i + 1); }
+  }
+  throw new Error('unclosed ' + name);
+}
+eval(grab('formatSize'));
+eval(grab('cancelledDownloadMessage'));
+eval(grab('usableWorkbenchModelFrom'));
+eval(grab('canReturnToWorkbenchFrom'));
+eval(grab('downloadCancelActive'));
+const cancelled = cancelledDownloadMessage(406800000);
+if (!cancelled.includes('407 MB') || !cancelled.includes('可以稍後續傳')) throw new Error(cancelled);
+if (cancelledDownloadMessage(0) !== '已取消下載。可以稍後續傳。') throw new Error('zero');
+const models = {medium:{downloaded:true}, small:{downloaded:false}};
+if (usableWorkbenchModelFrom(models, 'medium') !== 'medium') throw new Error('prefer previous');
+if (usableWorkbenchModelFrom({medium:{downloaded:false}, small:{downloaded:true}}, 'medium') !== 'small') throw new Error('fallback');
+if (usableWorkbenchModelFrom({medium:{downloaded:false}, small:{downloaded:false}}, 'medium') !== null) throw new Error('none');
+if (!canReturnToWorkbenchFrom('settings', false, models, 'medium')) throw new Error('settings return');
+if (canReturnToWorkbenchFrom('first', true, {medium:{downloaded:false}, small:{downloaded:false}}, null)) throw new Error('no fallback');
+if (downloadCancelActive('cancelled') || downloadCancelActive('idle')) throw new Error('cancel inactive');
+if (!downloadCancelActive('downloading')) throw new Error('cancel active');
+'''
+        import subprocess
+        result = subprocess.run(['node', '-e', script, str(source)], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr or result.stdout)
+
+    def test_model_cancel_api_is_idempotent_and_reports_partial_bytes(self):
+        folder = Path(self.temp.name) / 'data' / 'whisper' / 'models'
+        folder.mkdir(parents=True, exist_ok=True)
+        partial = b'partial-model-bytes'
+        (folder / 'ggml-small.bin.part').write_bytes(partial)
+        self.server.downloader = ModelDownloader(folder=folder)
+        status, raw = self.request('GET', '/api/model/status', token=self.server.token)
+        self.assertEqual(status, 200)
+        idle = json.loads(raw)
+        self.assertEqual(idle['partial_bytes'], len(partial))
+        self.assertEqual(idle['downloaded'], len(partial))
+        self.server.downloader._set(status='cancelled', model='small', downloaded=0,
+                                    total=idle.get('total') or 1, error='已取消下載。可以稍後續傳。')
+        for _ in range(2):
+            status, raw = self.request('POST', '/api/model/cancel', {}, self.server.token)
+            self.assertEqual(status, 200, raw)
+            payload = json.loads(raw)
+            self.assertTrue(payload['ok'])
+            self.assertEqual(payload['status'], 'cancelled')
+            self.assertEqual(payload['downloaded'], len(partial))
+            self.assertEqual(payload['partial_bytes'], len(partial))
+        status, raw = self.request('GET', '/api/model/status', token=self.server.token)
+        self.assertEqual(json.loads(raw)['status'], 'cancelled')
+        self.assertEqual(json.loads(raw)['downloaded'], len(partial))
+
     def test_refresh_setup_preserves_chosen_wizard_model(self):
         source = (Path(__file__).resolve().parents[1] / 'src' / 'web_ui' / 'static' / 'app.js').read_text(encoding='utf-8')
         self.assertIn("radio.addEventListener('change',()=>{wizardModelChosen=true;wizardModel=selectedWizardModel();})", source)

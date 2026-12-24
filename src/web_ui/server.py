@@ -451,8 +451,7 @@ class RequestHandler(BaseHTTPRequestHandler):
                 self._json(200, {"ok": True})
             elif path == "/api/model/cancel":
                 self._read_json()
-                self.server.downloader.cancel()
-                self._json(200, {"ok": True})
+                self._json(200, {"ok": True, **self.server.downloader.cancel()})
             elif path == "/api/model/verify":
                 request = self._read_json()
                 if not is_frozen() and os.getenv("MEETING_DESK_FORCE_WIZARD") != "1":
