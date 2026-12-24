@@ -6,6 +6,7 @@ import json
 import os
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -145,6 +146,86 @@ class DownloadTests(unittest.TestCase):
         with self.assertRaises(Exception):
             downloader.download("small")
         self.assertFalse((self.folder / "ggml-small.bin").exists())
+
+    def test_cancel_is_idempotent_and_keeps_partial_bytes(self):
+        started = threading.Event()
+
+        class SlowResponse(io.BytesIO):
+            status = 200
+            headers = {"Content-Length": str(len(PAYLOAD))}
+            def geturl(self):
+                return "https://huggingface.co/model"
+            def read(self, size=-1):
+                started.set()
+                time.sleep(0.03)
+                limit = 20 if size is None or size < 0 else min(size, 20)
+                return super().read(limit)
+
+        class SlowOpener:
+            def open(self, _request, timeout):
+                return SlowResponse(PAYLOAD)
+
+        manifest = {"download_hosts": ["huggingface.co"], "models": {"small": {
+            "filename": "ggml-small.bin", "size": len(PAYLOAD),
+            "sha256": hashlib.sha256(PAYLOAD).hexdigest(), "url": "https://huggingface.co/model"}}}
+        self.folder.mkdir()
+        part = self.folder / "ggml-small.bin.part"
+        downloader = ModelDownloader(manifest=manifest, folder=self.folder, opener=SlowOpener())
+        downloader.start("small")
+        self.assertTrue(started.wait(2))
+        deadline = time.monotonic() + 2
+        while time.monotonic() < deadline and downloader.snapshot().get("downloaded", 0) <= 0:
+            time.sleep(0.02)
+        self.assertGreater(downloader.snapshot()["downloaded"], 0)
+        first = downloader.cancel()
+        self.assertIn(first["status"], {"downloading", "cancelled"})
+        downloader.thread.join(3)
+        cancelled = downloader.snapshot()
+        self.assertEqual(cancelled["status"], "cancelled")
+        self.assertGreater(cancelled["downloaded"], 0)
+        self.assertEqual(cancelled["partial_bytes"], part.stat().st_size)
+        self.assertEqual(cancelled["downloaded"], part.stat().st_size)
+        self.assertTrue(part.exists())
+        self.assertFalse((self.folder / "ggml-small.bin").exists())
+        second = downloader.cancel()
+        self.assertEqual(second["status"], "cancelled")
+        self.assertEqual(second["downloaded"], cancelled["downloaded"])
+        self.assertEqual(second["error"], "已取消下載。可以稍後續傳。")
+
+    def test_resume_after_cancel_completes(self):
+        self.folder.mkdir()
+        part = self.folder / "ggml-small.bin.part"
+        part.write_bytes(PAYLOAD[:25])
+        downloader = self.downloader()
+        downloader._set(status="cancelled", model="small", downloaded=25, total=len(PAYLOAD),
+                        error="已取消下載。可以稍後續傳。")
+        snapshot = downloader.snapshot()
+        self.assertEqual(snapshot["downloaded"], 25)
+        self.assertEqual(snapshot["partial_bytes"], 25)
+        downloader.start("small")
+        downloader.thread.join(3)
+        self.assertEqual(downloader.snapshot()["status"], "completed")
+        self.assertEqual((self.folder / "ggml-small.bin").read_bytes(), PAYLOAD)
+        self.assertEqual(Handler.ranges[-1], "bytes=25-")
+
+    def test_reloaded_snapshot_reports_part_file_size(self):
+        self.folder.mkdir()
+        (self.folder / "ggml-small.bin.part").write_bytes(PAYLOAD[:18])
+        downloader = self.downloader()
+        snapshot = downloader.snapshot()
+        self.assertEqual(snapshot["status"], "idle")
+        self.assertEqual(snapshot["partial_bytes"], 18)
+        self.assertEqual(snapshot["downloaded"], 18)
+        self.assertEqual(snapshot["model"], "small")
+        self.assertEqual(snapshot["total"], len(PAYLOAD))
+
+    def test_cancel_without_active_thread_marks_stale_download_cancelled(self):
+        downloader = self.downloader()
+        downloader._set(status="downloading", model="small", downloaded=12, total=len(PAYLOAD))
+        snapshot = downloader.cancel()
+        self.assertEqual(snapshot["status"], "cancelled")
+        again = downloader.cancel()
+        self.assertEqual(again["status"], "cancelled")
 
     def test_https_and_redirect_rules(self):
         self.assertFalse(allowed_url("http://huggingface.co/file", ["huggingface.co"]))

@@ -174,9 +174,45 @@ class ModelDownloader:
         with self.lock:
             self.state.update(fields)
 
+    def _partial_size(self, name: str | None = None) -> int:
+        names = [name] if name in self.manifest.get("models", {}) else list(self.manifest.get("models", {}))
+        size = 0
+        for item in names:
+            spec = self.manifest["models"][item]
+            part = self.folder / (spec["filename"] + ".part")
+            try:
+                if part.is_file():
+                    size = max(size, part.stat().st_size)
+            except OSError:
+                continue
+        return size
+
+    def _model_for_partial(self, preferred: str | None = None) -> str | None:
+        if preferred in self.manifest.get("models", {}):
+            spec = self.manifest["models"][preferred]
+            if (self.folder / (spec["filename"] + ".part")).is_file():
+                return preferred
+        for name, spec in self.manifest.get("models", {}).items():
+            if (self.folder / (spec["filename"] + ".part")).is_file():
+                return name
+        return preferred if preferred in self.manifest.get("models", {}) else None
+
     def snapshot(self) -> dict:
         with self.lock:
-            return dict(self.state)
+            state = dict(self.state)
+        model = state.get("model") if isinstance(state.get("model"), str) else None
+        partial_model = self._model_for_partial(model)
+        partial = self._partial_size(partial_model)
+        state["partial_bytes"] = partial
+        status = state.get("status")
+        if partial and status in {None, "idle", "cancelled", "failed"}:
+            state["downloaded"] = max(int(state.get("downloaded") or 0), partial)
+            if partial_model:
+                state.setdefault("model", partial_model)
+                spec = self.manifest["models"][partial_model]
+                if not state.get("total"):
+                    state["total"] = spec["size"]
+        return state
 
     def _spec(self, name: str) -> dict:
         try:
@@ -206,9 +242,13 @@ class ModelDownloader:
             if self.thread and self.thread.is_alive():
                 raise ValueError("已有模型正在下載，請先等待或取消。")
             self.cancel_event.clear()
-            self.state = {"status": "downloading", "downloaded": 0,
-                          "total": self._spec(name)["size"], "speed": 0, "remaining_seconds": None,
-                          "model": name, "manual": self.info(name)}
+            spec = self._spec(name)
+            existing = self._partial_size(name)
+            if existing > spec["size"]:
+                existing = 0
+            self.state = {"status": "downloading", "downloaded": existing,
+                          "total": spec["size"], "speed": 0, "remaining_seconds": None,
+                          "model": name, "manual": self.info(name), "partial_bytes": existing}
             self.thread = threading.Thread(target=self._worker, args=(name,), daemon=True)
             self.thread.start()
 
@@ -233,12 +273,24 @@ class ModelDownloader:
     def cancel(self):
         with self.lock:
             self.cancel_event.set()
+            thread_alive = bool(self.thread and self.thread.is_alive())
+            status = self.state.get("status")
+            if not thread_alive and status in {"downloading", "verifying"}:
+                model = self.state.get("model") if isinstance(self.state.get("model"), str) else None
+                downloaded = max(int(self.state.get("downloaded") or 0), self._partial_size(model))
+                self.state.update(status="cancelled", downloaded=downloaded,
+                                  error="已取消下載。可以稍後續傳。")
+        return self.snapshot()
 
     def _worker(self, name: str):
         try:
             self.download(name)
         except DownloadCancelled:
-            self._set(status="cancelled", error="已取消下載。可以稍後續傳。")
+            downloaded = self._partial_size(name)
+            with self.lock:
+                downloaded = max(downloaded, int(self.state.get("downloaded") or 0))
+            self._set(status="cancelled", downloaded=downloaded, speed=0, remaining_seconds=None,
+                      error="已取消下載。可以稍後續傳。")
         except Exception as exc:
             self._set(status="failed", error=str(exc))
 
@@ -295,6 +347,7 @@ class ModelDownloader:
                             if count > spec["size"]:
                                 raise ValueError("下載檔案大小與預期不符，請重試。")
                             output.write(chunk)
+                            output.flush()
                             speed = (count - existing) / max(time.monotonic() - started, 0.001)
                             self._set(downloaded=count, speed=int(speed),
                                       remaining_seconds=int((spec["size"] - count) / speed) if speed else None)
