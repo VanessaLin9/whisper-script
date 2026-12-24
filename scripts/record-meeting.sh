@@ -63,7 +63,7 @@ echo
 STAGING_DIR="${MEETING_RECORDS_DIR}/.incoming"
 mkdir -p "$STAGING_DIR"
 
-ts="$(TZ=Asia/Taipei date +'%Y%m%d_%H%M%S')"
+ts="$(date +'%Y%m%d_%H%M%S')"
 recorded_at="$(python3 -c 'from datetime import datetime; print(datetime.now().astimezone().isoformat(timespec="seconds"))')"
 stem="meeting_${ts}_$$"
 wav="${STAGING_DIR}/${stem}.wav"

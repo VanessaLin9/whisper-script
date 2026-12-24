@@ -11,7 +11,7 @@ import os
 import shutil
 import subprocess
 import sys
-from datetime import timedelta, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Iterator
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -32,6 +32,21 @@ def safe_console() -> None:
     for stream in (sys.stdout, sys.stderr):
         if stream is not None and hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8", errors="replace")
+
+
+def local_timezone():
+    """Return the machine's current local timezone."""
+    tzinfo = datetime.now().astimezone().tzinfo
+    return timezone.utc if tzinfo is None else tzinfo
+
+
+def local_timezone_name() -> str:
+    """Return a stable label for the machine's current local timezone."""
+    now = datetime.now().astimezone()
+    key = getattr(now.tzinfo, "key", None)
+    if isinstance(key, str) and key:
+        return key
+    return now.tzname() or "local"
 
 
 def taipei_timezone():

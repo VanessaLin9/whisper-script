@@ -37,7 +37,7 @@
    - `date`
    - `start_time`
    - `end_time`（若可得）
-   - `timezone`，預設 `Asia/Taipei`
+   - `timezone`，使用這台電腦的本機時區
    - workspace / source path
 3. selected prompt profile 的識別資訊：`name`、`label`、source page ID 或 local note path、revision/hash（若有）。
 
@@ -143,7 +143,7 @@ Coverage 規則：
 
 ## 會議資訊
 
-- 時間：YYYY-MM-DD HH:mm–HH:mm（Asia/Taipei）
+- 時間：YYYY-MM-DD HH:mm–HH:mm（本機時區）
 - 類型：Daily stand-up
 - 背景提示詞：<有選才填>
 - 清洗來源：`<absolute cleaned transcript path>`
@@ -198,7 +198,7 @@ LLM prompt 應要求模型只產生中間 JSON，不直接產生 Notion API payl
     "date": "2026-08-07",
     "start_time": "10:17",
     "end_time": "10:36",
-    "timezone": "Asia/Taipei"
+    "timezone": "local"
   },
   "source": {
     "cleaned_path": ".../12_transcription_cleaned.txt",

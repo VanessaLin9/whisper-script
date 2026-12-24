@@ -45,7 +45,7 @@ from src.desktop.segments import SegmentationError, write_job_segments
 from src.common.error_log import exception_log_summary
 from src.output_manager import SourceDescriptor, SourceKind, create_workspace, plan_workspace
 from src.output_manager.types import WorkspaceError, WorkspaceStage
-from src.platform_support import default_meeting_root, default_whisper_threads, file_lock, find_executable, config_dir, data_dir, is_frozen, is_windows, subprocess_window_flags, open_directory, taipei_timezone
+from src.platform_support import default_meeting_root, default_whisper_threads, file_lock, find_executable, config_dir, data_dir, is_frozen, is_windows, subprocess_window_flags, open_directory, local_timezone
 from src.output_manager.workspace import exclusive_write_text
 from src.postprocessing.preparer import prepare_file
 from src.prompt_profiles import BUILTIN_PROFILE_KEY, default_prompt_notes_dir, load_prompt_profiles
@@ -59,7 +59,9 @@ def local_timestamp() -> str:
     return datetime.now().astimezone().isoformat()
 
 
-TZ = taipei_timezone()  # Recording-time interpretation remains Taipei time.
+def recording_timezone():
+    """Interpret recording and meeting times in the machine's local timezone."""
+    return local_timezone()
 AUDIO_EXTENSIONS = {".m4a", ".mp3", ".wav", ".aac", ".flac", ".aiff", ".aif", ".mp4", ".caf", ".ogg"}
 STATE_NAME = "desktop_state.json"
 logger = logging.getLogger(__name__)
@@ -724,7 +726,7 @@ class DesktopService:
         result_path = Path(job["expected_output"]["result_path"])
         created_at = datetime.fromisoformat(job["created_at"])
         if created_at.tzinfo is None:
-            created_at = created_at.replace(tzinfo=TZ)
+            created_at = created_at.replace(tzinfo=recording_timezone())
         return {
             "job_id": job["job_id"], "stage": job["stage"], "status": job["status"],
             "job_path": str(path), "location": location, "meeting_dir": job["meeting_dir"],
@@ -795,7 +797,8 @@ class DesktopService:
         from scripts.organize_recording import parse_standard_prefix
         display_name = Path(name_hint).stem if name_hint else path.stem
         detected = parse_standard_prefix(display_name)
-        date = detected.value.replace(tzinfo=TZ) if detected else None
+        tzinfo = recording_timezone()
+        date = detected.value.replace(tzinfo=tzinfo) if detected else None
         source = "檔名" if date else "檔案時間（請確認是否為錄音時間）"
         if date is None:
             try:
@@ -805,23 +808,23 @@ class DesktopService:
                 value = json.loads(result.stdout).get("format", {}).get("tags", {}).get("creation_time")
                 if value:
                     date = datetime.fromisoformat(value.replace("Z", "+00:00"))
-                    date = date.replace(tzinfo=TZ) if date.tzinfo is None else date.astimezone(TZ)
+                    date = date.replace(tzinfo=tzinfo) if date.tzinfo is None else date.astimezone(tzinfo)
                     source = "音訊 metadata"
             except (OSError, ValueError, subprocess.SubprocessError):
                 pass
         if date is None:
             if mtime_hint is not None:
-                date = datetime.fromtimestamp(mtime_hint, TZ)
+                date = datetime.fromtimestamp(mtime_hint, tzinfo)
                 source = "原檔修改時間（請確認是否為錄音時間）"
             else:
                 stat = path.stat()
-                date = datetime.fromtimestamp(getattr(stat, "st_birthtime", stat.st_mtime), TZ)
+                date = datetime.fromtimestamp(getattr(stat, "st_birthtime", stat.st_mtime), tzinfo)
         return {"path": str(path), "title": display_name, "meeting_time": date.strftime("%Y-%m-%d %H:%M"),
                 "time_source": source}
 
     def import_audio(self, path: str, title: str, meeting_time: str) -> dict:
         source = Path(self.inspect_audio(path)["path"])
-        date = datetime.strptime(meeting_time, "%Y-%m-%d %H:%M").replace(tzinfo=TZ)
+        date = datetime.strptime(meeting_time, "%Y-%m-%d %H:%M").replace(tzinfo=recording_timezone())
         if not title.strip():
             raise ValueError("請輸入會議名稱。")
         plan = plan_workspace(self.root, SourceDescriptor(SourceKind.MANAGED_IMPORT, source,
@@ -855,7 +858,9 @@ class DesktopService:
             if manifest.get("source_sha256") != digest(raw) or manifest.get("output_sha256") != digest(prepared):
                 raise ValueError("預清洗稿與來源／manifest 不一致。請先保留並檢查既有檔案，工具不會覆寫。")
         else:
-            prepare_file(raw, prepared)
+            stem = raw.name.removesuffix("_transcription.txt")
+            language = transcription_language(folder, stem, self.settings.get("language", "auto"))
+            prepare_file(raw, prepared, language=language)
         return paths
 
     def process(self, value: str, cancellation=None, progress=lambda value: None, *, retranscribe=False) -> dict:

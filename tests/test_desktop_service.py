@@ -9,7 +9,7 @@ import sys
 import tempfile
 import time
 import unittest
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -664,7 +664,12 @@ class DesktopTests(unittest.TestCase):
         folder = self.add()
         self.assertTrue(folder.name.startswith("2026-09-07_0930_"))
         self.assertEqual(self.service.row(folder)["date"], "2026-09-07 09:30")
-        self.assertIn("+08:00", read_json(folder / "source_meta.json")["meeting_time"])
+        meeting_time = read_json(folder / "source_meta.json")["meeting_time"]
+        self.assertTrue(meeting_time.startswith("2026-09-07T09:30"))
+        self.assertEqual(
+            datetime.fromisoformat(meeting_time).utcoffset(),
+            datetime.now().astimezone().utcoffset(),
+        )
 
     def test_inspect_hints_keep_filename_metadata_modified_priority(self):
         with patch('src.desktop.service.subprocess.run', side_effect=OSError('no metadata')) as probe:
@@ -677,15 +682,37 @@ class DesktopTests(unittest.TestCase):
         with patch('src.desktop.service.subprocess.run', side_effect=OSError('no metadata')):
             info = self.service.inspect_audio(str(self.audio), name_hint='討論.m4a',
                                               mtime_hint=1_700_000_000)
-        self.assertEqual(info['meeting_time'], '2023-11-15 06:13')
+        self.assertEqual(
+            info['meeting_time'],
+            datetime.fromtimestamp(1_700_000_000).astimezone().strftime('%Y-%m-%d %H:%M'),
+        )
         self.assertIn('原檔修改時間', info['time_source'])
         metadata = SimpleNamespace(stdout=json.dumps({'format': {'tags': {
             'creation_time': '2024-02-03T04:05:00Z'}}}))
         with patch('src.desktop.service.subprocess.run', return_value=metadata):
             info = self.service.inspect_audio(str(self.audio), name_hint='討論.m4a',
                                               mtime_hint=1_700_000_000)
-        self.assertEqual(info['meeting_time'], '2024-02-03 12:05')
+        self.assertEqual(
+            info['meeting_time'],
+            datetime.fromisoformat('2024-02-03T04:05:00+00:00').astimezone().strftime('%Y-%m-%d %H:%M'),
+        )
         self.assertEqual(info['time_source'], '音訊 metadata')
+
+    def test_pacific_timezone_converts_utc_creation_time_for_import_and_list(self):
+        pacific = timezone(timedelta(hours=-8), "PST")
+        metadata = SimpleNamespace(stdout=json.dumps({'format': {'tags': {
+            'creation_time': '2026-12-05T03:14:09Z'}}}))
+        with patch('src.desktop.service.local_timezone', return_value=pacific), \
+             patch('src.desktop.service.subprocess.run', return_value=metadata):
+            info = self.service.inspect_audio(str(self.audio), name_hint='pacific-meeting.m4a')
+            self.assertEqual(info['meeting_time'], '2026-12-04 19:14')
+            self.assertEqual(info['time_source'], '音訊 metadata')
+            folder = Path(self.service.import_audio(
+                str(self.audio), 'Pacific Meeting', info['meeting_time']
+            )['meeting']['id'])
+        self.assertTrue(folder.name.startswith('2026-12-04_1914_'))
+        self.assertEqual(self.service.row(folder)['date'], '2026-12-04 19:14')
+        self.assertEqual(read_json(folder / 'source_meta.json')['meeting_time'], '2026-12-04T19:14-08:00')
 
     def test_inspect_windows_without_nvidia_simulation(self):
         with patch('src.platform_support.is_windows', return_value=True), \

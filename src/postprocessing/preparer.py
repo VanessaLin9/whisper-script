@@ -12,6 +12,12 @@ from pathlib import Path
 from src.platform_support import safe_console
 
 
+_CJK_CHAR = re.compile(r"[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]")
+_CJK_LANGUAGES = {"zh", "ja", "ko", "yue", "wuu", "nan"}
+_PACK_CJK = "pack fragments into bounded paragraphs with Chinese commas"
+_PACK_LATIN = "pack fragments into bounded paragraphs with spaces"
+
+
 @dataclass(frozen=True)
 class PreparationStats:
     input_fragments: int
@@ -25,12 +31,54 @@ def _normalized_fragment(raw: str) -> str:
     return re.sub(r"[ \t]+", " ", raw.strip())
 
 
-def prepare_transcript(text: str, *, paragraph_chars: int = 240) -> tuple[str, PreparationStats]:
+def _cjk_count(text: str) -> int:
+    return len(_CJK_CHAR.findall(text))
+
+
+def _latin_count(text: str) -> int:
+    return sum(1 for char in text if ("A" <= char <= "Z") or ("a" <= char <= "z"))
+
+
+def uses_cjk_packing(text: str, language: str | None = None) -> bool:
+    """Choose Chinese comma packing from detected language and/or script."""
+    lang = (language or "").strip().lower()
+    cjk = _cjk_count(text)
+    latin = _latin_count(text)
+    if lang in _CJK_LANGUAGES:
+        return True
+    if lang and lang != "auto":
+        # A non-CJK language still packs as CJK when the transcript is
+        # overwhelmingly Chinese, Japanese, or Korean (mis-detected audio).
+        return cjk > 0 and cjk >= max(latin, 1)
+    if cjk == 0:
+        return False
+    # Auto / unknown: Chinese sentences with English tech terms stay CJK.
+    return cjk >= latin or cjk >= 8
+
+
+def packing_rule(text: str, language: str | None = None) -> str:
+    return _PACK_CJK if uses_cjk_packing(text, language) else _PACK_LATIN
+
+
+def _join_fragments(fragments: list[str], *, cjk: bool) -> str:
+    if cjk:
+        return "，".join(fragments)
+    return " ".join(fragments)
+
+
+def prepare_transcript(
+    text: str,
+    *,
+    paragraph_chars: int = 240,
+    language: str | None = None,
+) -> tuple[str, PreparationStats]:
     """Prepare ASR fragments without making terminology or semantic decisions.
 
     The transformation is deliberately narrow: trim whitespace, remove blank lines,
     collapse only adjacent exact duplicates, and pack fragments into bounded
-    paragraphs. Fragment text is otherwise preserved verbatim.
+    paragraphs. Fragment text is otherwise preserved verbatim. CJK transcripts
+    join fragments with Chinese commas; English and other non-CJK transcripts
+    join with spaces so existing sentence punctuation stays intact.
     """
     if paragraph_chars < 40:
         raise ValueError("paragraph_chars must be at least 40")
@@ -50,19 +98,20 @@ def prepare_transcript(text: str, *, paragraph_chars: int = 240) -> tuple[str, P
             continue
         fragments.append(fragment)
 
+    cjk = uses_cjk_packing("\n".join(fragments), language)
     paragraphs: list[str] = []
     current: list[str] = []
     current_size = 0
     for fragment in fragments:
         added_size = len(fragment) + (1 if current else 0)
         if current and current_size + added_size > paragraph_chars:
-            paragraphs.append("，".join(current))
+            paragraphs.append(_join_fragments(current, cjk=cjk))
             current = []
             current_size = 0
         current.append(fragment)
         current_size += len(fragment) + (1 if len(current) > 1 else 0)
     if current:
-        paragraphs.append("，".join(current))
+        paragraphs.append(_join_fragments(current, cjk=cjk))
 
     prepared = "\n\n".join(paragraphs)
     if prepared:
@@ -92,6 +141,7 @@ def prepare_file(
     *,
     paragraph_chars: int = 240,
     force: bool = False,
+    language: str | None = None,
 ) -> tuple[Path, Path, PreparationStats]:
     source = source.resolve()
     output = output.resolve()
@@ -104,8 +154,9 @@ def prepare_file(
     if not force and (output.exists() or manifest.exists()):
         raise FileExistsError(f"Output or manifest already exists: {output}")
 
+    source_text = source.read_text(encoding="utf-8")
     prepared, stats = prepare_transcript(
-        source.read_text(encoding="utf-8"), paragraph_chars=paragraph_chars
+        source_text, paragraph_chars=paragraph_chars, language=language
     )
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(prepared, encoding="utf-8", newline="\n")
@@ -116,12 +167,14 @@ def prepare_file(
         "source_sha256": _sha256(source),
         "output_sha256": _sha256(output),
         "paragraph_chars": paragraph_chars,
+        "language": language,
+        "packing": "cjk" if uses_cjk_packing(source_text, language) else "latin",
         "transformations": [
             "trim leading and trailing whitespace",
             "collapse internal spaces and tabs",
             "remove blank lines",
             "remove adjacent exact duplicate fragments",
-            "pack fragments into bounded paragraphs with Chinese commas",
+            packing_rule(source_text, language),
         ],
         "stats": asdict(stats),
     }
@@ -138,6 +191,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("input", type=Path)
     parser.add_argument("-o", "--output", type=Path)
     parser.add_argument("--paragraph-chars", type=int, default=240)
+    parser.add_argument("--language", help="Detected or selected transcript language, e.g. en or zh")
     parser.add_argument("--force", action="store_true")
     return parser
 
@@ -151,6 +205,7 @@ def main() -> None:
         output,
         paragraph_chars=args.paragraph_chars,
         force=args.force,
+        language=args.language,
     )
     print(f"Prepared transcript: {prepared}")
     print(f"Manifest: {manifest}")
