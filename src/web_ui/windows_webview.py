@@ -32,17 +32,20 @@ def bind_windows_webview_lifecycle(window: Any) -> None:
         hidden_for_minimize = True
         _invoke_on_ui(window, lambda: _set_webview_visible(window, False))
 
+    def still_restored() -> bool:
+        return not hidden_for_minimize
+
     def on_restored(*_args: Any) -> None:
         nonlocal hidden_for_minimize
         hidden_for_minimize = False
-        _restore_webview(window)
+        _restore_webview(window, still_restored)
 
     def on_maximized(*_args: Any) -> None:
         nonlocal hidden_for_minimize
         # 最大化視窗最小化後還原時，WinForms 會回到 Maximized，不會發 restored。
         if hidden_for_minimize:
             hidden_for_minimize = False
-            _restore_webview(window)
+            _restore_webview(window, still_restored)
         else:
             _invoke_on_ui(window, lambda: _refresh_webview_bounds(window))
 
@@ -61,16 +64,39 @@ def _subscribe(events: Any, name: str, handler: Callable[..., None]) -> None:
         logger.exception("無法訂閱視窗事件：%s", name)
 
 
-def _restore_webview(window: Any) -> None:
+def _restore_webview(window: Any, still_restored: Callable[[], bool] | None = None) -> None:
     def apply() -> None:
         _set_webview_visible(window, True, force_toggle=True)
         _refresh_webview_bounds(window)
         _notify_page_resize(window)
 
+    def delayed() -> None:
+        if still_restored is not None and not still_restored():
+            return
+        if _window_disposed(window):
+            return
+        _invoke_on_ui(window, apply)
+
     _invoke_on_ui(window, apply)
-    timer = threading.Timer(_RESTORE_REFRESH_DELAY_SEC, lambda: _invoke_on_ui(window, apply))
+    timer = threading.Timer(_RESTORE_REFRESH_DELAY_SEC, delayed)
     timer.daemon = True
     timer.start()
+
+
+def _window_disposed(window: Any) -> bool:
+    form = getattr(window, "native", None)
+    control = _webview_control(window)
+    try:
+        if form is not None and bool(getattr(form, "IsDisposed", False)):
+            return True
+    except Exception:
+        return True
+    try:
+        if control is not None and bool(getattr(control, "IsDisposed", False)):
+            return True
+    except Exception:
+        return True
+    return False
 
 
 def _invoke_on_ui(window: Any, action: Callable[[], None]) -> None:
@@ -174,22 +200,29 @@ def _refresh_webview_bounds(window: Any) -> None:
     if width <= 1 or height <= 1:
         return
     dock = getattr(control, "Dock", None)
+    dock_none = _dock_style_none()
     try:
         if form is not None and hasattr(form, "PerformLayout"):
             form.PerformLayout()
     except Exception:
         logger.exception("無法重排 Windows 視窗配置")
+    undocked = False
+    if dock is not None and dock_none is not None:
+        try:
+            # 輕微改尺寸前先解除 Dock。pythonnet 3.x 需要 DockStyle 列舉，不能指定整數 0。
+            control.Dock = dock_none
+            undocked = True
+        except Exception:
+            logger.exception("無法暫時解除 WebView Dock")
     try:
-        # 輕微改尺寸可迫使 WebView2 重設 compositor bounds。Dock Fill 時先解除再還原。
-        if dock is not None:
-            control.Dock = 0
+        # 輕微改尺寸可迫使 WebView2 重設 compositor bounds。
         control.Width = width - 1
         control.Width = width
         control.Height = height
     except Exception:
         logger.exception("無法重設 WebView 尺寸")
     try:
-        if dock is not None:
+        if undocked:
             control.Dock = dock
         if form is not None and hasattr(form, "PerformLayout"):
             form.PerformLayout()
@@ -214,6 +247,19 @@ def _refresh_webview_bounds(window: Any) -> None:
                 method()
             except Exception:
                 logger.exception("無法重畫 WebView：%s", method_name)
+
+
+def _dock_style_none() -> Any:
+    """取得 WinForms DockStyle.None；測試環境沒有 pythonnet 時回傳 None。"""
+    try:
+        from System.Windows.Forms import DockStyle  # type: ignore
+    except Exception:
+        return None
+    try:
+        return getattr(DockStyle, "None")
+    except Exception:
+        logger.exception("無法解析 DockStyle.None")
+        return None
 
 
 def _notify_page_resize(window: Any) -> None:

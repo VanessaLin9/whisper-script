@@ -815,6 +815,7 @@ class FakeWebViewControl:
         self.visible_history = []
         self.size_history = []
         self.CoreWebView2Controller = FakeController()
+        self.IsDisposed = False
         self.Invalidate_calls = 0
         self.Refresh_calls = 0
         self.Update_calls = 0
@@ -841,6 +842,7 @@ class FakeNativeForm:
         self.webview = control
         self.ClientSize = FakeSize(1200, 760)
         self.InvokeRequired = False
+        self.IsDisposed = False
         self.layout_calls = 0
 
     def PerformLayout(self):
@@ -949,6 +951,100 @@ class WindowsWebViewLifecycleTests(unittest.TestCase):
         with patch.object(entry, 'bind_windows_webview_lifecycle') as bind:
             entry._serve_app(server, webview)
         bind.assert_called_once_with(window)
+
+    def test_dock_style_none_falls_back_without_winforms(self):
+        from src.web_ui.windows_webview import _dock_style_none
+        self.assertIsNone(_dock_style_none())
+
+    def test_pythonnet_dockstyle_none_is_used_and_bounds_refresh(self):
+        from src.web_ui import windows_webview
+        dock_none = object()
+        dock_fill = object()
+
+        class PythonNetDockControl(FakeWebViewControl):
+            def __init__(self):
+                self._dock_ready = False
+                super().__init__()
+                object.__setattr__(self, 'Dock', dock_fill)
+                self._dock_ready = True
+
+            def __setattr__(self, name, value):
+                if name == 'Dock' and getattr(self, '_dock_ready', False) and isinstance(value, int):
+                    raise TypeError('DockStyle expected')
+                super().__setattr__(name, value)
+
+        window, _, native = self._window()
+        control = PythonNetDockControl()
+        native.webview = control
+        window.native = native
+        with patch.object(windows_webview, 'is_windows', return_value=True), \
+             patch.object(windows_webview, '_RESTORE_REFRESH_DELAY_SEC', 0.01), \
+             patch.object(windows_webview, '_dock_style_none', return_value=dock_none):
+            windows_webview.bind_windows_webview_lifecycle(window)
+            window.events.minimized.fire()
+            window.events.restored.fire()
+            self.assertTrue(control.Visible)
+            self.assertIs(control.Dock, dock_fill)
+            self.assertIn((1199, 760), control.size_history)
+            self.assertGreaterEqual(control.Invalidate_calls, 1)
+            self.assertGreaterEqual(control.CoreWebView2Controller.notified, 1)
+            threading.Event().wait(0.05)
+
+    def test_dock_toggle_failure_still_refreshes_bounds(self):
+        from src.web_ui import windows_webview
+        dock_none = object()
+
+        class FailingDockControl(FakeWebViewControl):
+            def __setattr__(self, name, value):
+                if name == 'Dock' and hasattr(self, 'fail_dock') and self.fail_dock:
+                    raise TypeError('DockStyle expected')
+                super().__setattr__(name, value)
+
+        window, _, native = self._window()
+        control = FailingDockControl()
+        control.fail_dock = True
+        native.webview = control
+        window.native = native
+        with patch.object(windows_webview, 'is_windows', return_value=True), \
+             patch.object(windows_webview, '_RESTORE_REFRESH_DELAY_SEC', 0.01), \
+             patch.object(windows_webview, '_dock_style_none', return_value=dock_none):
+            windows_webview.bind_windows_webview_lifecycle(window)
+            window.events.minimized.fire()
+            window.events.restored.fire()
+            self.assertTrue(control.Visible)
+            self.assertIn((1199, 760), control.size_history)
+            self.assertGreaterEqual(control.Invalidate_calls, 1)
+            self.assertGreaterEqual(control.CoreWebView2Controller.notified, 1)
+            threading.Event().wait(0.05)
+
+    def test_delayed_restore_skips_if_minimized_again(self):
+        from src.web_ui import windows_webview
+        window, control, _ = self._window()
+        with patch.object(windows_webview, 'is_windows', return_value=True), \
+             patch.object(windows_webview, '_RESTORE_REFRESH_DELAY_SEC', 0.12):
+            windows_webview.bind_windows_webview_lifecycle(window)
+            window.events.minimized.fire()
+            window.events.restored.fire()
+            self.assertTrue(control.Visible)
+            window.events.minimized.fire()
+            self.assertFalse(control.Visible)
+            threading.Event().wait(0.2)
+            self.assertFalse(control.Visible)
+            self.assertFalse(control.CoreWebView2Controller.IsVisible)
+
+    def test_delayed_restore_skips_if_form_or_control_disposed(self):
+        from src.web_ui import windows_webview
+        window, control, native = self._window()
+        with patch.object(windows_webview, 'is_windows', return_value=True), \
+             patch.object(windows_webview, '_RESTORE_REFRESH_DELAY_SEC', 0.12):
+            windows_webview.bind_windows_webview_lifecycle(window)
+            window.events.minimized.fire()
+            window.events.restored.fire()
+            invalidate_after_restore = control.Invalidate_calls
+            native.IsDisposed = True
+            control.IsDisposed = True
+            threading.Event().wait(0.2)
+            self.assertEqual(control.Invalidate_calls, invalidate_after_restore)
 
 
 if __name__ == '__main__':
