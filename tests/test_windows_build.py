@@ -195,6 +195,13 @@ class WindowsBuildTests(unittest.TestCase):
         self.assertNotIn('compiler:Default.isl', text)
         self.assertIn('if not UninstallSilent then', text)
         self.assertIn('MB_YESNO or MB_DEFBUTTON2', text)
+        self.assertNotIn('InitializeUninstall', text)
+        self.assertLess(text.index('if CurUninstallStep = usUninstall then'),
+                        text.index("DeleteModels := MsgBox(ExpandConstant('{cm:DeleteModels}')"))
+        self.assertLess(text.index("DeleteModels := MsgBox(ExpandConstant('{cm:DeleteModels}')"),
+                        text.index('if (CurUninstallStep = usPostUninstall) and DeleteModels then'))
+        self.assertIn('DeleteModels := False;', text.split('if CurUninstallStep = usUninstall then', 1)[1]
+                      .split('if not UninstallSilent then', 1)[0])
         for pattern in ('ggml-*.bin', 'ggml-*.bin.verified.json',
                         'ggml-*.bin.verified.json.tmp', 'ggml-*.bin.part'):
             self.assertIn("'" + pattern + "'", text)

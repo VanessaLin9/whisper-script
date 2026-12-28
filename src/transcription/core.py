@@ -35,11 +35,13 @@ from .types import (
 from .whisper import parse_whisper_progress, run_whisper
 
 logger = logging.getLogger(__name__)
+_gpu_warmed = False
 
 
-def transcription_progress_detail(percent: int, elapsed_seconds: float, *, gpu: bool = False) -> str:
+def transcription_progress_detail(percent: int, elapsed_seconds: float, *, gpu: bool = False,
+                                  first_gpu_use: bool = True) -> str:
     detail = f"轉錄中 {percent}%"
-    if gpu and (elapsed_seconds < 90 or percent < 50):
+    if gpu and first_gpu_use and (elapsed_seconds < 90 or percent < 50):
         return detail + "，準備中；第一次使用 GPU 約需 1 分鐘暖機"
     if 0 < percent < 100 and elapsed_seconds >= (30 if gpu else 1):
         minutes = math.ceil(elapsed_seconds * (100 - percent) / percent / 60)
@@ -89,6 +91,7 @@ def transcribe(
     :class:`OperationCancelled`. The source audio file is never moved or
     deleted.
     """
+    global _gpu_warmed
     active_runner = runner or DefaultSubprocessRunner()
     started_at = _utc_now()
     created_paths: list[Path] = []
@@ -159,7 +162,7 @@ def transcribe(
         active_stage = Stage.TRANSCRIBE
         _throw_if_cancelled(cancellation, Stage.TRANSCRIBE)
         _emit(on_progress, Stage.TRANSCRIBE, ProgressStatus.STARTED)
-        if request.gpu_whisper_cli is not None and is_windows():
+        if request.gpu_whisper_cli is not None and is_windows() and not _gpu_warmed:
             _emit(on_progress, Stage.TRANSCRIBE, ProgressStatus.PROGRESS,
                   "GPU 準備中；第一次使用約需 1 分鐘，請稍候")
         transcribe_started = time.monotonic()
@@ -180,7 +183,9 @@ def transcribe(
             last_percent = percent
             elapsed = time.monotonic() - transcribe_started
             _emit(on_progress, Stage.TRANSCRIBE, ProgressStatus.PROGRESS,
-                  transcription_progress_detail(percent, elapsed, gpu=request.gpu_whisper_cli is not None and is_windows()))
+                  transcription_progress_detail(percent, elapsed,
+                                                gpu=request.gpu_whisper_cli is not None and is_windows(),
+                                                first_gpu_use=not _gpu_warmed))
         base = output_base(request)
         if not is_windows():
             for kind in request.outputs:
@@ -270,7 +275,7 @@ def transcribe(
             for path in created_paths
             if path.resolve() not in {item.resolve() for item in artifacts.values()}
         ]
-        return TranscribeResult(
+        result = TranscribeResult(
             raw_audio_path=audio_path,
             normalized_audio_path=normalized_path,
             artifacts=artifacts,
@@ -283,6 +288,9 @@ def transcribe(
             warnings=warnings,
             backend=backend,
         )
+        if backend == "GPU（NVIDIA CUDA）":
+            _gpu_warmed = True
+        return result
     except OperationCancelled as exc:
         stage = Stage(exc.stage) if exc.stage in {item.value for item in Stage} else active_stage
         _emit(on_progress, stage, ProgressStatus.CANCELLED, exc.message)

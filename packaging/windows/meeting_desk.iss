@@ -63,14 +63,6 @@ begin
   end;
 end;
 
-function InitializeUninstall: Boolean;
-begin
-  Result := True;
-  DeleteModels := False;
-  if not UninstallSilent then
-    DeleteModels := MsgBox(ExpandConstant('{cm:DeleteModels}'), mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES;
-end;
-
 procedure DeleteMatchingModels(const Folder, Pattern: string);
 var
   FindRec: TFindRec;
@@ -91,6 +83,11 @@ procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   Folder: string;
 begin
+  if CurUninstallStep = usUninstall then begin
+    DeleteModels := False;
+    if not UninstallSilent then
+      DeleteModels := MsgBox(ExpandConstant('{cm:DeleteModels}'), mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES;
+  end;
   if (CurUninstallStep = usPostUninstall) and DeleteModels then begin
     Folder := ExpandConstant('{localappdata}\WhisperScript\whisper\models');
     DeleteMatchingModels(Folder, 'ggml-*.bin');
