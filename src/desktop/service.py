@@ -72,6 +72,8 @@ LANGUAGES = {"auto", "zh", "en", "ja", "ko"}
 SETTINGS_VERSION = 2
 LEGACY_MISSING_NOTES_PROFILE = "找不到建立會議記錄工作所需的提示詞 profile"
 OPTIONAL_NOTES_NEXT_STEP = "清洗稿已確認。會議記錄為選用；選擇格式（預設已選好），再按「準備會議記錄交接」。"
+NOTES_JOB_NEXT_STEP = ("清洗稿已確認，會議記錄工作已建立。請把交接指令交給 AI 助理產出結果；"
+                       "要再看或複製指令，可按「準備會議記錄交接」。完成後按「匯入會議記錄」。")
 
 
 def agent_instruction(title: str, job_id: str, job_path: str, summary: bool = False) -> str:
@@ -488,12 +490,23 @@ class DesktopService:
                 and error.startswith("內容已確認，但自動建立會議記錄工作失敗：")
                 and LEGACY_MISSING_NOTES_PROFILE in error):
             error = ""
+        notes_record = self._stage_record(state, "notes") if status == "清洗已確認" else None
+        if status == "已有會議記錄":
+            next_step = "會議記錄已匯入，可在下方預覽；需要新版時可重新準備交接。"
+        elif notes_record and notes_record.get("status") in {"queued", "running", "done"}:
+            next_step = NOTES_JOB_NEXT_STEP
+        elif optional_notes:
+            next_step = OPTIONAL_NOTES_NEXT_STEP
+        elif status == "清洗已確認" and error:
+            next_step = "清洗稿已確認。請檢查會議記錄工作建立失敗的原因後重試。"
+        else:
+            next_step = ("先到「接上 AI 助理」設定，才能請助理清洗。"
+                         if paths["prepared"].exists() and not paths["cleaned"].exists() and not recent_seen(self.repo) else "")
         return {"id": str(folder), "title": state.get("title", fallback_title),
                 "date": display_date, "status": status, "needs_organization": False,
                 "organization_message": "", "raw_candidates": [],
                 "error": error, "warnings": state.get("warnings", []),
-                "next_step": OPTIONAL_NOTES_NEXT_STEP if optional_notes else
-                             "先到「接上 AI 助理」設定，才能請助理清洗。" if paths["prepared"].exists() and not paths["cleaned"].exists() and not recent_seen(self.repo) else "",
+                "next_step": next_step,
                 "profile": state.get("profile", ""),
                 "notes_profile": (state.get("notes_profile", state.get("profile"))
                                   if state.get("notes_profile", state.get("profile")) not in {None, BUILTIN_PROFILE_KEY} else ""),
@@ -1419,7 +1432,7 @@ class DesktopService:
             _, outbox = self._job_dirs()
             result_path = outbox / f"{job['job_id']}.json"
             if not result_path.is_file():
-                raise ValueError("尚未在 outbox 找到這個工作的結果。")
+                raise ValueError("AI 助理尚未產出這個會議記錄工作的結果。請查看或複製「準備會議記錄交接」中的指令，交給 AI 助理完成後再匯入。")
             try:
                 result = read_json(result_path)
             except json.JSONDecodeError as exc:
@@ -1489,7 +1502,7 @@ class DesktopService:
             try:
                 notes_result = self._create_notes_job(folder, state, paths)
                 state["error"] = ""
-                next_step = "清洗稿已確認，會議記錄工作已建立。完成後可匯入會議記錄草稿。"
+                next_step = NOTES_JOB_NEXT_STEP
             except Exception as exc:
                 notes_result = {"job_id": "", "path": "", "deduplicated": False}
                 notes_job_error = f"內容已確認，但自動建立會議記錄工作失敗：{exc}"

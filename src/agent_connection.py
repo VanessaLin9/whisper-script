@@ -76,7 +76,9 @@ def connection_info(repo: Path) -> dict:
         except (OSError, subprocess.TimeoutExpired):
             pass
     seen = last_seen(repo)
-    connected = server_ok and recent_seen(repo)
+    # A client can use a different Python environment from this local check.
+    # A recent MCP call is direct evidence that the client connected.
+    connected = recent_seen(repo)
     status = "已接上" if connected else "可以接上" if server_ok else "尚未接上"
     hint = ("最近有 AI 助理連線。" if connected else "本機檢查通過。請把設定貼給 AI 助理。" if server_ok
             else "缺少 MCP 套件。請先複製安裝指令執行。" if paths_ok and not dependency_installed and not is_frozen()
