@@ -89,6 +89,24 @@ class WebUITests(unittest.TestCase):
         self.assertNotIn(meeting['id'], result['error'])
         self.assertEqual(saved_audio.read_bytes(), before)
 
+    def test_notes_preview_tab_and_import_selection(self):
+        static = Path(__file__).resolve().parents[1] / 'src' / 'web_ui' / 'static'
+        html = (static / 'index.html').read_text(encoding='utf-8')
+        js = (static / 'app.js').read_text(encoding='utf-8')
+        self.assertIn('data-kind="notes" type="button" role="tab">會議記錄', html)
+        self.assertIn("notes:'會議記錄'", js)
+        self.assertIn("const first=selected.notes?'notes'", js)
+        self.assertIn("if(name==='import_notes'&&data.meeting?.notes) await loadPreview('notes')", js)
+        self.assertIn("button.disabled=!available", js)
+
+        audio = Path(self.temp.name) / 'preview.wav'
+        audio.write_bytes(b'fake audio')
+        meeting = self.server.service_factory().import_audio(str(audio), '示範會議', '2026-05-06 14:30')['meeting']
+        status, raw = self.request('POST', '/api/action',
+                                   {'action': 'preview', 'folder': meeting['id'], 'kind': 'notes'}, self.server.token)
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(raw)['text'], '尚未匯入會議記錄。')
+
     def test_upload_date_name_takes_priority_over_missing_metadata_and_modified_time(self):
         path = self.server.upload_audio(io.BytesIO(b'audio'), 5, '2026-05-06_1430_討論.wav',
                                         1_700_000_000_000)

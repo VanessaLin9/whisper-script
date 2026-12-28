@@ -1478,6 +1478,8 @@ class DesktopTests(unittest.TestCase):
 
     def test_notes_job_imports_draft_without_changing_cleaned(self):
         folder = self.prepared()
+        self.assertEqual(self.service.preview(str(folder), "notes")["path"], "")
+        self.assertFalse(self.service.row(folder)["notes"])
         body = self.service.paths(folder)["prepared"].read_text(encoding="utf-8")
         self.service.handoff(str(folder), "test")
         source = self.home / "clean.txt"
@@ -1510,6 +1512,14 @@ class DesktopTests(unittest.TestCase):
         Path(job["expected_output"]["result_path"]).write_text(json.dumps(result), encoding="utf-8")
         imported = self.service.import_notes(str(folder))
         self.assertEqual(cleaned.read_bytes(), before)
+        self.assertEqual(imported["meeting"]["status"], "已有會議記錄")
+        self.assertTrue(imported["meeting"]["reviewed"])
+        self.assertTrue(imported["meeting"]["notes"])
+        self.assertEqual(dispatch(self.service, {"action": "list"})["meetings"][0]["status"], "已有會議記錄")
+        shown = dispatch(self.service, {"action": "preview", "folder": str(folder), "kind": "notes"})
+        self.assertEqual(shown["text"], "# 會議記錄\n討論了 API。\n")
+        self.assertEqual(shown["path"], imported["draft_path"])
+        self.assertFalse(shown["editable"])
 
         self.assertIn("會議記錄", Path(imported["draft_path"]).read_text(encoding="utf-8"))
         state = read_json(folder / "desktop_state.json")
@@ -1519,6 +1529,7 @@ class DesktopTests(unittest.TestCase):
             self.service.import_notes(str(folder))
 
         second = json.loads(Path(self.service.handoff(str(folder), "test", summary=True)["path"]).read_text(encoding="utf-8"))
+        self.assertEqual(self.service.preview(str(folder), "notes")["path"], imported["draft_path"])
         second_draft = Path(second["expected_output"]["draft_path"])
         second_draft.parent.mkdir(parents=True, exist_ok=True)
         second_draft.write_text("# 另一份草稿\n", encoding="utf-8")
@@ -1530,6 +1541,15 @@ class DesktopTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "outbox"):
             self.service.import_notes(str(folder))
         self.assertEqual(cleaned.read_bytes(), before)
+        second_coverage = Path(second["expected_output"]["coverage_path"])
+        second_coverage.write_text(Path(imported["coverage_path"]).read_text(encoding="utf-8"), encoding="utf-8")
+        result_path = Path(second["expected_output"]["result_path"])
+        second_result = json.loads(result_path.read_text(encoding="utf-8"))
+        second_result["coverage"] = {"path": str(second_coverage), "sha256": digest(second_coverage)}
+        result_path.write_text(json.dumps(second_result), encoding="utf-8")
+        latest = self.service.import_notes(str(folder))
+        self.assertEqual(self.service.preview(str(folder), "notes")["text"], "# 另一份草稿\n")
+        self.assertEqual(self.service.preview(str(folder), "notes")["path"], latest["draft_path"])
 
     def test_legacy_notes_job_without_format_imports(self):
         folder = self.prepared()

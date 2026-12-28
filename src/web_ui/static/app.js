@@ -50,7 +50,7 @@ async function testAgentConnection(){
   }
 }
 const progressLabels = {validate_input:'檢查音訊',check_outputs:'檢查輸出',normalize:'準備音訊',transcribe:'Whisper 正在轉錄',validate_artifacts:'檢查逐字稿',cleanup:'整理產物',preclean:'整理逐字稿段落'};
-const kindLabels = {raw:'原始稿',prepared:'預清洗稿',corrected:'人工訂正',cleaned:'清洗稿',srt:'時間軸'};
+const kindLabels = {raw:'原始稿',prepared:'預清洗稿',corrected:'人工訂正',cleaned:'清洗稿',notes:'會議記錄',srt:'時間軸'};
 const actionButtons = ['promptsButton','guideTemplate','guideImport','guideFolder','openPromptsDir','createTemplate','refreshPrompts','exportPrompts','applyExportPrompts','previewPrompts','applyPrompts','refresh','openImport','welcomeImport','rename','showFolder','deleteMeeting','process','retranscribe','handoffClean','importJob','importCleaned','review','handoffNotes','importNotes','saveNotesFormat','submitNotesFormat','deleteNotesFormat','edit','jobsToggle','refreshJobs','settingsButton','browseAudio','startAudio','revealAudio','openAdvanced','saveRename','saveSettings','downloadGpu','cancelGpu','removeGpu','saveEdit','submitCleaned','copyFolder'];
 let notesFormats=[];
 let notesFormatMode='create', notesFormatOriginal='', notesKeyEdited=false, notesKeyRequest=0, notesKeySynced=true;
@@ -176,7 +176,7 @@ function updateActions() {
   $('handoffNotes').disabled=!notesReady;
   $('handoffNotes').title='';
   $('importNotes').hidden=!m.reviewed;
-  $('actionHint').textContent=!m.prepared?'下一步：按「轉錄並整理」，產生 TXT／SRT。':m.cleaned&&!m.reviewed?'下一步：對照原始稿與清洗稿，按「已檢查，確認清洗稿」。':m.reviewed?'清洗稿已確認。會議記錄為選用；選格式後可準備交接。':m.clean_handoff?'下一步：把剪貼簿裡的指令貼給你的 AI 助理，完成後按「匯入清洗稿」。':!ready?'下一步：先選清洗選項，再按「清洗」交給 AI 助理。不清洗、直接使用 TXT／SRT 也可以。':'下一步：按「清洗」交給 AI 助理；完成後按「匯入清洗稿」。不清洗、直接使用 TXT／SRT 也可以。';
+  $('actionHint').textContent=!m.prepared?'下一步：按「轉錄並整理」，產生 TXT／SRT。':m.cleaned&&!m.reviewed?'下一步：對照原始稿與清洗稿，按「已檢查，確認清洗稿」。':m.notes?'會議記錄已匯入，可在下方預覽；需要新版時可重新準備交接。':m.reviewed?'清洗稿已確認。會議記錄為選用；選格式後可準備交接。':m.clean_handoff?'下一步：把剪貼簿裡的指令貼給你的 AI 助理，完成後按「匯入清洗稿」。':!ready?'下一步：先選清洗選項，再按「清洗」交給 AI 助理。不清洗、直接使用 TXT／SRT 也可以。':'下一步：按「清洗」交給 AI 助理；完成後按「匯入清洗稿」。不清洗、直接使用 TXT／SRT 也可以。';
   document.querySelectorAll('.next-highlight').forEach(node=>node.classList.remove('next-highlight'));
   const nextId=!m.prepared?'process':m.cleaned&&!m.reviewed?'review':m.reviewed?'handoffNotes':m.clean_handoff?'importJob':'handoffClean';
   if(nextId&&!$(nextId).disabled) $(nextId).classList.add('next-highlight');
@@ -231,7 +231,7 @@ async function choose(id) {
     $('rawChoices').append(button);
   }
   if(organize) { $('preview').textContent=''; $('previewPath').textContent=''; return; }
-  const first=selected.corrected?'corrected':selected.prepared?'prepared':selected.raw?'raw':null;
+  const first=selected.notes?'notes':selected.corrected?'corrected':selected.prepared?'prepared':selected.raw?'raw':null;
   updateActions();
   if(first) await loadPreview(first); else { $('preview').textContent='尚未產生稿件。請先轉錄並整理音檔。'; $('previewPath').textContent=''; }
 }
@@ -357,6 +357,7 @@ async function mutate(name,fields,success,{title='確認操作',message='確定�
   if(confirm&&!await ask(title,message,{danger})) return null;
   const data=await action(name,fields);
   if(refresh) await loadMeetings(data.meeting?.id||selected?.id);
+  if(name==='import_notes'&&data.meeting?.notes) await loadPreview('notes');
   if(['handoff','import_job','import_cleaned','import_notes','review'].includes(name)) await loadJobs().catch(()=>{});
   notify(data.notes_job_error?data.notes_job_error:(name==='review'?data.next_step:success),data.notes_job_error?'info':'success');
   return data;

@@ -455,7 +455,7 @@ class DesktopService:
                     "status": "需要整理", "needs_organization": True, "organization_message": message,
                     "raw_candidates": candidates, "error": "", "warnings": [], "next_step": message,
                     "profile": "", "notes_profile": "", "notes_format": "auto", "raw": False, "prepared": False, "corrected": False,
-                    "cleaned": False, "reviewed": False, "clean_handoff": False, "files": {}}
+                    "cleaned": False, "reviewed": False, "notes": False, "clean_handoff": False, "files": {}}
         status = "待轉錄"
         if paths["raw"].exists():
             status = "待預清洗"
@@ -469,7 +469,7 @@ class DesktopService:
         if (quality.get("status") == "passed" and paths["cleaned"].exists()
                 and paths["input"].exists() and paths["raw"].exists()
                 and self.quality_matches(quality, paths)):
-            status = "清洗已確認"
+            status = "已有會議記錄" if self._imported_notes_path(folder, state) else "清洗已確認"
         if quality.get("status") in {"stale", "failed"} and paths["cleaned"].exists():
             status = "內容已變更 · 待重新檢查"
         if state.get("status") in {"failed", "cancelled", "running"}:
@@ -500,7 +500,8 @@ class DesktopService:
                 "notes_format": state.get("notes_format") or "auto",
                 "raw": paths["raw"].exists(), "prepared": paths["prepared"].exists(),
                 "corrected": paths["corrected"].exists(),
-                "cleaned": paths["cleaned"].exists(), "reviewed": status == "清洗已確認",
+                "cleaned": paths["cleaned"].exists(), "reviewed": status in {"清洗已確認", "已有會議記錄"},
+                "notes": self._imported_notes_path(folder, state) is not None,
                 "clean_handoff": state.get("handoffs", {}).get("clean", {}).get("status") in {"queued", "running", "done"},
                 "files": {key: str(paths[key]) for key in ("raw", "srt") if paths[key].is_file()}}
 
@@ -1139,6 +1140,18 @@ class DesktopService:
         record = state.get("handoffs", {}).get(stage) if isinstance(state.get("handoffs"), dict) else None
         return record if isinstance(record, dict) else None
 
+    def _imported_notes_path(self, folder: Path, state: dict) -> Path | None:
+        record = self._stage_record(state, "notes")
+        value = state.get("latest_notes_path") or (record.get("draft_path") if record and record.get("status") == "imported" else None)
+        if not isinstance(value, str):
+            return None
+        path = Path(value)
+        notes_dir = folder / "meeting_notes"
+        if (path.parent != notes_dir or notes_dir.is_symlink() or not path.name.endswith("-notes.md")
+                or path.is_symlink() or not path.is_file()):
+            return None
+        return path
+
     def _clean_record(self, state: dict) -> dict | None:
         return self._stage_record(state, "clean")
 
@@ -1438,6 +1451,7 @@ class DesktopService:
             imported = self._stage_record(state, "notes")
             if imported:
                 imported.update(coverage_path=str(coverage_dest), draft_path=str(draft_dest))
+            state["latest_notes_path"] = str(draft_dest)
             state["error"] = ""
             atomic_json(folder / STATE_NAME, state)
         return {"meeting": self.row(folder), "coverage_path": str(coverage_dest), "draft_path": str(draft_dest)}
@@ -1490,10 +1504,15 @@ class DesktopService:
                 "next_step": next_step}
 
     def preview(self, value: str, kind: str) -> dict:
-        if kind not in {"raw", "prepared", "corrected", "cleaned", "srt"}:
+        if kind not in {"raw", "prepared", "corrected", "cleaned", "srt", "notes"}:
             raise ValueError("不支援的預覽類型。")
         folder = self.folder(value)
         state = read_json(folder / STATE_NAME)
+        if kind == "notes":
+            path = self._imported_notes_path(folder, state)
+            if path is None:
+                return {"text": "尚未匯入會議記錄。", "path": "", "editable": False}
+            return {"text": path.read_text(encoding="utf-8"), "path": str(path), "editable": False}
         paths = self.effective(folder, state)
         path = paths[kind]
         if not path.is_file():
