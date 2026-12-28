@@ -700,6 +700,14 @@ if (!downloadCancelActive('downloading')) throw new Error('cancel active');
         self.assertIn("$('handoffNotes').disabled=!notesReady", actions)
         self.assertIn("name==='review'?data.next_step:success", source)
 
+    def test_reviewed_hints_use_service_next_step_in_web_and_mac(self):
+        root = Path(__file__).resolve().parents[1]
+        source = (root / 'src' / 'web_ui' / 'static' / 'app.js').read_text(encoding='utf-8')
+        actions = source.split('function updateActions() {', 1)[1].split('async function choose(id) {', 1)[0]
+        swift = (root / 'desktop' / 'MeetingDesk.swift').read_text(encoding='utf-8')
+        self.assertIn('m.reviewed?m.next_step:', actions)
+        self.assertIn('meeting.reviewed ? meeting.nextStep :', swift)
+
     def test_close_confirmation_uses_local_api(self):
         source = (Path(__file__).resolve().parents[1] / 'src' / 'web_ui' / 'static' / 'app.js').read_text(encoding='utf-8')
         self.assertNotIn('pywebview.api', source)

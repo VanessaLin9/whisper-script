@@ -87,9 +87,27 @@ class DesktopTests(unittest.TestCase):
         self.assertNotIn("token", result["config_json"].lower())
         mark_mcp_seen(self.repo)
         connected = self.service.agent_connection()
-        self.assertEqual(connected["status"], "已接上" if connected["server_ok"] else "尚未接上")
+        self.assertEqual(connected["status"], "已接上")
         self.assertIsNotNone(connected["last_seen"])
         self.assertEqual(set(json.loads((self.home / "config/mcp-last-seen.json").read_text())), {"at"})
+
+    def test_recent_mcp_call_stays_connected_when_local_python_lacks_package(self):
+        mark_mcp_seen(self.repo)
+        with patch("src.agent_connection.subprocess.run", return_value=SimpleNamespace(returncode=2)):
+            result = connection_info(self.repo)
+        self.assertEqual(result["status"], "已接上")
+        self.assertFalse(result["server_ok"])
+        self.assertFalse(result["dependency_installed"])
+
+    def test_connection_check_uses_repo_venv_when_available(self):
+        venv = self.repo / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+        venv.parent.mkdir(parents=True)
+        venv.write_bytes(b"synthetic interpreter")
+        with patch("src.agent_connection.subprocess.run", return_value=SimpleNamespace(returncode=0)) as run:
+            result = connection_info(self.repo)
+        self.assertEqual(run.call_args.args[0][0], str(venv.resolve()))
+        self.assertEqual(result["status"], "可以接上")
+        self.assertTrue(result["server_ok"])
 
     def test_prepared_meeting_guides_to_agent_setup_until_seen(self):
         folder = self.add()
@@ -172,7 +190,7 @@ class DesktopTests(unittest.TestCase):
         for meeting in (self.service.row(folder), dispatch(self.service, {"action": "list"})["meetings"][0]):
             self.assertTrue(meeting["reviewed"])
             self.assertEqual(meeting["error"], "")
-            self.assertIn("選擇格式", meeting["next_step"])
+            self.assertIn("會議記錄工作已建立", meeting["next_step"])
         self.assertEqual(state_path.read_bytes(), before)
 
         state["profile"] = ""
@@ -912,6 +930,14 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual(job["stage"], "notes")
         self.assertTrue(os.path.samefile(job["inputs"]["cleaned"]["path"], paths["cleaned"]))
         self.assertEqual(result["notes_job"]["job_id"], job["job_id"])
+        self.assertIn("會議記錄工作已建立", result["next_step"])
+        self.assertIn("交給 AI 助理產出結果", result["meeting"]["next_step"])
+        self.assertIn("匯入會議記錄", result["meeting"]["next_step"])
+
+    def test_import_notes_without_outbox_result_guides_handoff(self):
+        folder, _ = self._reviewed_folder_with_notes_job()
+        with self.assertRaisesRegex(ValueError, "AI 助理尚未產出.*查看或複製.*交接.*再匯入"):
+            self.service.import_notes(str(folder))
 
     def test_review_reuses_notes_job_for_same_cleaned_hash(self):
         folder = self.prepared()
@@ -1513,6 +1539,7 @@ class DesktopTests(unittest.TestCase):
         imported = self.service.import_notes(str(folder))
         self.assertEqual(cleaned.read_bytes(), before)
         self.assertEqual(imported["meeting"]["status"], "已有會議記錄")
+        self.assertIn("會議記錄已匯入", imported["meeting"]["next_step"])
         self.assertTrue(imported["meeting"]["reviewed"])
         self.assertTrue(imported["meeting"]["notes"])
         self.assertEqual(dispatch(self.service, {"action": "list"})["meetings"][0]["status"], "已有會議記錄")
