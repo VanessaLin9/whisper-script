@@ -417,10 +417,17 @@ class PromptTransferTests(unittest.TestCase):
         first = transfer.create_prompt_template(self.target)
         original = Path(first['path']).read_bytes()
         second = transfer.create_prompt_template(self.target)
-        self.assertEqual((first['key'], second['key']), ('my-prompt', 'my-prompt-2'))
+        third = transfer.create_prompt_template(self.target)
+        self.assertEqual((first['key'], second['key'], third['key']),
+                         ('my-prompt', 'my-prompt-2', 'my-prompt-3'))
+        self.assertEqual([item['title'] for item in (first, second, third)],
+                         ['我的清洗提示詞（請編輯）', '我的清洗提示詞 2（請編輯）',
+                          '我的清洗提示詞 3（請編輯）'])
+        profiles = load_prompt_profiles(self.target)
+        self.assertEqual([profiles[item['key']]['title'] for item in (first, second, third)],
+                         [item['title'] for item in (first, second, third)])
         self.assertEqual(Path(first['path']).read_bytes(), original)
-        self.assertEqual(transfer.prompts_info(self.target)['count'], 2)
-        self.assertEqual(load_prompt_profiles(self.target)['my-prompt']['title'], first['title'])
+        self.assertEqual(transfer.prompts_info(self.target)['count'], 3)
         with self.assertRaisesRegex(ValueError, '已存在'):
             transfer._publish(Path(first['path']), b'changed')
         self.assertEqual(Path(first['path']).read_bytes(), original)

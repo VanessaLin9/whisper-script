@@ -425,7 +425,9 @@ def create_prompt_template(directory: Path) -> dict:
     directory.mkdir(parents=True, exist_ok=True)
     with file_lock(directory / ".prompt-transfer.lock"):
         key = _next_key("my-prompt", _occupied(directory))
-        data, _ = _sanitize(TEMPLATE.encode("utf-8"), key=key)
+        title = "我的清洗提示詞（請編輯）" if key == "my-prompt" else f"我的清洗提示詞 {key.removeprefix('my-prompt-')}（請編輯）"
+        template = TEMPLATE.replace("title: 我的清洗提示詞（請編輯）", f"title: {title}", 1)
+        data, _ = _sanitize(template.encode("utf-8"), key=key)
         path = directory / (key + ".md")
         _publish(path, data)
-    return {"key": key, "path": str(path), "title": "我的清洗提示詞（請編輯）"}
+    return {"key": key, "path": str(path), "title": title}

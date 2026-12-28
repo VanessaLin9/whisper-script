@@ -755,8 +755,50 @@ if (!downloadCancelActive('downloading')) throw new Error('cancel active');
         update_actions = source.split('function updateActions() {', 1)[1].split('async function choose(id) {', 1)[0]
         self.assertIn("const nextId=!m.prepared?'process'", update_actions)
         self.assertIn("$('handoffClean').disabled=!ready", update_actions)
-        self.assertIn("own.length?'':'builtin-proofread'", source)
+        self.assertIn("$('profile').value=cleanProfileKey(environment.profiles||[],previous,selected?.profile)", source)
         self.assertIn('不清洗、直接使用 TXT／SRT 也可以', source)
+
+    def test_clean_profile_defaults_and_keeps_valid_selection(self):
+        node = shutil.which('node')
+        if not node:
+            self.skipTest('Node.js is unavailable')
+        source = (Path(__file__).resolve().parents[1] / 'src' / 'web_ui' / 'static' / 'app.js').read_text(encoding='utf-8')
+        script = r'''
+const assert = require('node:assert/strict');
+const vm = require('node:vm');
+const fs = require('node:fs');
+const source = fs.readFileSync(process.argv[1], 'utf8');
+const helper = source.split('function cleanProfileKey(')[1].split('async function loadEnvironment()', 1)[0];
+const context = vm.createContext({});
+vm.runInContext('function cleanProfileKey('+helper, context);
+const choose = context.cleanProfileKey;
+const profiles = [
+  {key:'builtin-proofread', available:true},
+  {key:'custom', available:true},
+  {key:'disabled', available:false},
+];
+assert.equal(choose(profiles), 'builtin-proofread');
+assert.equal(choose(profiles, '', 'custom'), 'custom');
+assert.equal(choose(profiles, 'builtin-proofread', 'custom'), 'builtin-proofread');
+assert.equal(choose(profiles, 'custom', 'builtin-proofread'), 'custom');
+assert.equal(choose(profiles, 'disabled', 'custom'), 'custom');
+assert.equal(choose([{key:'custom', available:true}]), 'custom');
+assert.equal(choose([{key:'disabled', available:false}]), '');
+'''
+        result = subprocess.run([node, '-e', script, str(Path(__file__).resolve().parents[1] / 'src' / 'web_ui' / 'static' / 'app.js')],
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_cleaned_edit_copy_matches_review_flow(self):
+        root = Path(__file__).resolve().parents[1]
+        web = (root / 'src' / 'web_ui' / 'static' / 'app.js').read_text(encoding='utf-8')
+        swift = (root / 'desktop' / 'MeetingDesk.swift').read_text(encoding='utf-8')
+        self.assertIn("previewKind==='cleaned'?'儲存後會更新目前的清洗稿，舊版保留；請重新檢查並確認清洗稿。'", web)
+        self.assertIn("cleaned?'清洗稿已更新，請重新檢查並確認。'", web)
+        self.assertIn('desk.profile = desk.cleanProfile(for: desk.meeting)', swift)
+        self.assertIn('self.profile = self.cleanProfile(for: self.meeting, previous: self.profile)', swift)
+        self.assertIn('draft.kind == "cleaned" ? "編輯清洗稿"', swift)
+        self.assertIn('儲存後會更新目前的清洗稿，舊版保留；請重新檢查並確認清洗稿。', swift)
 
     def test_builtin_review_does_not_highlight_notes_button(self):
         source = (Path(__file__).resolve().parents[1] / 'src' / 'web_ui' / 'static' / 'app.js').read_text(encoding='utf-8')

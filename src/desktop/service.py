@@ -1653,7 +1653,7 @@ ACTION_REGISTRY = [
     {"name": "rename", "summary": "更新會議顯示名稱。",
      "required": {"folder": "string", "title": "string", "expected_title": "string"}, "optional": {},
      "returns": ["meeting"], "read_only": False, "long_running": False, "cancellable": False, "handler": "rename"},
-    {"name": "save_edit", "summary": "以 token 儲存人工訂正的稿件或字幕文字。",
+    {"name": "save_edit", "summary": "以 token 儲存稿件或字幕訂正；編輯清洗稿後需重新確認。",
      "required": {"folder": "string", "kind": "string", "token": "string"},
      "optional": {"text": {"type": "string", "default": None}, "cues": {"type": "array", "default": None}},
      "returns": ["meeting", "kind", "changed", "warning"], "read_only": False,

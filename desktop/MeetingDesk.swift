@@ -297,9 +297,14 @@ final class Desk: ObservableObject {
             self.settings = value["settings"] as? [String: Any] ?? [:]
             self.checks = value["checks"] as? [[String: Any]] ?? []
             self.profiles = value["profiles"] as? [[String: Any]] ?? []
+            self.profile = self.cleanProfile(for: self.meeting, previous: self.profile)
             self.loadNotesFormats()
             self.loadAgentConnection(showWizard: true)
         }
+    }
+    func cleanProfile(for meeting: Meeting?, previous: String = "") -> String {
+        let available = profiles.filter { ($0["available"] as? Bool) == true }.compactMap { $0["key"] as? String }
+        return [previous, meeting?.profile ?? "", "builtin-proofread"].first(where: { available.contains($0) }) ?? available.first ?? ""
     }
     func loadAgentConnection(showWizard: Bool = false) {
         call(["action": "agent_connection"]) { value in
@@ -878,12 +883,9 @@ struct ContentView: View {
         }
         .onAppear { desk.load() }
         .onChange(of: desk.selected) {
-            desk.profile = desk.meeting?.profile ?? ""
+            desk.profile = desk.cleanProfile(for: desk.meeting)
             desk.notesFormat = desk.meeting?.notesFormat ?? "auto"
             desk.notesProfile = desk.meeting?.notesProfile ?? ""
-            if desk.profile.isEmpty && !desk.profiles.contains(where: { ($0["key"] as? String) != "builtin-proofread" && ($0["available"] as? Bool) == true }) {
-                desk.profile = "builtin-proofread"
-            }
             desk.previewKind = desk.meeting?.preferredPreviewKind ?? "prepared"
             desk.readPreview()
         }
@@ -1192,7 +1194,7 @@ struct TranscriptEditor: View {
         VStack(alignment: .leading, spacing: 16) {
             HStack {
                 VStack(alignment: .leading, spacing: 5) {
-                    Text(draft.kind == "srt" ? "訂正字幕文字" : "人工訂正逐字稿").font(.title2.bold())
+                    Text(draft.kind == "srt" ? "訂正字幕文字" : draft.kind == "cleaned" ? "編輯清洗稿" : "人工訂正逐字稿").font(.title2.bold())
                     Text(draft.title).font(.callout).foregroundStyle(.secondary)
                 }
                 Spacer()
@@ -1219,7 +1221,7 @@ struct TranscriptEditor: View {
                     }
                 }
             } else {
-                Text(draft.kind == "cleaned" ? "儲存後保留舊版清洗稿，並重新檢查內容。" : "儲存為「人工訂正」版本，後續清洗交接會使用這份內容。原始稿與預清洗稿仍可對照。")
+                Text(draft.kind == "cleaned" ? "儲存後會更新目前的清洗稿，舊版保留；請重新檢查並確認清洗稿。" : "儲存為「人工訂正」版本，後續清洗交接會使用這份內容。原始稿與預清洗稿仍可對照。")
                     .font(.callout).foregroundStyle(.secondary)
                 TextEditor(text: $text).font(.system(size: 15)).lineSpacing(6)
                     .padding(8).background(Color(nsColor: .textBackgroundColor)).cornerRadius(8).disabled(desk.busy)

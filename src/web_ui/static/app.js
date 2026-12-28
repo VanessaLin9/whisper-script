@@ -198,7 +198,9 @@ function updateActions() {
   }
 }
 async function choose(id) {
+  const previousId=selected?.id;
   selected=meetings.find(m=>m.id===id)||null; preview=null; previewKind=null;
+  if(selected&&selected.id!==previousId) $('profile').value=cleanProfileKey(environment?.profiles||[], '', selected.profile);
   $('welcome').hidden=!!selected; $('detail').hidden=!selected;
   $('welcomeImport').classList.toggle('next-highlight',!selected);
   renderMeetings();
@@ -276,6 +278,10 @@ async function loadPreview(kind) {
   catch(e) { $('preview').textContent='無法載入'+kindLabels[kind]+'。'; throw e; }
   finally { updateActions(); }
 }
+function cleanProfileKey(profiles, previous='', remembered='') {
+  const available=profiles.filter(profile=>profile.available);
+  return [previous, remembered, 'builtin-proofread', available[0]?.key].find(key=>available.some(profile=>profile.key===key))||'';
+}
 async function loadEnvironment() {
   environment=await action('environment'); const s=environment.settings;
   await loadAgentConnection();
@@ -291,7 +297,7 @@ async function loadEnvironment() {
   const previous=$('profile').value; $('profile').replaceChildren(); const empty=el('option',(environment.profiles||[]).some(profile=>profile.available)?'選擇提示詞':'尚未設定提示詞'); empty.value=''; $('profile').append(empty);
   for(const profile of environment.profiles||[]) { const option=el('option',profile.label); option.value=profile.key; option.disabled=!profile.available; $('profile').append(option); }
   const own=(environment.profiles||[]).filter(p=>p.available&&p.key!=='builtin-proofread');
-  $('profile').value=[...$('profile').options].some(o=>o.value===previous&&!o.disabled)?previous:(own.length?'':'builtin-proofread');
+  $('profile').value=cleanProfileKey(environment.profiles||[],previous,selected?.profile);
   $('notesProfile').replaceChildren(el('option','不使用'));
   $('notesProfile').firstChild.value='';
   for(const profile of own) { const option=el('option',profile.label); option.value=profile.key; $('notesProfile').append(option); }
@@ -433,7 +439,7 @@ function updateWordCount() { const value=[...$('editFields').querySelectorAll('t
 function editPreview() {
   if(!preview?.editable) return;
   const wrap=$('editFields'); wrap.replaceChildren();
-  const srt=previewKind==='srt'; $('editHelp').textContent=srt?'只能修改逐段字幕文字；序號、時間碼與順序固定。':'儲存後會建立人工訂正版本，原始稿與預清洗稿仍可對照。';
+  const srt=previewKind==='srt'; $('editHelp').textContent=srt?'只能修改逐段字幕文字；序號、時間碼與順序固定。':previewKind==='cleaned'?'儲存後會更新目前的清洗稿，舊版保留；請重新檢查並確認清洗稿。':'儲存後會建立人工訂正版本，原始稿與預清洗稿仍可對照。';
   if(srt) for(const cue of preview.cues||[]) { const row=el('div',null,'cue'); row.append(el('p','#'+cue.number+' · '+cue.time)); const field=document.createElement('textarea'); field.value=cue.text; field.dataset.id=cue.id; row.append(field); wrap.append(row); }
   else { const field=document.createElement('textarea'); field.value=preview.text||''; wrap.append(field); }
   editDirty=false; updateWordCount(); openDialog('editDialog');
@@ -443,7 +449,8 @@ async function saveEdit() {
   const fields={folder:selected.id,kind:previewKind,token:preview.token};
   if(previewKind==='srt') fields.cues=[...$('editFields').querySelectorAll('textarea')].map(e=>({id:Number(e.dataset.id),text:e.value}));
   else fields.text=$('editFields').querySelector('textarea').value;
-  const data=await mutate('save_edit',fields,'人工訂正已儲存。',{title:'儲存人工訂正',message:'儲存後會保留舊版稿件。確認儲存嗎？'});
+  const cleaned=previewKind==='cleaned';
+  const data=await mutate('save_edit',fields,cleaned?'清洗稿已更新，請重新檢查並確認。':'人工訂正已儲存。',{title:cleaned?'儲存清洗稿':'儲存人工訂正',message:cleaned?'將更新目前的清洗稿並保留舊版；儲存後需重新確認。確定儲存嗎？':'儲存後會保留舊版稿件。確認儲存嗎？'});
   if(data) { editDirty=false; closeDialog('editDialog'); await loadPreview(data.kind==='corrected'?'corrected':previewKind); }
 }
 async function startProcess(retranscribe=false) {
