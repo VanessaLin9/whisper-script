@@ -15,6 +15,7 @@ from unittest.mock import patch
 
 from src.common import CancellationController, OperationCancelled
 from src.transcription.core import transcription_progress_detail
+from src.transcription import core as transcription_core
 from src.transcription import TranscribeRequest, TranscriptionError, transcribe
 from src.desktop.service import DesktopService
 from src.platform_support import default_whisper_threads
@@ -54,6 +55,34 @@ class ThreadsProgressTests(unittest.TestCase):
         self.assertIn('準備中', transcription_progress_detail(1, 75, gpu=True))
         self.assertNotIn('估計還要', transcription_progress_detail(30, 100, gpu=True))
         self.assertIn('估計還要', transcription_progress_detail(60, 120, gpu=True))
+        self.assertNotIn('第一次使用 GPU', transcription_progress_detail(31, 5, gpu=True, first_gpu_use=False))
+
+    def test_gpu_warmup_hint_only_before_first_success(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            audio = root / 'audio.wav'
+            model = root / 'model.bin'
+            audio.write_bytes(b'audio')
+            model.write_bytes(b'model')
+            request = TranscribeRequest(audio_path=audio, language='zh', model='small',
+                                        model_path=model, whisper_cli=Path(__file__).parent / 'fake_bin' / 'whisper-cli',
+                                        gpu_whisper_cli=root / 'gpu-whisper-cli', threads=2,
+                                        output_dir=root / 'first', stem='sample',
+                                        outputs=frozenset({ArtifactKind.TXT}), normalize=False)
+            def fake_whisper(**kwargs):
+                kwargs['on_stderr']('CUDA backend ready')
+                kwargs['on_stderr']('whisper_print_progress_callback: progress =  31%')
+                Path(f"{kwargs['output_base']}.txt").write_text('測試稿', encoding='utf-8')
+            with patch.object(transcription_core, '_gpu_warmed', False), \
+                 patch.object(transcription_core, 'is_windows', return_value=True), \
+                 patch('src.cuda_accelerator.cuda_log_seen', return_value=True), \
+                 patch.object(transcription_core, 'run_whisper', side_effect=fake_whisper):
+                first, second = [], []
+                self.assertEqual(transcribe(request, on_progress=first.append).backend, 'GPU（NVIDIA CUDA）')
+                self.assertEqual(transcribe(replace(request, output_dir=root / 'second'),
+                                           on_progress=second.append).backend, 'GPU（NVIDIA CUDA）')
+            self.assertTrue(any('第一次使用' in (event.detail or '') for event in first))
+            self.assertFalse(any('第一次使用' in (event.detail or '') for event in second))
 
     def test_concurrent_pipes_progress_and_private_stdout(self):
         lines = []

@@ -560,6 +560,27 @@ class WebUITests(unittest.TestCase):
         self.assertIn('id="wizardReturn"', html)
         self.assertIn('返回工作台', html)
 
+    def test_feedback_for_gpu_connection_audio_and_duplicate_import(self):
+        static = Path(__file__).resolve().parents[1] / 'src' / 'web_ui' / 'static'
+        js = (static / 'app.js').read_text(encoding='utf-8')
+        html = (static / 'index.html').read_text(encoding='utf-8')
+        css = (static / 'style.css').read_text(encoding='utf-8')
+        gpu = js.split('async function pollGpu()', 1)[1].split("bind('downloadGpu'", 1)[0]
+        self.assertIn("if($('noticeText').textContent===gpuDownloadNotice)notify('')", gpu)
+        self.assertIn("state.status==='failed')notify(", gpu)
+        agent = js.split('async function testAgentConnection()', 1)[1].split('const progressLabels', 1)[0]
+        for expected in ('檢查中…', '檢查通過', '檢查未通過', '檢查失敗',
+                         "new Date().toLocaleTimeString('zh-TW')", '.disabled=true', '.disabled=false'):
+            self.assertIn(expected, agent)
+        audio = js.split('async function chooseAudioFile()', 1)[1].split("bind('browseAudio'", 1)[0]
+        self.assertLess(audio.index("'載入中…'"), audio.index("api('/api/audio/select'"))
+        self.assertIn("$('chosenAudio').textContent=data.path", audio)
+        self.assertIn("$('audioFile').addEventListener('cancel'", js)
+        self.assertIn("e.existingMeeting?.id?'info':'error'", js)
+        self.assertIn('class="profile-row clean-profile-row"', html)
+        self.assertIn('.clean-profile-row{width:min(330px,100%)}', css)
+        self.assertIn('.clean-profile-row select{max-width:none}', css)
+
     def test_download_cancel_resume_and_workbench_return_contract(self):
         source = (Path(__file__).resolve().parents[1] / 'src' / 'web_ui' / 'static' / 'app.js').read_text(encoding='utf-8')
         self.assertIn('function cancelledDownloadMessage(downloaded)', source)

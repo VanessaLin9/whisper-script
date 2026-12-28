@@ -28,10 +28,27 @@ function agentPanel(data) {
   const details=el('details');details.append(el('summary','貼到哪裡？'));
   details.append(el('p','Cursor：MCP 設定中的 mcp.json。Codex：請助理加入 config.toml。Claude Desktop：設定中的 claude_desktop_config.json。'));
   box.append(details);
-  const test=el('button','測試連線','button secondary');test.type='button';test.addEventListener('click',()=>run(loadAgentConnection));box.append(test);
+  const test=el('button','測試連線','button secondary agent-test-button');test.type='button';test.addEventListener('click',testAgentConnection);box.append(test);
+  const result=el('p',null,'muted');result.setAttribute('role','status');box.append(result);
   return box;
 }
 async function loadAgentConnection(){agentConnection=await api('/api/agent-connection');for(const id of ['wizardAgentContent','settingsAgentContent'])$(id).replaceChildren(agentPanel(agentConnection));updateActions();}
+async function testAgentConnection(){
+  if(busy||processId)return;
+  const panels=[$('wizardAgentContent'),$('settingsAgentContent')];
+  for(const panel of panels){panel.querySelector('.agent-test-button').disabled=true;panel.querySelector('[role="status"]').textContent='檢查中…';}
+  try {
+    await loadAgentConnection();
+    const checked=new Date().toLocaleTimeString('zh-TW');
+    const message=(agentConnection.server_ok?'檢查通過':'檢查未通過')+'（'+checked+'）：'+agentConnection.hint;
+    for(const panel of panels)panel.querySelector('[role="status"]').textContent=message;
+  } catch(e) {
+    const message='檢查失敗（'+new Date().toLocaleTimeString('zh-TW')+'）：'+e.message;
+    for(const panel of panels)panel.querySelector('[role="status"]').textContent=message;
+  } finally {
+    for(const panel of panels)panel.querySelector('.agent-test-button').disabled=false;
+  }
+}
 const progressLabels = {validate_input:'檢查音訊',check_outputs:'檢查輸出',normalize:'準備音訊',transcribe:'Whisper 正在轉錄',validate_artifacts:'檢查逐字稿',cleanup:'整理產物',preclean:'整理逐字稿段落'};
 const kindLabels = {raw:'原始稿',prepared:'預清洗稿',corrected:'人工訂正',cleaned:'清洗稿',srt:'時間軸'};
 const actionButtons = ['promptsButton','guideTemplate','guideImport','guideFolder','openPromptsDir','createTemplate','refreshPrompts','exportPrompts','applyExportPrompts','previewPrompts','applyPrompts','refresh','openImport','welcomeImport','rename','showFolder','deleteMeeting','process','retranscribe','handoffClean','importJob','importCleaned','review','handoffNotes','importNotes','saveNotesFormat','submitNotesFormat','deleteNotesFormat','edit','jobsToggle','refreshJobs','settingsButton','browseAudio','startAudio','revealAudio','openAdvanced','saveRename','saveSettings','downloadGpu','cancelGpu','removeGpu','saveEdit','submitCleaned','copyFolder'];
@@ -113,7 +130,7 @@ function syncBusy() {
   $('cancelProcess').disabled=busy||!processId;
   if(!busy&&!processId) { updateActions(); $('applyPrompts').disabled=!promptPreview||!promptPreview.planned_count; }
 }
-async function run(fn) { if(busy||processId) return; busy=true; syncBusy(); try { await fn(); } catch(e) { if(e.existingMeeting?.id){if($('importDialog').open)closeDialog('importDialog');$('meetingSearch').value='';await loadMeetings(e.existingMeeting.id).catch(()=>{});} const shown=readableError(e);notify(shown.message,'error',shown.detail); } finally { busy=false; syncBusy(); } }
+async function run(fn) { if(busy||processId) return; busy=true; syncBusy(); try { await fn(); } catch(e) { if(e.existingMeeting?.id){if($('importDialog').open)closeDialog('importDialog');$('meetingSearch').value='';await loadMeetings(e.existingMeeting.id).catch(()=>{});} const shown=readableError(e);notify(shown.message,e.existingMeeting?.id?'info':'error',shown.detail); } finally { busy=false; syncBusy(); } }
 function openDialog(id) { $(id).showModal(); const first=$(id).querySelector('input:not([disabled]),button:not(.dialog-close)'); first?.focus(); }
 function closeDialog(id) { if ($(id).open) $(id).close(); }
 function ask(title,message,{danger=false,yes='確認'}={}) {
@@ -503,13 +520,16 @@ async function uploadAudio(file){
   return data.path;
 }
 async function chooseAudioFile(){
-  try { const data=await api('/api/audio/select',{}); if(data.path){chosenFile=null;chosenPath=data.path;$('audioPath').value='';$('chosenAudio').textContent=data.path;} return; }
-  catch(e) { if(!e.message.includes('瀏覽器的檔案選擇器')) throw e; }
+  const previous=$('chosenAudio').textContent;
+  $('chosenAudio').textContent='載入中…';
+  try { const data=await api('/api/audio/select',{}); if(data.path){chosenFile=null;chosenPath=data.path;$('audioPath').value='';$('chosenAudio').textContent=data.path;}else $('chosenAudio').textContent=previous; return; }
+  catch(e) { if(!e.message.includes('瀏覽器的檔案選擇器')){$('chosenAudio').textContent=previous;throw e;} }
   $('audioFile').click();
 }
 bind('browseAudio',chooseAudioFile);
 bind('openAdvanced',async()=>{await refreshSetup();await loadEnvironment();openDialog('settingsDialog');});
 $('audioFile').addEventListener('change',()=>{chosenFile=$('audioFile').files[0]||null;chosenPath='';$('audioPath').value='';$('chosenAudio').textContent=chosenFile?.name||'尚未選擇檔案';});
+$('audioFile').addEventListener('cancel',()=>{$('chosenAudio').textContent=chosenFile?.name||chosenPath||'尚未選擇檔案';});
 $('audioDrop').addEventListener('dragover',event=>{event.preventDefault();$('audioDrop').classList.add('dragging');});
 $('audioDrop').addEventListener('dragleave',()=>$('audioDrop').classList.remove('dragging'));
 function receiveAudioDrop(event){event.preventDefault();event.stopPropagation();$('audioDrop').classList.remove('dragging');if(busy||processId){notify('請等目前的轉錄完成，再拖入下一個檔案。');return;}const file=event.dataTransfer.files[0];if(!file)return;if(!audioExt.test(file.name)){notify('請選擇支援的音訊或影片檔。','error');return;}chosenFile=file;chosenPath='';$('audioPath').value='';$('chosenAudio').textContent=file.name;if(!$('importDialog').open)openDialog('importDialog');}
@@ -598,6 +618,7 @@ function renderGpu(){
   $('removeGpu').disabled=gpu.package_status!=='已安裝'&&gpu.package_status!=='損毀';
   $('modelAdvice').textContent=setup?.windows&&!gpu.detected&&$('model').value==='medium'?'沒有顯卡加速，轉錄會明顯變慢':'';
 }
+const gpuDownloadNotice='GPU 加速套件正在背景下載，可到「環境與設定」查看進度。';
 async function pollGpu(){
   if(gpuPollTimer){clearTimeout(gpuPollTimer);gpuPollTimer=null;}
   const state=await api('/api/gpu/status');
@@ -607,7 +628,7 @@ async function pollGpu(){
   $('cancelGpu').hidden=!['downloading','extracting'].includes(state.status);
   if(['downloading','extracting'].includes(state.status))gpuPollTimer=setTimeout(()=>pollGpu().catch(e=>notify(e.message,'error')),700);
   else if(state.status==='failed')notify('GPU 加速套件下載失敗，可以稍後在「環境與設定」重試；這次會先用 CPU 轉錄。'+(state.error||''),'error');
-  else if(state.status==='completed'){environment=await action('environment');renderGpu();}
+  else if(state.status==='completed'){environment=await action('environment');renderGpu();if($('noticeText').textContent===gpuDownloadNotice)notify('');}
 }
 bind('downloadGpu',async()=>{if(!await ask('下載 GPU 加速套件','約 736 MB，解壓後約 1.3 GB。要開始下載嗎？',{yes:'下載'}))return;await api('/api/gpu/start',{});pollGpu();});
 bind('cancelGpu',async()=>{await api('/api/gpu/cancel',{});pollGpu();});
