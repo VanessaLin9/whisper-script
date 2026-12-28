@@ -7,6 +7,7 @@ let meetings = [], selected = null, draft = null, preview = null, previewKind = 
 let handoffJobId = '';
 let promptPreview = null, exportPreview = null;
 let processId = null, busy = false, environment = null, editDirty = false;
+let meetingsLoading = 0;
 let setup = null, wizardPage = 0, wizardMode = 'first', wizardModel = 'medium', wizardModelChosen = false, downloadTimer = null, wizardVerifyFailed = false, gpuPollTimer = null, wizardReturnModel = null, downloadCancelling = false;
 let agentConnection = null;
 function agentPanel(data) {
@@ -202,6 +203,12 @@ async function choose(id) {
   $('welcomeImport').classList.toggle('next-highlight',!selected);
   renderMeetings();
   if(!selected) return;
+  renderSelectedMeeting();
+  if(selected.needs_organization) return;
+  const first=selected.notes?'notes':selected.corrected?'corrected':selected.prepared?'prepared':selected.raw?'raw':null;
+  if(first) await loadPreview(first); else { $('preview').textContent='尚未產生稿件。請先轉錄並整理音檔。'; $('previewPath').textContent=''; }
+}
+function renderSelectedMeeting() {
   $('notesFormat').value=notesFormats.some(item=>item.key===selected.notes_format)?selected.notes_format:'auto';
   $('notesProfile').value=[...$('notesProfile').options].some(item=>item.value===selected.notes_profile)?selected.notes_profile:'';
   $('meetingTitle').textContent=selected.title;
@@ -231,15 +238,37 @@ async function choose(id) {
     $('rawChoices').append(button);
   }
   if(organize) { $('preview').textContent=''; $('previewPath').textContent=''; return; }
-  const first=selected.notes?'notes':selected.corrected?'corrected':selected.prepared?'prepared':selected.raw?'raw':null;
   updateActions();
-  if(first) await loadPreview(first); else { $('preview').textContent='尚未產生稿件。請先轉錄並整理音檔。'; $('previewPath').textContent=''; }
 }
 async function loadMeetings(preferredId=selected?.id) {
-  const data=await action('list'); meetings=data.meetings||[];
-  if(data.warnings?.length) notify(data.warnings.join('；'),'info');
-  await choose(preferredId);
+  meetingsLoading++;
+  try {
+    const data=await action('list'); meetings=data.meetings||[];
+    if(data.warnings?.length) notify(data.warnings.join('；'),'info');
+    await choose(preferredId);
+  } finally { meetingsLoading--; }
 }
+async function pollMeetings() {
+  if(document.hidden||busy||processId||meetingsLoading||!$('wizard').hidden||document.querySelector('dialog[open]')) return;
+  meetingsLoading++;
+  try {
+    const data=await action('list');
+    if(document.hidden||busy||processId||!$('wizard').hidden||document.querySelector('dialog[open]')) return;
+    const current=data.meetings||[];
+    if(JSON.stringify(current)===JSON.stringify(meetings)) return;
+    meetings=current;
+    const previousId=selected?.id;
+    selected=meetings.find(meeting=>meeting.id===previousId)||null;
+    if(previousId&&!selected) {
+      await choose(null);
+    } else {
+      renderMeetings();
+      if(selected) renderSelectedMeeting();
+    }
+  } catch(e) { /* Keep the current list until the next poll. */ }
+  finally { meetingsLoading--; }
+}
+if(token) setInterval(pollMeetings,5000);
 async function loadPreview(kind) {
   if(!selected) return;
   previewKind=kind; preview=null; $('preview').textContent='正在載入稿件…'; $('previewPath').textContent=''; updateActions();

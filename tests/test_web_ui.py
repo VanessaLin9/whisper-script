@@ -3,6 +3,8 @@ import io
 import errno
 import socket
 import json
+import shutil
+import subprocess
 import tempfile
 import threading
 import unittest
@@ -57,6 +59,70 @@ class WebUITests(unittest.TestCase):
         self.server.cuda_downloader = CudaDownloader(folder=data / 'accelerators' / 'cuda')
         self.port = 8765
         self.host = '127.0.0.1:8765'
+
+    def test_meeting_poll_preserves_selection_and_skips_unsafe_refreshes(self):
+        node = shutil.which('node')
+        if not node:
+            self.skipTest('Node.js is unavailable')
+        source = (Path(__file__).resolve().parents[1] / 'src' / 'web_ui' / 'static' / 'app.js').read_text(encoding='utf-8')
+        self.assertIn('setInterval(pollMeetings,5000)', source)
+        script = r'''
+const assert = require('node:assert/strict');
+const vm = require('node:vm');
+const fs = require('node:fs');
+const source = fs.readFileSync(process.argv[1], 'utf8');
+const polling = source.split('async function pollMeetings() {')[1].split('if(token) setInterval(pollMeetings,5000);')[0];
+const original = {id:'one', title:'Example', status:'old'};
+const latest = {id:'one', title:'Example', status:'new'};
+const extra = {id:'two', title:'Another', status:'new'};
+let rows = [original], requests = 0, renders = 0, details = 0, chooses = 0, resolveRequest;
+let deferred = false, dialog = false;
+const context = {
+  document: {hidden:false, querySelector:()=>dialog ? {} : null},
+  $:()=>({hidden:true}), busy:false, processId:null, meetingsLoading:false,
+  meetings:[original], selected:original, action:async()=>{
+    requests++;
+    if(deferred) return new Promise(resolve=>{resolveRequest=resolve});
+    return {meetings:rows};
+  },
+  renderMeetings:()=>{renders++}, renderSelectedMeeting:()=>{details++},
+  choose:async()=>{chooses++},
+};
+vm.createContext(context);
+vm.runInContext('async function pollMeetings() {'+polling, context);
+(async()=>{
+  await context.pollMeetings();
+  assert.equal(renders,0);
+  rows=[latest,extra];
+  await context.pollMeetings();
+  assert.equal(renders,1);
+  assert.equal(details,1);
+  assert.equal(context.selected.status,'new');
+  assert.equal(chooses,0);
+  context.document.hidden=true;
+  await context.pollMeetings();
+  context.document.hidden=false; dialog=true;
+  await context.pollMeetings();
+  dialog=false; context.busy=true;
+  await context.pollMeetings();
+  context.busy=false;
+  assert.equal(requests,2);
+  deferred=true;
+  const pending=context.pollMeetings();
+  await Promise.resolve();
+  await context.pollMeetings();
+  assert.equal(requests,3);
+  dialog=true;
+  resolveRequest({meetings:[original]});
+  await pending;
+  assert.equal(renders,1);
+  assert.equal(context.meetings.length,2);
+  assert.equal(context.meetingsLoading,0);
+})().catch(error=>{console.error(error);process.exitCode=1});
+'''
+        app = Path(__file__).resolve().parents[1] / 'src' / 'web_ui' / 'static' / 'app.js'
+        result = subprocess.run([node, '-e', script, str(app)], capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_one_click_upload_and_output_path_controls(self):
         source = io.BytesIO(b'fake audio')
