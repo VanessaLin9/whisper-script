@@ -102,6 +102,13 @@ class ManagerTests(unittest.TestCase):
         self.audio.write_bytes(b'audio')
         self.folder = self.root / 'meetings' / 'meeting'
         self.folder.mkdir(parents=True)
+        environment = patch.dict('os.environ', {
+            'WHISPER_SCRIPT_CONFIG_DIR': str(self.root / 'config'),
+            'WHISPER_SCRIPT_DATA_DIR': str(self.root / 'data'),
+            'MEETING_RECORDS_DIR': str(self.root / 'meetings'),
+        })
+        environment.start()
+        self.addCleanup(environment.stop)
         self.threads = []
 
         def inline(job_path):
@@ -170,6 +177,22 @@ class ManagerTests(unittest.TestCase):
             self.assertEqual(completed['backend'], 'GPU 失敗，已改用 CPU 完成')
             self.assertTrue(completed['files']['raw'].endswith('_transcription.txt'))
             self.assertEqual(self.calls[:3], ['inspect', 'import', 'process'])
+
+    def test_completed_status_uses_latest_meeting_and_keeps_snapshot_on_read_failure(self):
+        job = {'job_id': 'example', 'status': 'completed', 'stage': 'completed',
+               'meeting': {'id': str(self.folder), 'status': '待 LLM 清洗'}}
+        self.manager.jobs_dir.mkdir()
+        (self.manager.jobs_dir / 'example.json').write_text(json.dumps(job), encoding='utf-8')
+        latest = {'id': str(self.folder), 'status': '待檢查清洗稿',
+                  'cleaned': True, 'title': '示範會議'}
+        with patch('src.mcp_server.transcription.DesktopService') as service_type:
+            service_type.return_value.meetings.return_value = {'meetings': [latest]}
+            self.assertEqual(self.manager.status('example')['meeting'], latest)
+            service_type.return_value.meetings.return_value = {'meetings': []}
+            self.assertEqual(self.manager.status('example')['meeting'], job['meeting'])
+            service_type.return_value.meetings.side_effect = OSError('unavailable')
+            self.assertEqual(self.manager.status('example')['meeting'], job['meeting'])
+        self.assertEqual(job['meeting']['status'], '待 LLM 清洗')
 
     def test_omitted_language_uses_current_setting_for_worker_and_status(self):
         for configured_language in ('zh', 'auto'):

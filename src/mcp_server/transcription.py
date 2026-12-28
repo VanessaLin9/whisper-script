@@ -475,7 +475,15 @@ class TranscriptionManager:
                 "請用 transcribe_status 查看，或先用 transcribe_cancel 取消。")
 
     def _public(self, job: dict) -> dict:
-        return {key: job.get(key) for key in ("job_id", "meeting", "status", "stage", "error")} | {
+        meeting = job.get("meeting")
+        if job.get("status") == "completed" and isinstance(meeting, dict) and meeting.get("id"):
+            try:
+                current = DesktopService().meetings()["meetings"]
+                meeting = next((row for row in current if row.get("id") == meeting["id"]), meeting)
+            except (OSError, ValueError, UnicodeError, json.JSONDecodeError, KeyError, TypeError):
+                pass
+        return {key: (meeting if key == "meeting" else job.get(key))
+                for key in ("job_id", "meeting", "status", "stage", "error")} | {
             "progress_events": list(job.get("progress_events") or []),
             "handoff": job.get("handoff"),
             "backend": job.get("backend"),
