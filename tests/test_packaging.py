@@ -28,6 +28,31 @@ check_spec.loader.exec_module(check_bundle)
 
 
 class PackagingTests(unittest.TestCase):
+    def test_mac_notes_preview_selection_and_empty_state(self):
+        source = (Path(__file__).resolve().parents[1] / 'desktop' / 'MeetingDesk.swift').read_text(encoding='utf-8')
+        meeting = source.split('struct Meeting: Identifiable {', 1)[1].split('struct SubtitleCue:', 1)[0]
+        preview = source.split('func readPreview() {', 1)[1].split('func beginEdit()', 1)[0]
+        quiet = source.split('func loadPreviewQuietly() {', 1)[1].split('func launchQuiet(', 1)[0]
+        imported = source.split('func importNotes() {', 1)[1].split('func approve()', 1)[0]
+        selection = source.split('.onChange(of: desk.selected) {', 1)[1].split('.onChange(of: desk.notesFormat)', 1)[0]
+        picker = source.split('Picker("預覽", selection: $desk.previewKind) {', 1)[1].split('}.pickerStyle(.segmented)', 1)[0]
+
+        self.assertIn('notes = value["notes"] as? Bool ?? false', meeting)
+        priorities = [meeting.index(f'if {kind} {{ return "{kind}" }}') for kind in ('notes', 'corrected', 'prepared', 'raw')]
+        self.assertEqual(priorities, sorted(priorities))
+        self.assertIn('desk.previewKind = desk.meeting?.preferredPreviewKind ?? "prepared"', selection)
+        self.assertLess(picker.index('Text("清洗稿")'), picker.index('Text("會議記錄").tag("notes")'))
+        self.assertLess(picker.index('Text("會議記錄").tag("notes")'), picker.index('Text("時間軸")'))
+        self.assertIn('.disabled(!meeting.notes)', picker)
+        self.assertIn('尚未產生會議記錄', picker)
+        self.assertIn('if (value["meeting"] as? [String: Any])?["notes"] as? Bool == true', imported)
+        self.assertIn('self.previewKind = "notes"', imported)
+        self.assertIn('preview = ""', preview)
+        self.assertIn('previewPath = ""', preview)
+        self.assertIn('if kind == "notes" && !meeting.notes', preview)
+        self.assertIn('self.selected == meeting.id, self.previewKind == kind', preview)
+        self.assertIn('self.selected == meeting.id, self.previewKind == kind', quiet)
+
     def test_builtin_notes_formats_are_bundled(self):
         root = Path(__file__).resolve().parents[1]
         spec = (root / 'packaging' / 'meeting_desk.spec').read_text(encoding='utf-8')

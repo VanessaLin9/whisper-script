@@ -70,8 +70,16 @@ struct Meeting: Identifiable {
     let prepared: Bool
     let corrected: Bool
     let cleaned: Bool
+    let notes: Bool
     let cleanHandoff: Bool
     let reviewed: Bool
+    var preferredPreviewKind: String? {
+        if notes { return "notes" }
+        if corrected { return "corrected" }
+        if prepared { return "prepared" }
+        if raw { return "raw" }
+        return nil
+    }
     init(_ value: [String: Any]) {
         id = value["id"] as? String ?? ""
         title = value["title"] as? String ?? ""
@@ -89,6 +97,7 @@ struct Meeting: Identifiable {
         prepared = value["prepared"] as? Bool ?? false
         corrected = value["corrected"] as? Bool ?? false
         cleaned = value["cleaned"] as? Bool ?? false
+        notes = value["notes"] as? Bool ?? false
         cleanHandoff = value["clean_handoff"] as? Bool ?? false
         reviewed = value["reviewed"] as? Bool ?? false
     }
@@ -339,7 +348,7 @@ final class Desk: ObservableObject {
         }
     }
     func meetingSignature(_ rows: [Meeting]) -> String {
-        rows.map { "\($0.id)|\($0.status)|\($0.title)|\($0.date)|\($0.prepared)|\($0.cleaned)|\($0.reviewed)|\($0.error)" }.joined(separator: "\n")
+        rows.map { "\($0.id)|\($0.status)|\($0.title)|\($0.date)|\($0.prepared)|\($0.corrected)|\($0.cleaned)|\($0.notes)|\($0.reviewed)|\($0.error)" }.joined(separator: "\n")
     }
     func refreshMeetingsQuietly() {
         watchMeetingRoot()
@@ -364,7 +373,8 @@ final class Desk: ObservableObject {
                     let current = self.meetings.first { $0.id == selectedId }
                     if self.editor == nil, self.selected == selectedId, let current,
                        previous == nil || previous?.status != current.status || previous?.prepared != current.prepared
-                        || previous?.cleaned != current.cleaned || previous?.reviewed != current.reviewed {
+                        || previous?.corrected != current.corrected || previous?.cleaned != current.cleaned
+                        || previous?.notes != current.notes || previous?.reviewed != current.reviewed {
                         self.loadPreviewQuietly()
                     }
                 }
@@ -377,8 +387,10 @@ final class Desk: ObservableObject {
     }
     func loadPreviewQuietly() {
         guard let meeting = meeting, !meeting.needsOrganization else { return }
-        launchQuiet(["action": "preview", "folder": meeting.id, "kind": previewKind]) { [weak self] value in
-            guard let self = self, let value = value, value["ok"] as? Bool == true, self.editor == nil, !self.busy else { return }
+        let kind = previewKind
+        launchQuiet(["action": "preview", "folder": meeting.id, "kind": kind]) { [weak self] value in
+            guard let self = self, let value = value, value["ok"] as? Bool == true, self.editor == nil,
+                  !self.busy, self.selected == meeting.id, self.previewKind == kind else { return }
             self.preview = value["text"] as? String ?? ""
             self.previewPath = value["path"] as? String ?? ""
             self.previewToken = value["token"] as? String ?? ""
@@ -432,12 +444,24 @@ final class Desk: ObservableObject {
         }
     }
     func readPreview() {
+        preview = ""
+        previewPath = ""
         previewEditable = false
         previewToken = ""
         previewCues = []
         previewEditError = ""
-        guard let meeting = meeting, !meeting.needsOrganization else { preview = ""; previewPath = ""; return }
-        call(["action": "preview", "folder": meeting.id, "kind": previewKind]) { value in
+        guard let meeting = meeting, !meeting.needsOrganization else { return }
+        if meeting.preferredPreviewKind == nil {
+            preview = "尚未產生稿件。請先轉錄並整理音檔。"
+            return
+        }
+        let kind = previewKind
+        if kind == "notes" && !meeting.notes {
+            preview = "尚未產生會議記錄。"
+            return
+        }
+        call(["action": "preview", "folder": meeting.id, "kind": kind]) { value in
+            guard self.selected == meeting.id, self.previewKind == kind else { return }
             self.preview = value["text"] as? String ?? ""
             self.previewPath = value["path"] as? String ?? ""
             self.previewToken = value["token"] as? String ?? ""
@@ -599,7 +623,10 @@ final class Desk: ObservableObject {
     }
     func importNotes() {
         guard let selected = selected else { return }
-        call(["action": "import_notes", "folder": selected]) { _ in
+        call(["action": "import_notes", "folder": selected]) { value in
+            if (value["meeting"] as? [String: Any])?["notes"] as? Bool == true {
+                self.previewKind = "notes"
+            }
             self.notice = "會議記錄草稿已匯入。請確認內容。這次沒有寫入 Notion。"
             self.refresh()
         }
@@ -857,8 +884,7 @@ struct ContentView: View {
             if desk.profile.isEmpty && !desk.profiles.contains(where: { ($0["key"] as? String) != "builtin-proofread" && ($0["available"] as? Bool) == true }) {
                 desk.profile = "builtin-proofread"
             }
-            if desk.meeting?.corrected == true { desk.previewKind = "corrected" }
-            else if desk.previewKind == "corrected" { desk.previewKind = "prepared" }
+            desk.previewKind = desk.meeting?.preferredPreviewKind ?? "prepared"
             desk.readPreview()
         }
         .onChange(of: desk.notesFormat) { desk.rememberNotesOptions() }
@@ -1112,8 +1138,9 @@ struct ContentView: View {
                     Text("預清洗稿").tag("prepared")
                     if meeting.corrected { Text("人工訂正").tag("corrected") }
                     Text("清洗稿").tag("cleaned")
+                    Text("會議記錄").tag("notes").disabled(!meeting.notes).help(meeting.notes ? "" : "尚未產生會議記錄")
                     Text("時間軸").tag("srt")
-                }.pickerStyle(.segmented).frame(maxWidth: 440).disabled(desk.busy)
+                }.pickerStyle(.segmented).frame(maxWidth: 530).disabled(desk.busy)
                 Spacer()
                 Button(action: desk.beginEdit) { Label("編輯文字", systemImage: "square.and.pencil") }
                     .disabled(desk.busy || !desk.previewEditable)
