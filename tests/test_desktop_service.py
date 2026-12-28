@@ -696,7 +696,10 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual(info['title'], '2026-05-06_1430_討論')
         self.assertEqual(info['meeting_time'], '2026-05-06 14:30')
         self.assertEqual(info['time_source'], '檔名')
-        probe.assert_not_called()
+        self.assertFalse(any(
+            call.args and "creation_time" in " ".join(str(part) for part in call.args[0])
+            for call in probe.call_args_list
+        ))
         with patch('src.desktop.service.subprocess.run', side_effect=OSError('no metadata')):
             info = self.service.inspect_audio(str(self.audio), name_hint='討論.m4a',
                                               mtime_hint=1_700_000_000)
@@ -739,6 +742,76 @@ class DesktopTests(unittest.TestCase):
              patch('src.desktop.service.subprocess.run', side_effect=OSError('ffprobe unavailable')):
             info = self.service.inspect_audio(str(self.audio), name_hint='2026-05-06_1430_討論.m4a')
         self.assertEqual(info['meeting_time'], '2026-05-06 14:30')
+
+    def _real_ffprobe(self):
+        fake = (REPO / "tests/fake_bin").resolve()
+        search = os.pathsep.join(
+            item for item in os.environ.get("PATH", "").split(os.pathsep)
+            if item and Path(item).resolve() != fake
+        )
+        return shutil.which("ffprobe", path=search)
+
+    def test_inspect_missing_audio_is_not_reported_as_unsupported_format(self):
+        missing = self.home / "missing-meeting.wav"
+        with self.assertRaisesRegex(ValueError, "找不到檔案") as caught:
+            self.service.inspect_audio(str(missing))
+        self.assertNotIn("請選擇 m4a", str(caught.exception))
+        folder = self.home / "not-a-file.wav"
+        folder.mkdir()
+        with self.assertRaisesRegex(ValueError, "找不到檔案"):
+            self.service.inspect_audio(str(folder))
+        notes = self.home / "notes.txt"
+        notes.write_text("not audio", encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "請選擇 m4a、wav、mp3"):
+            self.service.inspect_audio(str(notes))
+
+    def test_empty_or_corrupt_audio_is_rejected_before_creating_meeting(self):
+        empty = self.home / "empty.wav"
+        empty.write_bytes(b"")
+        with self.assertRaisesRegex(ValueError, "空的"):
+            self.service.import_audio(str(empty), "空白錄音", "2026-05-06 14:30")
+        self.assertFalse(self.root.exists() and any(self.root.iterdir()))
+
+        with patch("src.desktop.service.find_executable", side_effect=FileNotFoundError("ffprobe")):
+            info = self.service.inspect_audio(str(self.audio))
+        self.assertEqual(info["path"], str(self.audio.resolve()))
+
+    def test_corrupt_audio_is_rejected_when_ffprobe_can_read_it(self):
+        real_ffprobe = self._real_ffprobe()
+        if not real_ffprobe:
+            self.skipTest("ffprobe is unavailable")
+        corrupt = self.home / "corrupt.wav"
+        corrupt.write_bytes(b"not an audio file")
+        with patch("src.desktop.service.find_executable", return_value=Path(real_ffprobe)):
+            with self.assertRaisesRegex(ValueError, "損壞"):
+                self.service.import_audio(str(corrupt), "損壞錄音", "2026-05-06 14:30")
+        self.assertFalse(self.root.exists() and any(self.root.iterdir()))
+
+        import io
+        import wave
+        buffer = io.BytesIO()
+        with wave.open(buffer, "wb") as handle:
+            handle.setnchannels(1)
+            handle.setsampwidth(2)
+            handle.setframerate(8000)
+            handle.writeframes(b"\x00\x00" * 800)
+        synthetic = self.home / "synthetic.wav"
+        synthetic.write_bytes(buffer.getvalue())
+        with patch("src.desktop.service.find_executable", return_value=Path(real_ffprobe)):
+            info = self.service.inspect_audio(str(synthetic), name_hint="2026-05-06_1430_合成.wav")
+        self.assertEqual(info["title"], "2026-05-06_1430_合成")
+
+    def test_import_cleaned_missing_or_directory_path_has_plain_error(self):
+        folder = self.prepared()
+        missing = self.home / "missing-cleaned.txt"
+        with self.assertRaisesRegex(ValueError, "找不到清洗稿") as caught:
+            self.service.import_cleaned(str(folder), str(missing))
+        self.assertNotIn("Errno", str(caught.exception))
+        self.assertNotIn("No such file", str(caught.exception))
+        directory = self.home / "cleaned-dir"
+        directory.mkdir()
+        with self.assertRaisesRegex(ValueError, "資料夾"):
+            self.service.import_cleaned(str(folder), str(directory))
 
     def test_import_enospc_has_chinese_message(self):
         failure = WorkspaceError(WorkspaceStage.PERSIST_SOURCE, 'copy failed',
