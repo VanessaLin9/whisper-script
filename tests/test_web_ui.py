@@ -898,9 +898,83 @@ assert.equal(choose([{key:'disabled', available:false}]), '');
         source = (Path(__file__).resolve().parents[1] / 'src' / 'web_ui' / 'static' / 'app.js').read_text(encoding='utf-8')
         actions = source.split('function updateActions() {', 1)[1].split('async function choose(id) {', 1)[0]
         self.assertIn("notesReady=!!$('notesFormat').value", actions)
-        self.assertIn("m.reviewed?'handoffNotes'", actions)
+        self.assertIn("m.reviewed&&!m.notes?'handoffNotes'", actions)
+        self.assertNotIn("m.reviewed?'handoffNotes'", actions)
         self.assertIn("$('handoffNotes').disabled=!notesReady", actions)
+        self.assertIn("$('handoffNotes').hidden=!m.reviewed", actions)
         self.assertIn("name==='review'?data.next_step:success", source)
+        swift = (Path(__file__).resolve().parents[1] / 'desktop' / 'MeetingDesk.swift').read_text(encoding='utf-8')
+        self.assertIn('NextActionHighlight(active: !meeting.notes)', swift)
+
+    def test_notes_handoff_highlight_clears_after_notes_exist(self):
+        node = shutil.which('node')
+        if not node:
+            self.skipTest('Node.js is unavailable')
+        source = (Path(__file__).resolve().parents[1] / 'src' / 'web_ui' / 'static' / 'app.js').read_text(encoding='utf-8')
+        self.assertIn('if(selected) renderSelectedMeeting();', source.split('async function pollMeetings() {', 1)[1])
+        self.assertIn("if(name==='import_notes'&&data.meeting?.notes) await loadPreview('notes')", source)
+        script = r'''
+const assert = require('node:assert/strict');
+const vm = require('node:vm');
+const fs = require('node:fs');
+const source = fs.readFileSync(process.argv[1], 'utf8');
+const update = source.split('function updateActions() {')[1].split('function previewAvailable(')[0];
+const ids = ['profile','notesFormat','retranscribe','process','cleanActions','handoffClean','importJob','importCleaned','review','reviewedBadge','notesOptions','handoffNotes','importNotes','actionHint','step1','step2','step3','step4','kinds','edit'];
+function makeNode(id) {
+  const classes = new Set();
+  return {
+    id, hidden:false, disabled:false, title:'', textContent:'',
+    classList:{
+      add:(name)=>classes.add(name),
+      remove:(name)=>classes.delete(name),
+      toggle:(name,on)=>{ if(on) classes.add(name); else classes.delete(name); },
+      contains:(name)=>classes.has(name),
+    },
+    querySelectorAll:()=>[],
+    setAttribute(){}, removeAttribute(){},
+  };
+}
+const nodes = Object.fromEntries(ids.map(id=>[id, makeNode(id)]));
+nodes.profile.value = 'builtin-proofread';
+nodes.notesFormat.value = 'auto';
+nodes.kinds.querySelectorAll = ()=>[];
+const highlights = [];
+const context = {
+  selected:null, preview:null, previewKind:null, busy:false, processId:null, agentConnection:null,
+  actionButtons:[],
+  kindLabels:{raw:'原始稿',prepared:'預清洗稿',corrected:'人工訂正',cleaned:'清洗稿',notes:'會議記錄',srt:'時間軸'},
+  $:(id)=>nodes[id],
+  document:{querySelectorAll:(sel)=>{
+    if(sel==='.next-highlight') return highlights.filter(node=>node.classList.contains('next-highlight'));
+    return [];
+  }},
+};
+for (const node of Object.values(nodes)) highlights.push(node);
+vm.createContext(context);
+vm.runInContext('function updateActions() {'+update, context);
+function apply(meeting) {
+  context.selected = meeting;
+  for (const node of Object.values(nodes)) node.classList.remove('next-highlight');
+  context.updateActions();
+}
+const reviewed = {prepared:true, raw:true, cleaned:true, reviewed:true, notes:false, next_step:'請準備會議記錄'};
+apply(reviewed);
+assert.equal(nodes.handoffNotes.hidden, false);
+assert.equal(nodes.handoffNotes.disabled, false);
+assert.equal(nodes.handoffNotes.classList.contains('next-highlight'), true);
+assert.equal(nodes.importNotes.classList.contains('next-highlight'), false);
+apply({...reviewed, notes:true, next_step:'會議記錄已匯入'});
+assert.equal(nodes.handoffNotes.hidden, false);
+assert.equal(nodes.handoffNotes.disabled, false);
+assert.equal(nodes.handoffNotes.classList.contains('next-highlight'), false);
+assert.equal(nodes.importNotes.classList.contains('next-highlight'), false);
+assert.equal(nodes.handoffClean.classList.contains('next-highlight'), false);
+apply(reviewed);
+assert.equal(nodes.handoffNotes.classList.contains('next-highlight'), true);
+'''
+        app = Path(__file__).resolve().parents[1] / 'src' / 'web_ui' / 'static' / 'app.js'
+        result = subprocess.run([node, '-e', script, str(app)], capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_reviewed_hints_use_service_next_step_in_web_and_mac(self):
         root = Path(__file__).resolve().parents[1]
