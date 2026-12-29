@@ -352,6 +352,7 @@ vm.runInContext('async function pollMeetings() {'+polling, context);
             environment = {'gpu': {'detected':detected, 'package_status':package}, 'recommended_model':'medium'}
             self.server.service_factory = lambda: types.SimpleNamespace(environment=lambda: environment)
             with patch('src.web_ui.server.is_windows', return_value=True), \
+                 patch('src.web_ui.server.is_macos', return_value=False), \
                  patch.object(self.server.cuda_downloader, 'snapshot', return_value={'status':download}), \
                  patch.object(self.server.cuda_downloader, 'start') as start, \
                  patch.object(self.server.cuda_downloader, 'remove') as remove:
@@ -368,6 +369,22 @@ vm.runInContext('async function pollMeetings() {'+polling, context);
             self.assertEqual(json.loads(raw)['request']['highlight'], highlight)
             start.assert_not_called()
             remove.assert_not_called()
+
+    def test_reveal_gpu_states_follow_mac_and_linux_without_host_dependency(self):
+        environment = {'gpu': {'detected': False, 'package_status': '未下載'}, 'recommended_model': 'medium'}
+        self.server.service_factory = lambda: types.SimpleNamespace(environment=lambda: environment)
+        cases = [
+            (False, True, 'Mac 會自動使用 Metal'),
+            (False, False, 'Linux 電腦使用 CPU'),
+        ]
+        for windows, macos, expected in cases:
+            with self.subTest(expected=expected), \
+                 patch('src.web_ui.server.is_windows', return_value=windows), \
+                 patch('src.web_ui.server.is_macos', return_value=macos), \
+                 patch.object(self.server.cuda_downloader, 'snapshot', return_value={'status': 'idle'}):
+                status, raw = self.request('POST', '/api/ui/reveal', {'section': 'gpu'}, self.server.token)
+            self.assertEqual(status, 200)
+            self.assertIn(expected, json.loads(raw)['message'])
 
     def test_frontend_reveal_contract(self):
         static = Path(__file__).resolve().parents[1] / 'src' / 'web_ui' / 'static'
@@ -687,7 +704,8 @@ vm.runInContext('async function pollMeetings() {'+polling, context);
         self.assertIn("$('audioFile').addEventListener('cancel'", js)
         self.assertIn("e.existingMeeting?.id?'info':'error'", js)
         self.assertIn('function formatLastSeen(value)', js)
-        self.assertIn("timeZoneName:'short'", js)
+        self.assertIn("resolvedOptions().timeZone", js)
+        self.assertNotIn("timeZoneName:'short'", js)
         self.assertIn('上次連線：', js)
         self.assertNotIn("toLocaleString('zh-TW')", js)
         self.assertIn('class="profile-row clean-profile-row"', html)

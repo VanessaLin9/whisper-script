@@ -15,7 +15,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from src.common.cancellation import CancellationController, OperationCancelled
-from src.desktop.service import ACTION_REGISTRY, HANDLERS, DesktopService, DuplicateImportError, digest, dispatch, local_timestamp, meeting_lock, public_error, read_json
+from src.desktop.service import ACTION_REGISTRY, HANDLERS, DesktopService, DuplicateImportError, atomic_json, digest, dispatch, local_timestamp, meeting_lock, public_error, read_json
 from src.desktop.jobs import contract_digest
 from src.output_manager import SourceKind
 from src.output_manager.types import WorkspaceError, WorkspaceStage
@@ -884,6 +884,76 @@ class DesktopTests(unittest.TestCase):
         self.assertTrue(reads)
         self.assertTrue(all(size == 1024 * 1024 for size in reads[:-1] or reads))
         self.assertLessEqual(max(reads), 1024 * 1024)
+
+    def test_legacy_meeting_hash_is_written_back_and_not_recomputed(self):
+        folder = self.add()
+        meta_path = folder / "source_meta.json"
+        meta = read_json(meta_path)
+        meta.pop("audio_sha256", None)
+        meta_path.write_text(json.dumps(meta, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        source = Path(read_json(meta_path)["audio_path_for_core"])
+        other = self.home / "other-size.m4a"
+        other.write_bytes(b"different synthetic audio with another length")
+        hashed = []
+        original_digest = digest
+
+        def tracking_digest(path):
+            hashed.append(Path(path).resolve())
+            return original_digest(path)
+
+        with patch("src.desktop.service.digest", side_effect=tracking_digest), \
+             patch("src.desktop.service.cached_digest", side_effect=tracking_digest):
+            created = Path(self.service.import_audio(str(other), "另一場不同大小", "2026-10-02 09:00")["meeting"]["id"])
+        self.assertTrue(created.is_dir())
+        self.assertNotIn(source.resolve(), hashed)
+        self.assertEqual(read_json(meta_path).get("audio_sha256"), None)
+
+        same_size = self.home / "same-size-other.m4a"
+        same_size.write_bytes(b"x" * source.stat().st_size)
+        hashed.clear()
+        with patch("src.desktop.service.digest", side_effect=tracking_digest), \
+             patch("src.desktop.service.cached_digest", side_effect=tracking_digest):
+            created_same = Path(self.service.import_audio(str(same_size), "同大小不同內容", "2026-10-02 10:00")["meeting"]["id"])
+        self.assertTrue(created_same.is_dir())
+        self.assertIn(source.resolve(), hashed)
+        self.assertEqual(read_json(meta_path)["audio_sha256"], digest(source))
+
+        hashed.clear()
+        renamed = self.home / "legacy-again.m4a"
+        renamed.write_bytes(self.audio.read_bytes())
+        with patch("src.desktop.service.digest", side_effect=tracking_digest), \
+             patch("src.desktop.service.cached_digest", side_effect=tracking_digest):
+            with self.assertRaises(DuplicateImportError):
+                self.service.import_audio(str(renamed), "舊場次再匯入", "2026-10-02 11:00")
+        self.assertNotIn(source.resolve(), hashed)
+        self.assertEqual(len(self.service.meetings()["meetings"]), 3)
+
+    def test_legacy_hash_write_back_failure_does_not_block_import(self):
+        folder = self.add()
+        meta_path = folder / "source_meta.json"
+        meta = read_json(meta_path)
+        original_meta = dict(meta)
+        meta.pop("audio_sha256", None)
+        meta_path.write_text(json.dumps(meta, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        other = self.home / "writeback-other.m4a"
+        other.write_bytes(b"y" * self.audio.stat().st_size)
+        real_atomic = atomic_json
+
+        def guarded_atomic(path, payload):
+            if Path(path) == meta_path:
+                raise OSError("permission denied")
+            return real_atomic(path, payload)
+
+        with patch("src.desktop.service.atomic_json", side_effect=guarded_atomic):
+            created = Path(self.service.import_audio(str(other), "回寫失敗仍可匯入", "2026-10-03 09:00")["meeting"]["id"])
+        self.assertTrue(created.is_dir())
+        self.assertNotIn("audio_sha256", read_json(meta_path))
+        self.assertEqual(read_json(meta_path)["source_original_path"], original_meta["source_original_path"])
+        renamed = self.home / "writeback-legacy-rename.m4a"
+        renamed.write_bytes(self.audio.read_bytes())
+        with self.assertRaises(DuplicateImportError) as caught:
+            self.service.import_audio(str(renamed), "回寫失敗仍擋重複", "2026-10-03 10:00")
+        self.assertEqual(caught.exception.meeting["id"], str(folder))
 
     def test_row_files_are_existing_paths_only(self):
         folder = self.add()

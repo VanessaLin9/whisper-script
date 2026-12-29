@@ -87,18 +87,19 @@ class WebServer(ThreadingHTTPServer):
         if section == "gpu":
             if downloading:
                 message, highlight = "GPU 加速套件正在下載，請看亮起來的進度。", "gpuProgress"
+            elif is_windows():
+                if not gpu["detected"]:
+                    message, highlight = "沒有偵測到 NVIDIA 顯卡，建議使用 small 模型，不必下載 GPU 套件。", "gpuSection"
+                elif gpu["package_status"] == "已安裝":
+                    message, highlight = "GPU 加速套件已就緒，可以開始轉錄。", "gpuSection"
+                elif gpu["package_status"] == "損毀":
+                    message, highlight = "GPU 加速套件損毀，請先按亮起來的「移除套件」，再由你決定是否重新下載。", "removeGpu"
+                else:
+                    message, highlight = "請在環境與設定按亮起來的「下載套件」，下載 GPU 加速套件（約 736 MB）。", "downloadGpu"
             elif is_macos():
                 message, highlight = "Mac 會自動使用 Metal，建議使用 medium 模型，不必下載 GPU 套件。", "model"
-            elif not is_windows():
-                message, highlight = "這台 Linux 電腦使用 CPU 轉錄，建議使用 medium 模型，不必下載 GPU 套件。", "model"
-            elif not gpu["detected"]:
-                message, highlight = "沒有偵測到 NVIDIA 顯卡，建議使用 small 模型，不必下載 GPU 套件。", "gpuSection"
-            elif gpu["package_status"] == "已安裝":
-                message, highlight = "GPU 加速套件已就緒，可以開始轉錄。", "gpuSection"
-            elif gpu["package_status"] == "損毀":
-                message, highlight = "GPU 加速套件損毀，請先按亮起來的「移除套件」，再由你決定是否重新下載。", "removeGpu"
             else:
-                message, highlight = "請在環境與設定按亮起來的「下載套件」，下載 GPU 加速套件（約 736 MB）。", "downloadGpu"
+                message, highlight = "這台 Linux 電腦使用 CPU 轉錄，建議使用 medium 模型，不必下載 GPU 套件。", "model"
         elif section == "model":
             message, highlight = f"建議使用 {environment['recommended_model']} 模型，請看亮起來的模型欄位。", "model"
         else:

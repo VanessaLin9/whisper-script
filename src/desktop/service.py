@@ -131,12 +131,28 @@ def _cleanup_warning(message: str, exc: OSError) -> None:
         logging.getLogger("meeting_desk.launch").warning("%s（%s）", message, summary)
 
 
+_AUDIO_DIGEST_CACHE: dict[tuple[str, int, int], str] = {}
+
+
 def digest(path: Path) -> str:
     h = hashlib.sha256()
     with path.open("rb") as stream:
         for block in iter(lambda: stream.read(1024 * 1024), b""):
             h.update(block)
     return h.hexdigest()
+
+
+def cached_digest(path: Path) -> str:
+    """Hash a file in 1 MB chunks, reusing the result while size and mtime stay the same."""
+    resolved = path.resolve()
+    stat = resolved.stat()
+    key = (str(resolved), stat.st_size, stat.st_mtime_ns)
+    cached = _AUDIO_DIGEST_CACHE.get(key)
+    if cached:
+        return cached
+    value = digest(resolved)
+    _AUDIO_DIGEST_CACHE[key] = value
+    return value
 
 
 def read_json(path: Path) -> dict:
@@ -239,20 +255,21 @@ class DesktopService:
         detected = detect_nvidia()
         status = package_status()
         model = recommended_model(windows=is_windows(), detected=detected)
-        if is_macos():
+        if is_windows():
+            if not detected:
+                advice = "沒有偵測到 NVIDIA 顯卡。建議使用 small 模型；不用開啟設定頁，可以直接開始轉錄。medium 在 CPU 上會明顯變慢。"
+            elif status == "損毀":
+                advice = "偵測到 NVIDIA，但 GPU 加速套件損毀。請先呼叫 open_settings（section=gpu），再請使用者按亮起來的「移除套件」；之後可自行重新下載，並使用 medium 模型。"
+            elif status != "已安裝":
+                advice = "偵測到 NVIDIA，但尚未下載 GPU 加速套件。請先呼叫 open_settings（section=gpu），再請使用者按亮起來的「下載套件」，並使用 medium 模型。"
+            elif self.settings.get("accelerator") == "cpu":
+                advice = "偵測到 NVIDIA 且套件已安裝，目前強制使用 CPU。不用開啟設定頁，可以直接開始轉錄；建議使用 medium 模型。"
+            else:
+                advice = "偵測到 NVIDIA 且套件已安裝。不用開啟設定頁，可以直接開始轉錄；建議使用 medium 模型。"
+        elif is_macos():
             advice = "Mac 會自動使用 Metal。建議使用 medium 模型，不需要 CUDA 套件；不用開啟設定頁，可以直接開始轉錄。"
-        elif not is_windows():
-            advice = "這台 Linux 電腦會使用 CPU 轉錄。建議使用 medium 模型，不需要 CUDA 套件；不用開啟設定頁，可以直接開始轉錄。"
-        elif not detected:
-            advice = "沒有偵測到 NVIDIA 顯卡。建議使用 small 模型；不用開啟設定頁，可以直接開始轉錄。medium 在 CPU 上會明顯變慢。"
-        elif status == "損毀":
-            advice = "偵測到 NVIDIA，但 GPU 加速套件損毀。請先呼叫 open_settings（section=gpu），再請使用者按亮起來的「移除套件」；之後可自行重新下載，並使用 medium 模型。"
-        elif status != "已安裝":
-            advice = "偵測到 NVIDIA，但尚未下載 GPU 加速套件。請先呼叫 open_settings（section=gpu），再請使用者按亮起來的「下載套件」，並使用 medium 模型。"
-        elif self.settings.get("accelerator") == "cpu":
-            advice = "偵測到 NVIDIA 且套件已安裝，目前強制使用 CPU。不用開啟設定頁，可以直接開始轉錄；建議使用 medium 模型。"
         else:
-            advice = "偵測到 NVIDIA 且套件已安裝。不用開啟設定頁，可以直接開始轉錄；建議使用 medium 模型。"
+            advice = "這台 Linux 電腦會使用 CPU 轉錄。建議使用 medium 模型，不需要 CUDA 套件；不用開啟設定頁，可以直接開始轉錄。"
         return {"settings": self.settings, "language": self.settings["language"], "checks": checks, "profiles": profiles,
                 "gpu": {"detected": detected, "package_status": status,
                         "backend": selected_backend(self.settings.get("accelerator", "auto"), detected=detected),
@@ -875,17 +892,7 @@ class DesktopService:
                 isinstance(item, dict) and item.get("codec_type") == "audio" for item in streams):
             raise ValueError("這個音檔無法讀取或已損壞，請重新選擇有效的音訊檔。")
 
-    def _meeting_audio_hash(self, folder: Path) -> str:
-        """Return the stored or computed audio hash. Missing hashes stay compatible with old meetings."""
-        try:
-            meta = read_json(folder / "source_meta.json")
-        except (OSError, UnicodeError, json.JSONDecodeError, ValueError, TypeError):
-            return ""
-        if not isinstance(meta, dict):
-            return ""
-        recorded = meta.get("audio_sha256")
-        if isinstance(recorded, str) and re.fullmatch(r"[0-9a-f]{64}", recorded):
-            return recorded
+    def _legacy_audio_file(self, meta: dict) -> Path | None:
         candidates: list[Path] = []
         audio_path = meta.get("audio_path_for_core")
         if isinstance(audio_path, str) and audio_path:
@@ -900,12 +907,52 @@ class DesktopService:
                 if resolved in seen or resolved.is_symlink() or not resolved.is_file():
                     continue
                 seen.add(resolved)
-                return digest(resolved)
+                return resolved
             except OSError:
                 continue
-        return ""
+        return None
 
-    def _existing_meeting_for_audio(self, audio_sha256: str) -> dict | None:
+    def _remember_audio_hash(self, folder: Path, audio_sha256: str) -> None:
+        """Best-effort write-back for old meetings. Failures must not block import."""
+        meta_path = folder / "source_meta.json"
+        try:
+            if meta_path.is_symlink() or not meta_path.is_file():
+                return
+            meta = read_json(meta_path)
+            if not isinstance(meta, dict):
+                return
+            recorded = meta.get("audio_sha256")
+            if isinstance(recorded, str) and re.fullmatch(r"[0-9a-f]{64}", recorded):
+                return
+            meta["audio_sha256"] = audio_sha256
+            atomic_json(meta_path, meta)
+        except (OSError, UnicodeError, json.JSONDecodeError, ValueError, TypeError):
+            return
+
+    def _meeting_audio_hash(self, folder: Path, *, expected_size: int | None = None) -> str:
+        """Return the stored or computed audio hash. Missing hashes stay compatible with old meetings."""
+        try:
+            meta = read_json(folder / "source_meta.json")
+        except (OSError, UnicodeError, json.JSONDecodeError, ValueError, TypeError):
+            return ""
+        if not isinstance(meta, dict):
+            return ""
+        recorded = meta.get("audio_sha256")
+        if isinstance(recorded, str) and re.fullmatch(r"[0-9a-f]{64}", recorded):
+            return recorded
+        audio = self._legacy_audio_file(meta)
+        if audio is None:
+            return ""
+        try:
+            if expected_size is not None and audio.stat().st_size != expected_size:
+                return ""
+            value = cached_digest(audio)
+        except OSError:
+            return ""
+        self._remember_audio_hash(folder, value)
+        return value
+
+    def _existing_meeting_for_audio(self, audio_sha256: str, source_size: int | None = None) -> dict | None:
         if not audio_sha256 or not self.root.is_dir():
             return None
         for folder in sorted(self.root.iterdir()):
@@ -913,7 +960,7 @@ class DesktopService:
                 continue
             if not ((folder / "source_meta.json").exists() or list(folder.glob("*_transcription.txt"))):
                 continue
-            if self._meeting_audio_hash(folder) != audio_sha256:
+            if self._meeting_audio_hash(folder, expected_size=source_size) != audio_sha256:
                 continue
             try:
                 return self.row(folder)
@@ -927,7 +974,7 @@ class DesktopService:
         if not title.strip():
             raise ValueError("請輸入會議名稱。")
         audio_sha256 = digest(source)
-        existing = self._existing_meeting_for_audio(audio_sha256)
+        existing = self._existing_meeting_for_audio(audio_sha256, source.stat().st_size)
         if existing is not None:
             raise DuplicateImportError(existing)
         plan = plan_workspace(self.root, SourceDescriptor(SourceKind.MANAGED_IMPORT, source,

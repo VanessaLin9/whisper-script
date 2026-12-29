@@ -72,6 +72,7 @@ class MCPRegistryTests(unittest.TestCase):
 
     def test_open_settings_forwards_to_session_without_launching(self):
         with patch.object(ui_control, 'is_windows', return_value=True), \
+             patch.object(ui_control, 'is_macos', return_value=False), \
              patch.object(ui_control, 'detect_nvidia', return_value=True), \
              patch.object(ui_control, 'package_status', return_value='未下載'), \
              patch.object(ui_control, 'read_session', return_value={'port':8765, 'token':'dummy', 'pid':1}), \
@@ -89,6 +90,7 @@ class MCPRegistryTests(unittest.TestCase):
         for detected, status, reason, model, message in cases:
             with self.subTest(reason=reason), \
                  patch.object(ui_control, 'is_windows', return_value=True), \
+                 patch.object(ui_control, 'is_macos', return_value=False), \
                  patch.object(ui_control, 'detect_nvidia', return_value=detected), \
                  patch.object(ui_control, 'package_status', return_value=status), \
                  patch.object(ui_control, 'read_session') as session, \
@@ -111,6 +113,20 @@ class MCPRegistryTests(unittest.TestCase):
             send.assert_not_called()
             pending.assert_not_called()
             launch.assert_not_called()
+
+    def test_open_settings_windows_gpu_skip_does_not_depend_on_host_os(self):
+        with patch.object(ui_control, 'is_windows', return_value=True), \
+             patch.object(ui_control, 'is_macos', return_value=True), \
+             patch.object(ui_control, 'detect_nvidia', return_value=False), \
+             patch.object(ui_control, 'package_status', return_value='未下載'), \
+             patch.object(ui_control, 'read_session') as session, \
+             patch.object(ui_control, 'launch_app') as launch:
+            result = ui_control.open_settings('gpu')
+        self.assertEqual(result['reason'], 'no_nvidia')
+        self.assertTrue(result['skipped'])
+        self.assertNotIn('Metal', result['message'])
+        session.assert_not_called()
+        launch.assert_not_called()
 
     def test_open_settings_gpu_skips_on_mac_with_medium(self):
         with patch.object(ui_control, 'is_windows', return_value=False), \

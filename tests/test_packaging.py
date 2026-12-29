@@ -103,6 +103,7 @@ class PackagingTests(unittest.TestCase):
         self.assertIn('ISO8601DateFormatter', source)
         self.assertIn('TimeZone.current', source)
         self.assertIn('TimeZone.current.identifier', source)
+        self.assertIn('yyyy/MM/dd HH:mm:ss', source)
         self.assertIn('transcriptionLanguageLabel', source)
         self.assertIn('Label("本機設定", systemImage: "gearshape")', source)
         self.assertIn('"接上 AI 助理"', source)

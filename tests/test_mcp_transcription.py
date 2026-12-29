@@ -320,9 +320,11 @@ class ManagerTests(unittest.TestCase):
 
     def test_initial_backend_labels_follow_platform(self):
         with patch('src.mcp_server.transcription.is_windows', return_value=True), \
+             patch('src.platform_support.is_macos', return_value=True), \
              patch('src.mcp_server.transcription.selected_backend', return_value='cpu'):
             self.assertEqual(_initial_backend({}), 'CPU')
         with patch('src.mcp_server.transcription.is_windows', return_value=True), \
+             patch('src.platform_support.is_macos', return_value=True), \
              patch('src.mcp_server.transcription.selected_backend', return_value='gpu'):
             self.assertEqual(_initial_backend({}), 'GPU（NVIDIA CUDA）')
         with patch('src.mcp_server.transcription.is_windows', return_value=False), \

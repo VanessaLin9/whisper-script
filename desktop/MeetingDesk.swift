@@ -30,10 +30,9 @@ func readableLocalTime(_ value: String) -> String {
     }
     guard let date else { return value }
     let formatter = DateFormatter()
-    formatter.locale = Locale.current
+    formatter.locale = Locale(identifier: "en_US_POSIX")
     formatter.timeZone = TimeZone.current
-    formatter.dateStyle = .medium
-    formatter.timeStyle = .short
+    formatter.dateFormat = "yyyy/MM/dd HH:mm:ss"
     return formatter.string(from: date) + "（" + TimeZone.current.identifier + "）"
 }
 

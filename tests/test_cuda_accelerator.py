@@ -183,7 +183,8 @@ class CudaTests(unittest.TestCase):
             with self.assertRaises(OperationCancelled):
                 transcribe(request)
         self.assertEqual(seen, ['gpu.exe'])
-        with patch('src.cuda_accelerator.is_macos', return_value=False):
+        with patch('src.cuda_accelerator.is_macos', return_value=False), \
+             patch('src.cuda_accelerator.is_windows', return_value=False):
             self.assertEqual(cuda.selected_backend('auto', detected=True, status='已安裝'), 'cpu')
 
     def test_streamed_gpu_log_and_cpu_retry(self):
@@ -254,7 +255,9 @@ class CudaTests(unittest.TestCase):
                                      'WHISPER_SCRIPT_DATA_DIR': str(self.root / 'data'),
                                      'MEETING_RECORDS_DIR': str(self.root / 'meetings')}), \
              patch('src.cuda_accelerator.is_macos', return_value=False), \
+             patch('src.cuda_accelerator.is_windows', return_value=True), \
              patch('src.desktop.service.is_windows', return_value=True), \
+             patch('src.desktop.service.is_macos', return_value=False), \
              patch('src.desktop.service.package_status', return_value='未下載'):
             service = DesktopService(repo=self.root, settings={'output_root': str(self.root / 'meetings')})
             with patch('src.desktop.service.detect_nvidia', return_value=True):
@@ -267,11 +270,26 @@ class CudaTests(unittest.TestCase):
                 self.assertIn('沒有偵測到 NVIDIA', environment['advice'])
                 self.assertEqual(environment['gpu']['backend'], 'cpu')
 
+        with patch.dict(os.environ, {'WHISPER_SCRIPT_CONFIG_DIR': str(self.root / 'config'),
+                                     'WHISPER_SCRIPT_DATA_DIR': str(self.root / 'data'),
+                                     'MEETING_RECORDS_DIR': str(self.root / 'meetings')}), \
+             patch('src.cuda_accelerator.is_macos', return_value=True), \
+             patch('src.cuda_accelerator.is_windows', return_value=True), \
+             patch('src.desktop.service.is_windows', return_value=True), \
+             patch('src.desktop.service.is_macos', return_value=True), \
+             patch('src.desktop.service.detect_nvidia', return_value=False), \
+             patch('src.desktop.service.package_status', return_value='未下載'):
+            service = DesktopService(repo=self.root, settings={'output_root': str(self.root / 'meetings')})
+            environment = service.environment()
+        self.assertIn('沒有偵測到 NVIDIA', environment['advice'])
+        self.assertNotIn('Metal', environment['advice'])
+
     def test_mac_environment_backend_matches_metal_advice(self):
         with patch.dict(os.environ, {'WHISPER_SCRIPT_CONFIG_DIR': str(self.root / 'config'),
                                      'WHISPER_SCRIPT_DATA_DIR': str(self.root / 'data'),
                                      'MEETING_RECORDS_DIR': str(self.root / 'meetings')}), \
              patch('src.cuda_accelerator.is_macos', return_value=True), \
+             patch('src.cuda_accelerator.is_windows', return_value=False), \
              patch('src.desktop.service.is_windows', return_value=False), \
              patch('src.desktop.service.is_macos', return_value=True), \
              patch('src.desktop.service.detect_nvidia', return_value=False), \
@@ -287,6 +305,7 @@ class CudaTests(unittest.TestCase):
                                      'WHISPER_SCRIPT_DATA_DIR': str(self.root / 'data'),
                                      'MEETING_RECORDS_DIR': str(self.root / 'meetings')}), \
              patch('src.cuda_accelerator.is_macos', return_value=False), \
+             patch('src.cuda_accelerator.is_windows', return_value=False), \
              patch('src.desktop.service.is_windows', return_value=False), \
              patch('src.desktop.service.is_macos', return_value=False), \
              patch('src.desktop.service.detect_nvidia', return_value=False), \
@@ -304,11 +323,13 @@ class CudaTests(unittest.TestCase):
         self.assertEqual(cuda.recommended_model(windows=True, detected=True), 'medium')
         self.assertEqual(cuda.recommended_model(windows=True, detected=False), 'small')
         self.assertEqual(cuda.recommended_model(windows=False, detected=False), 'medium')
-        with patch('src.cuda_accelerator.is_macos', return_value=False):
+        with patch('src.cuda_accelerator.is_macos', return_value=False), \
+             patch('src.cuda_accelerator.is_windows', return_value=True):
             self.assertEqual(cuda.selected_backend('auto', detected=True, status='已安裝'), 'gpu')
             self.assertEqual(cuda.selected_backend('cpu', detected=True, status='已安裝'), 'cpu')
             self.assertEqual(cuda.selected_backend('auto', detected=True, status='未下載'), 'cpu')
-        with patch('src.cuda_accelerator.is_macos', return_value=True):
+        with patch('src.cuda_accelerator.is_macos', return_value=True), \
+             patch('src.cuda_accelerator.is_windows', return_value=False):
             self.assertEqual(cuda.selected_backend('auto', detected=False, status='未下載'), 'metal')
             self.assertEqual(cuda.selected_backend('cpu', detected=True, status='已安裝'), 'metal')
             self.assertNotEqual(cuda.selected_backend('auto'), 'cpu')
