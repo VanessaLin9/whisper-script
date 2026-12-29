@@ -218,6 +218,7 @@ def _self_test(*, expect_first_run: bool = False) -> int:
                 connection.close()
         host = f"127.0.0.1:{server.server_port}"
         boundaries_ok = (request("/", host)[0] == 200 and
+                         request("/favicon.ico", host)[0] == 200 and
                          request("/api/model/status", host)[0] == 401 and
                          request("/", "invalid.example")[0] == 403)
         if not boundaries_ok:
