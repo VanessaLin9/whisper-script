@@ -9,6 +9,7 @@ import tempfile
 import threading
 import unittest
 import types
+import wave
 from datetime import datetime
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -18,6 +19,16 @@ from src.web_ui.server import WebServer
 from src.model_download import ModelDownloader
 from src.cuda_accelerator import CudaDownloader
 from src.transcription import Stage, TranscriptionError
+
+
+def minimal_wav_bytes() -> bytes:
+    buffer = io.BytesIO()
+    with wave.open(buffer, 'wb') as handle:
+        handle.setnchannels(1)
+        handle.setsampwidth(2)
+        handle.setframerate(8000)
+        handle.writeframes(b'\x00\x00' * 800)
+    return buffer.getvalue()
 
 
 class WebUITests(unittest.TestCase):
@@ -125,8 +136,9 @@ vm.runInContext('async function pollMeetings() {'+polling, context);
         self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_one_click_upload_and_output_path_controls(self):
-        source = io.BytesIO(b'fake audio')
-        path = self.server.upload_audio(source, len(b'fake audio'), 'sample.wav')
+        wav = minimal_wav_bytes()
+        source = io.BytesIO(wav)
+        path = self.server.upload_audio(source, len(wav), 'sample.wav')
         self.assertTrue(Path(path).is_file())
         with patch.object(self.server, 'start_process', return_value='job'):
             result = self.server.one_click(path, title='sample')
@@ -139,7 +151,7 @@ vm.runInContext('async function pollMeetings() {'+polling, context);
 
     def test_duplicate_import_response_points_to_existing_meeting(self):
         audio = Path(self.temp.name) / 'sample.wav'
-        audio.write_bytes(b'original audio')
+        audio.write_bytes(minimal_wav_bytes())
         request = {'action': 'import', 'path': str(audio), 'title': '示範會議',
                    'meeting_time': '2026-05-06 14:30'}
         status, raw = self.request('POST', '/api/action', request, self.server.token)
@@ -166,7 +178,7 @@ vm.runInContext('async function pollMeetings() {'+polling, context);
         self.assertIn("button.disabled=!available", js)
 
         audio = Path(self.temp.name) / 'preview.wav'
-        audio.write_bytes(b'fake audio')
+        audio.write_bytes(minimal_wav_bytes())
         meeting = self.server.service_factory().import_audio(str(audio), '示範會議', '2026-05-06 14:30')['meeting']
         status, raw = self.request('POST', '/api/action',
                                    {'action': 'preview', 'folder': meeting['id'], 'kind': 'notes'}, self.server.token)
@@ -174,7 +186,8 @@ vm.runInContext('async function pollMeetings() {'+polling, context);
         self.assertEqual(json.loads(raw)['text'], '尚未匯入會議記錄。')
 
     def test_upload_date_name_takes_priority_over_missing_metadata_and_modified_time(self):
-        path = self.server.upload_audio(io.BytesIO(b'audio'), 5, '2026-05-06_1430_討論.wav',
+        wav = minimal_wav_bytes()
+        path = self.server.upload_audio(io.BytesIO(wav), len(wav), '2026-05-06_1430_討論.wav',
                                         1_700_000_000_000)
         with patch('src.desktop.service.subprocess.run', side_effect=OSError('ffprobe unavailable')), \
              patch.object(self.server, 'start_process', return_value='job'):
@@ -184,7 +197,8 @@ vm.runInContext('async function pollMeetings() {'+polling, context);
         self.assertFalse(Path(path).exists())
 
     def test_upload_modified_time_precedes_temporary_file_time(self):
-        path = self.server.upload_audio(io.BytesIO(b'audio'), 5, 'discussion.wav', 1_700_000_000_000)
+        wav = minimal_wav_bytes()
+        path = self.server.upload_audio(io.BytesIO(wav), len(wav), 'discussion.wav', 1_700_000_000_000)
         with patch('src.desktop.service.subprocess.run', side_effect=OSError('ffprobe unavailable')), \
              patch.object(self.server, 'start_process', return_value='job'):
             result = self.server.one_click(path)
@@ -195,7 +209,8 @@ vm.runInContext('async function pollMeetings() {'+polling, context);
         )
 
     def test_one_click_windows_without_nvidia_simulation(self):
-        path = self.server.upload_audio(io.BytesIO(b'audio'), 5, '2026-05-06_1430_討論.wav')
+        wav = minimal_wav_bytes()
+        path = self.server.upload_audio(io.BytesIO(wav), len(wav), '2026-05-06_1430_討論.wav')
         with patch('src.platform_support.is_windows', return_value=True), \
              patch('src.desktop.service.is_windows', return_value=True), \
              patch('src.desktop.service.detect_nvidia', return_value=False), \
@@ -238,7 +253,7 @@ vm.runInContext('async function pollMeetings() {'+polling, context);
 
     def test_meeting_paths_available_after_reload(self):
         audio = Path(self.temp.name) / 'sample.wav'
-        audio.write_bytes(b'audio')
+        audio.write_bytes(minimal_wav_bytes())
         service = self.server.service_factory()
         folder = Path(service.import_audio(str(audio), 'sample', '2026-05-06 14:30')['meeting']['id'])
         paths = service.paths(folder)
@@ -254,7 +269,7 @@ vm.runInContext('async function pollMeetings() {'+polling, context);
 
     def test_delete_active_meeting_is_rejected_before_worker_takes_lock(self):
         audio = Path(self.temp.name) / 'sample.wav'
-        audio.write_bytes(b'audio')
+        audio.write_bytes(minimal_wav_bytes())
         service = self.server.service_factory()
         folder = Path(service.import_audio(str(audio), 'sample', '2026-05-06 14:30')['meeting']['id'])
         self.server.processes['pending'] = {'done': False, 'folder': str(folder)}
@@ -1025,6 +1040,69 @@ assert.equal(choose([{key:'disabled', available:false}]), '');
         server.assert_not_called()
         self.assertIn('requirements-webview.txt', output.getvalue())
         self.assertIn('瀏覽器模式', output.getvalue())
+
+    def test_missing_empty_and_corrupt_audio_return_plain_http_errors(self):
+        missing = Path(self.temp.name) / 'missing.wav'
+        status, raw = self.request('POST', '/api/action',
+                                   {'action': 'inspect', 'path': str(missing)}, self.server.token)
+        result = json.loads(raw)
+        self.assertEqual(status, 400)
+        self.assertIn('找不到檔案', result['error'])
+        self.assertNotIn('請選擇 m4a', result['error'])
+
+        empty = Path(self.temp.name) / 'empty.wav'
+        empty.write_bytes(b'')
+        status, raw = self.request('POST', '/api/action',
+                                   {'action': 'import', 'path': str(empty), 'title': '空白錄音',
+                                    'meeting_time': '2026-05-06 14:30'}, self.server.token)
+        result = json.loads(raw)
+        self.assertEqual(status, 400)
+        self.assertIn('空的', result['error'])
+        self.assertFalse(self.root.exists() and any(self.root.iterdir()))
+
+        valid = Path(self.temp.name) / 'synthetic.wav'
+        valid.write_bytes(minimal_wav_bytes())
+        status, raw = self.request('POST', '/api/action',
+                                   {'action': 'inspect', 'path': str(valid)}, self.server.token)
+        self.assertEqual(status, 200, raw)
+        self.assertTrue(json.loads(raw)['ok'])
+
+    def test_corrupt_audio_import_returns_http_400_when_ffprobe_is_available(self):
+        if not shutil.which('ffprobe'):
+            self.skipTest('ffprobe is unavailable')
+        corrupt = Path(self.temp.name) / 'corrupt.wav'
+        corrupt.write_bytes(b'not an audio file')
+        status, raw = self.request('POST', '/api/action',
+                                   {'action': 'import', 'path': str(corrupt), 'title': '損壞錄音',
+                                    'meeting_time': '2026-05-06 14:30'}, self.server.token)
+        result = json.loads(raw)
+        self.assertEqual(status, 400)
+        self.assertIn('損壞', result['error'])
+        self.assertFalse(self.root.exists() and any(self.root.iterdir()))
+
+    def test_import_cleaned_missing_path_returns_http_400(self):
+        audio = Path(self.temp.name) / 'sample.wav'
+        audio.write_bytes(minimal_wav_bytes())
+        meeting = self.server.service_factory().import_audio(
+            str(audio), '示範會議', '2026-05-06 14:30')['meeting']
+        missing = Path(self.temp.name) / 'missing-cleaned.txt'
+        status, raw = self.request('POST', '/api/action',
+                                   {'action': 'import_cleaned', 'folder': meeting['id'],
+                                    'path': str(missing)}, self.server.token)
+        result = json.loads(raw)
+        self.assertEqual(status, 400)
+        self.assertIn('找不到清洗稿', result['error'])
+        self.assertNotIn('Errno', result['error'])
+        self.assertNotIn('No such file', result['error'])
+        directory = Path(self.temp.name) / 'cleaned-dir'
+        directory.mkdir()
+        status, raw = self.request('POST', '/api/action',
+                                   {'action': 'import_cleaned', 'folder': meeting['id'],
+                                    'path': str(directory)}, self.server.token)
+        result = json.loads(raw)
+        self.assertEqual(status, 400)
+        self.assertIn('資料夾', result['error'])
+        self.assertNotIn('Errno', result['error'])
 
 
 class FakeWindowEvent:

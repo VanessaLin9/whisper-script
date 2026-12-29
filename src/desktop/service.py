@@ -806,8 +806,13 @@ class DesktopService:
     def inspect_audio(self, value: str, *, name_hint: str | None = None,
                       mtime_hint: float | None = None) -> dict:
         path = Path(value).expanduser().resolve()
-        if not path.is_file() or path.suffix.lower() not in AUDIO_EXTENSIONS:
+        if not path.exists():
+            raise ValueError("找不到檔案，請確認音檔路徑是否正確。")
+        if not path.is_file():
+            raise ValueError("找不到檔案，請選擇音訊檔而不是資料夾。")
+        if path.suffix.lower() not in AUDIO_EXTENSIONS:
             raise ValueError("請選擇 m4a、wav、mp3 或其他支援的音訊檔。")
+        self._reject_unusable_audio(path)
         from scripts.organize_recording import parse_standard_prefix
         display_name = Path(name_hint).stem if name_hint else path.stem
         detected = parse_standard_prefix(display_name)
@@ -835,6 +840,38 @@ class DesktopService:
                 date = datetime.fromtimestamp(getattr(stat, "st_birthtime", stat.st_mtime), tzinfo)
         return {"path": str(path), "title": display_name, "meeting_time": date.strftime("%Y-%m-%d %H:%M"),
                 "time_source": source}
+
+    def _reject_unusable_audio(self, path: Path) -> None:
+        try:
+            size = path.stat().st_size
+        except OSError as exc:
+            raise ValueError("找不到檔案，請確認音檔路徑是否正確。") from exc
+        if size <= 0:
+            raise ValueError("這個音檔是空的，請重新選擇有內容的錄音檔。")
+        try:
+            probe = find_executable("ffprobe", settings=self.settings)
+        except (FileNotFoundError, OSError, ValueError):
+            return
+        try:
+            result = subprocess.run(
+                [str(probe), "-v", "error", "-select_streams", "a:0",
+                 "-show_entries", "stream=codec_type", "-of", "json", str(path)],
+                capture_output=True, text=True, encoding="utf-8", errors="replace",
+                timeout=8, check=False, **subprocess_window_flags(),
+            )
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return
+        if getattr(result, "returncode", 0) not in (0, None):
+            raise ValueError("這個音檔無法讀取或已損壞，請重新選擇有效的音訊檔。")
+        stdout = getattr(result, "stdout", "") or ""
+        try:
+            payload = json.loads(stdout) if str(stdout).strip() else {}
+        except json.JSONDecodeError:
+            return
+        streams = payload.get("streams") if isinstance(payload, dict) else None
+        if isinstance(streams, list) and not any(
+                isinstance(item, dict) and item.get("codec_type") == "audio" for item in streams):
+            raise ValueError("這個音檔無法讀取或已損壞，請重新選擇有效的音訊檔。")
 
     def import_audio(self, path: str, title: str, meeting_time: str) -> dict:
         source = Path(self.inspect_audio(path)["path"])
@@ -1469,13 +1506,35 @@ class DesktopService:
             atomic_json(folder / STATE_NAME, state)
         return {"meeting": self.row(folder), "coverage_path": str(coverage_dest), "draft_path": str(draft_dest)}
 
+    def _cleaned_source_path(self, source: str) -> Path:
+        if not isinstance(source, str) or not source.strip():
+            raise ValueError("請提供清洗稿 TXT 的本機路徑。")
+        try:
+            path = Path(source).expanduser().resolve()
+        except (OSError, RuntimeError) as exc:
+            raise ValueError("找不到清洗稿，請確認路徑指向一份存在的 TXT 檔。") from exc
+        if path.is_dir():
+            raise ValueError("清洗稿路徑是資料夾，請選擇一份 TXT 檔。")
+        if not path.is_file():
+            raise ValueError("找不到清洗稿，請確認路徑指向一份存在的 TXT 檔。")
+        return path
+
     def import_cleaned(self, value: str, source: str) -> dict:
         folder = self.folder(value)
+        source_path = self._cleaned_source_path(source)
         with meeting_lock(folder):
             self.prepare(folder)
             paths = self.effective(folder)
-            source_path = Path(source).expanduser().resolve()
-            text = source_path.read_text(encoding="utf-8-sig")
+            try:
+                text = source_path.read_text(encoding="utf-8-sig")
+            except FileNotFoundError as exc:
+                raise ValueError("找不到清洗稿，請確認路徑指向一份存在的 TXT 檔。") from exc
+            except IsADirectoryError as exc:
+                raise ValueError("清洗稿路徑是資料夾，請選擇一份 TXT 檔。") from exc
+            except OSError as exc:
+                raise ValueError("無法讀取清洗稿，請確認檔案權限後重試。") from exc
+            except UnicodeError as exc:
+                raise ValueError("清洗稿必須是 UTF-8 文字檔。") from exc
             revalidate = source_path == paths["cleaned"].resolve()
             state = read_json(folder / STATE_NAME)
             self._reject_if_handoff_stale(folder, state, paths)
