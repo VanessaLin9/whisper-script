@@ -53,15 +53,25 @@ class FakePopen:
     signals: list[str] = field(default_factory=list)
     wait_timeouts: list[float | None] = field(default_factory=list)
     ignore_terminate: bool = False
+    hold_until_exit: bool = False
     stdout: io.StringIO | None = None
     stderr: io.StringIO | None = None
     block_communicate: threading.Event | None = None
+    _exited: threading.Event = field(default_factory=threading.Event)
 
     def __post_init__(self) -> None:
         if self.stdout is None:
             self.stdout = io.StringIO("progress\n")
         if self.stderr is None:
             self.stderr = io.StringIO("")
+        if self.returncode is not None:
+            self._exited.set()
+
+    def _finish(self, returncode: int) -> None:
+        self.returncode = returncode
+        self._exited.set()
+        if self.block_communicate is not None:
+            self.block_communicate.set()
 
     def poll(self) -> int | None:
         return self.returncode
@@ -70,23 +80,28 @@ class FakePopen:
         self.wait_timeouts.append(timeout)
         if self.returncode is not None:
             return self.returncode
+        # Default runner reads pipes then wait(); a live fake process must stay
+        # alive until terminate/kill, otherwise cancel can race with auto-exit.
+        if self.hold_until_exit or self.block_communicate is not None:
+            if not self._exited.wait(timeout):
+                raise subprocess.TimeoutExpired(cmd="fake", timeout=timeout if timeout is not None else 0)
+            if self.returncode is None:
+                raise subprocess.TimeoutExpired(cmd="fake", timeout=timeout if timeout is not None else 0)
+            return self.returncode
         if timeout is not None and self.ignore_terminate:
             raise subprocess.TimeoutExpired(cmd="fake", timeout=timeout)
         self.returncode = -9 if "kill" in self.signals else -15
+        self._exited.set()
         return self.returncode
 
     def terminate(self) -> None:
         self.signals.append("terminate")
         if not self.ignore_terminate:
-            self.returncode = -15
-            if self.block_communicate is not None:
-                self.block_communicate.set()
+            self._finish(-15)
 
     def kill(self) -> None:
         self.signals.append("kill")
-        self.returncode = -9
-        if self.block_communicate is not None:
-            self.block_communicate.set()
+        self._finish(-9)
 
     def apply_group_signal(self, sig: signal.Signals) -> None:
         if sig == signal.SIGTERM:
@@ -295,6 +310,7 @@ class SubprocessCancellationTests(unittest.TestCase):
                 args=args,
                 kwargs=kwargs,
                 ignore_terminate=True,
+                hold_until_exit=True,
                 block_communicate=gate,
             )
             created.append(proc)
@@ -335,6 +351,54 @@ class SubprocessCancellationTests(unittest.TestCase):
         self.assertEqual(errors[0].stage, "normalize")
         self.assertEqual(created[0].signals, ["terminate", "kill"])
         self.assertIsNotNone(created[0].poll())
+
+    def test_default_runner_cancel_still_works_if_cancel_is_slightly_late(self) -> None:
+        created: list[FakePopen] = []
+        gate = threading.Event()
+
+        def factory(*args, **kwargs):  # noqa: ANN001
+            proc = FakePopen(
+                args=args,
+                kwargs=kwargs,
+                ignore_terminate=True,
+                hold_until_exit=True,
+                block_communicate=gate,
+            )
+            created.append(proc)
+            return proc
+
+        controller = CancellationController()
+        runner = DefaultSubprocessRunner(
+            process_factory=factory,
+            terminate_wait_seconds=0.01,
+        )
+        errors: list[BaseException] = []
+
+        def worker() -> None:
+            try:
+                with _patch_killpg(created):
+                    runner.run(
+                        ["fake-bin"],
+                        cancellation=controller.token,
+                        cancel_stage="normalize",
+                    )
+            except BaseException as exc:  # noqa: BLE001
+                errors.append(exc)
+
+        thread = threading.Thread(target=worker)
+        thread.start()
+        for _ in range(100):
+            if created:
+                break
+            thread.join(timeout=0.01)
+        self.assertEqual(len(created), 1)
+        thread.join(timeout=0.05)
+        self.assertTrue(thread.is_alive())
+        self.assertTrue(controller.cancel())
+        thread.join(timeout=2)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(len(errors), 1)
+        self.assertIsInstance(errors[0], OperationCancelled)
 
     def test_streaming_cancel_reaps_process(self) -> None:
         created: list[FakePopen] = []

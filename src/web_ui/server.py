@@ -21,7 +21,7 @@ from urllib.parse import unquote
 from src.common.cancellation import CancellationController, OperationCancelled
 from src.common.error_log import exception_log_summary
 from src.desktop.service import AUDIO_EXTENSIONS, DesktopService, dispatch, public_error, transcription_error_message
-from src.platform_support import data_dir, documents_dir, show_in_folder, is_frozen, is_windows
+from src.platform_support import data_dir, documents_dir, show_in_folder, is_frozen, is_macos, is_windows
 from src.model_download import ModelDownloader, dependencies, model_path, model_folder, verified_model, verification_path
 from src.cuda_accelerator import CudaDownloader, detect_nvidia, package_status, recommended_model
 from .ui_control import clear_session, take_pending, valid_section, write_session
@@ -87,8 +87,10 @@ class WebServer(ThreadingHTTPServer):
         if section == "gpu":
             if downloading:
                 message, highlight = "GPU 加速套件正在下載，請看亮起來的進度。", "gpuProgress"
-            elif not is_windows():
+            elif is_macos():
                 message, highlight = "Mac 會自動使用 Metal，建議使用 medium 模型，不必下載 GPU 套件。", "model"
+            elif not is_windows():
+                message, highlight = "這台 Linux 電腦使用 CPU 轉錄，建議使用 medium 模型，不必下載 GPU 套件。", "model"
             elif not gpu["detected"]:
                 message, highlight = "沒有偵測到 NVIDIA 顯卡，建議使用 small 模型，不必下載 GPU 套件。", "gpuSection"
             elif gpu["package_status"] == "已安裝":

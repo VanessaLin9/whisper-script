@@ -273,6 +273,7 @@ class CudaTests(unittest.TestCase):
                                      'MEETING_RECORDS_DIR': str(self.root / 'meetings')}), \
              patch('src.cuda_accelerator.is_macos', return_value=True), \
              patch('src.desktop.service.is_windows', return_value=False), \
+             patch('src.desktop.service.is_macos', return_value=True), \
              patch('src.desktop.service.detect_nvidia', return_value=False), \
              patch('src.desktop.service.package_status', return_value='未下載'):
             service = DesktopService(repo=self.root, settings={'output_root': str(self.root / 'meetings')})
@@ -280,6 +281,23 @@ class CudaTests(unittest.TestCase):
         self.assertEqual(environment['gpu']['backend'], 'metal')
         self.assertIn('Metal', environment['advice'])
         self.assertNotIn('cpu', environment['gpu']['backend'])
+
+    def test_linux_environment_uses_cpu_advice_not_metal(self):
+        with patch.dict(os.environ, {'WHISPER_SCRIPT_CONFIG_DIR': str(self.root / 'config'),
+                                     'WHISPER_SCRIPT_DATA_DIR': str(self.root / 'data'),
+                                     'MEETING_RECORDS_DIR': str(self.root / 'meetings')}), \
+             patch('src.cuda_accelerator.is_macos', return_value=False), \
+             patch('src.desktop.service.is_windows', return_value=False), \
+             patch('src.desktop.service.is_macos', return_value=False), \
+             patch('src.desktop.service.detect_nvidia', return_value=False), \
+             patch('src.desktop.service.package_status', return_value='未下載'):
+            service = DesktopService(repo=self.root, settings={'output_root': str(self.root / 'meetings')})
+            environment = service.environment()
+        self.assertEqual(environment['gpu']['backend'], 'cpu')
+        self.assertIn('Linux', environment['advice'])
+        self.assertIn('CPU', environment['advice'])
+        self.assertNotIn('Metal', environment['advice'])
+        self.assertNotIn('Mac', environment['advice'])
 
     def test_selection_and_log(self):
         cuda._gpu_unavailable = False

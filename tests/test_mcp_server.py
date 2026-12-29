@@ -114,6 +114,7 @@ class MCPRegistryTests(unittest.TestCase):
 
     def test_open_settings_gpu_skips_on_mac_with_medium(self):
         with patch.object(ui_control, 'is_windows', return_value=False), \
+             patch.object(ui_control, 'is_macos', return_value=True), \
              patch.object(ui_control, 'detect_nvidia', return_value=False), \
              patch.object(ui_control, 'package_status', return_value='未下載'), \
              patch.object(ui_control, 'read_session') as session, \
@@ -125,6 +126,28 @@ class MCPRegistryTests(unittest.TestCase):
         self.assertTrue(result['skipped'])
         self.assertEqual(result['recommended_model'], 'medium')
         self.assertIn('Metal', result['message'])
+        session.assert_not_called()
+        send.assert_not_called()
+        pending.assert_not_called()
+        launch.assert_not_called()
+
+    def test_open_settings_gpu_skips_on_linux_with_cpu_reason(self):
+        with patch.object(ui_control, 'is_windows', return_value=False), \
+             patch.object(ui_control, 'is_macos', return_value=False), \
+             patch.object(ui_control, 'detect_nvidia', return_value=False), \
+             patch.object(ui_control, 'package_status', return_value='未下載'), \
+             patch.object(ui_control, 'read_session') as session, \
+             patch.object(ui_control, 'send_reveal') as send, \
+             patch.object(ui_control, 'write_pending') as pending, \
+             patch.object(ui_control, 'launch_app') as launch:
+            result = ui_control.open_settings('gpu')
+        self.assertEqual(result['reason'], 'linux_cpu')
+        self.assertTrue(result['skipped'])
+        self.assertEqual(result['recommended_model'], 'medium')
+        self.assertIn('Linux', result['message'])
+        self.assertIn('CPU', result['message'])
+        self.assertNotIn('Metal', result['message'])
+        self.assertNotIn('Mac', result['message'])
         session.assert_not_called()
         send.assert_not_called()
         pending.assert_not_called()

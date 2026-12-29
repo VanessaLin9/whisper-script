@@ -34,7 +34,7 @@ func readableLocalTime(_ value: String) -> String {
     formatter.timeZone = TimeZone.current
     formatter.dateStyle = .medium
     formatter.timeStyle = .short
-    return formatter.string(from: date)
+    return formatter.string(from: date) + "（" + TimeZone.current.identifier + "）"
 }
 
 final class MeetingListWatch {

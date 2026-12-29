@@ -167,6 +167,16 @@ vm.runInContext('async function pollMeetings() {'+polling, context);
         self.assertNotIn(meeting['id'], result['error'])
         self.assertEqual(saved_audio.read_bytes(), before)
 
+        renamed = Path(self.temp.name) / 'renamed.wav'
+        renamed.write_bytes(minimal_wav_bytes())
+        status, raw = self.request('POST', '/api/action',
+                                   {'action': 'import', 'path': str(renamed), 'title': '改名後的同一錄音',
+                                    'meeting_time': '2026-05-07 09:00'}, self.server.token)
+        result = json.loads(raw)
+        self.assertEqual(status, 400)
+        self.assertEqual(result['existing_meeting']['id'], meeting['id'])
+        self.assertIn('已經匯入過了', result['error'])
+
     def test_notes_preview_tab_and_import_selection(self):
         static = Path(__file__).resolve().parents[1] / 'src' / 'web_ui' / 'static'
         html = (static / 'index.html').read_text(encoding='utf-8')
@@ -676,6 +686,10 @@ vm.runInContext('async function pollMeetings() {'+polling, context);
         self.assertIn("$('chosenAudio').textContent=data.path", audio)
         self.assertIn("$('audioFile').addEventListener('cancel'", js)
         self.assertIn("e.existingMeeting?.id?'info':'error'", js)
+        self.assertIn('function formatLastSeen(value)', js)
+        self.assertIn("timeZoneName:'short'", js)
+        self.assertIn('上次連線：', js)
+        self.assertNotIn("toLocaleString('zh-TW')", js)
         self.assertIn('class="profile-row clean-profile-row"', html)
         self.assertIn('.clean-profile-row{width:min(330px,100%)}', css)
         self.assertIn('.clean-profile-row select{max-width:none}', css)

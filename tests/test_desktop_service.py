@@ -831,6 +831,60 @@ class DesktopTests(unittest.TestCase):
         self.assertNotIn(str(folder), payload['error'])
         self.assertEqual(before, {path.relative_to(folder): path.read_bytes() for path in folder.rglob('*') if path.is_file()})
 
+    def test_duplicate_import_detects_same_audio_after_rename_or_new_time(self):
+        folder = self.add()
+        renamed = self.home / "renamed-copy.m4a"
+        renamed.write_bytes(self.audio.read_bytes())
+        with self.assertRaises(DuplicateImportError) as caught:
+            self.service.import_audio(str(renamed), "另一個名稱", "2026-09-08 11:00")
+        payload = public_error(caught.exception)
+        self.assertEqual(payload['existing_meeting'], {'id': str(folder), 'title': '中文 AI 會議'})
+        self.assertIn('已經匯入過了', payload['error'])
+        self.assertEqual(len(self.service.meetings()['meetings']), 1)
+        other = self.home / "different.m4a"
+        other.write_bytes(b"different synthetic audio")
+        created = Path(self.service.import_audio(str(other), "另一場合成會議", "2026-09-08 11:00")["meeting"]["id"])
+        self.assertTrue(created.is_dir())
+        self.assertEqual(len(self.service.meetings()['meetings']), 2)
+        self.assertEqual(read_json(folder / "source_meta.json")["audio_sha256"], digest(self.audio))
+
+    def test_legacy_meeting_without_hash_still_blocks_same_audio(self):
+        folder = self.add()
+        meta_path = folder / "source_meta.json"
+        meta = read_json(meta_path)
+        meta.pop("audio_sha256", None)
+        meta_path.write_text(json.dumps(meta, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        renamed = self.home / "legacy-rename.m4a"
+        renamed.write_bytes(self.audio.read_bytes())
+        with self.assertRaises(DuplicateImportError) as caught:
+            self.service.import_audio(str(renamed), "舊場次改名", "2026-10-01 08:00")
+        self.assertEqual(caught.exception.meeting['id'], str(folder))
+        self.assertEqual(len(self.service.meetings()['meetings']), 1)
+
+    def test_audio_hash_reads_in_chunks(self):
+        folder = self.add()
+        source = Path(read_json(folder / "source_meta.json")["audio_path_for_core"])
+        reads = []
+        original_open = Path.open
+
+        def tracking_open(self, *args, **kwargs):
+            handle = original_open(self, *args, **kwargs)
+            if self == source:
+                original_read = handle.read
+
+                def read(size=-1):
+                    reads.append(size)
+                    return original_read(size)
+
+                handle.read = read
+            return handle
+
+        with patch.object(Path, "open", tracking_open):
+            self.assertEqual(digest(source), read_json(folder / "source_meta.json")["audio_sha256"])
+        self.assertTrue(reads)
+        self.assertTrue(all(size == 1024 * 1024 for size in reads[:-1] or reads))
+        self.assertLessEqual(max(reads), 1024 * 1024)
+
     def test_row_files_are_existing_paths_only(self):
         folder = self.add()
         paths = self.service.paths(folder)

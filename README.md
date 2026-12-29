@@ -33,7 +33,7 @@ Mac 沒有 Windows 的首次啟動精靈。左上角按「匯入音檔」，空�
 
 Windows 安裝版：首次開啟先讓安裝精靈下載建議模型，並確認會議資料夾。之後按「一鍵轉錄」→「瀏覽檔案」（也可拖入音檔）→「開始轉錄」。
 
-Windows 有 NVIDIA 顯卡但 GPU 套件未安裝、下載中或損毀時，助理會呼叫 `open_settings(section=gpu)`，再請你按畫面亮起來的地方；套件已安裝就直接開始轉錄，不用打開設定頁。沒有 NVIDIA 時直接選 small，Mac 選 medium 並自動使用 Metal，也不用打開 GPU 設定頁。套件從 [whisper.cpp 官方 GitHub release](https://github.com/ggml-org/whisper.cpp)直接下載，Meeting Desk 不重新包裝或散布。套件含 NVIDIA CUDA runtime、cuBLAS、NVRTC 的 `cudart64_12.dll`、`cublas64_12.dll`、`cublasLt64_12.dll`、`nvrtc64_120_0.dll`、`nvrtc-builtins64_124.dll`，均屬 [NVIDIA CUDA Toolkit EULA](https://docs.nvidia.com/cuda/eula/index.html) Attachment A 可再散布元件。需要 NVIDIA 驅動 551.61 以上，不需安裝 CUDA Toolkit。未下載或 GPU 執行失敗時會用安裝檔內建的 CPU 版轉錄。
+Windows 有 NVIDIA 顯卡但 GPU 套件未安裝、下載中或損毀時，助理會呼叫 `open_settings(section=gpu)`，再請你按畫面亮起來的地方；套件已安裝就直接開始轉錄，不用打開設定頁。沒有 NVIDIA 時直接選 small，Mac 選 medium 並自動使用 Metal，Linux 使用 CPU 轉錄，也不用打開 GPU 設定頁。套件從 [whisper.cpp 官方 GitHub release](https://github.com/ggml-org/whisper.cpp)直接下載，Meeting Desk 不重新包裝或散布。套件含 NVIDIA CUDA runtime、cuBLAS、NVRTC 的 `cudart64_12.dll`、`cublas64_12.dll`、`cublasLt64_12.dll`、`nvrtc64_120_0.dll`、`nvrtc-builtins64_124.dll`，均屬 [NVIDIA CUDA Toolkit EULA](https://docs.nvidia.com/cuda/eula/index.html) Attachment A 可再散布元件。需要 NVIDIA 驅動 551.61 以上，不需安裝 CUDA Toolkit。未下載或 GPU 執行失敗時會用安裝檔內建的 CPU 版轉錄。
 
 完成後畫面直接顯示 TXT 與 SRT 路徑，可按「打開資料夾」；重新整理頁面後選取該會議仍會顯示既有路徑。貼上絕對路徑收在進階選項。打包視窗使用系統原生選檔；純瀏覽器選檔或拖放時，檔案只會送到本機 `127.0.0.1` 的暫存檔，匯入會議資料夾後即刪除暫存檔。錄音時間會先依原檔名及音訊 metadata 推定，再參考檔案修改時間；請在匯入前確認。
 
@@ -47,6 +47,7 @@ Windows 有 NVIDIA 顯卡但 GPU 套件未安裝、下載中或損毀時，助�
 | Windows 偵測到 NVIDIA，套件已安裝 | 直接開始轉錄，建議 medium，不用開設定頁。 |
 | Windows 沒偵測到 NVIDIA | 模型選 small。medium 仍可選，但沒有顯卡加速，轉錄會明顯變慢；只有很在意準確度且願意等待時才選。 |
 | Mac | 模型選 medium；whisper-cli 會自動使用 Metal（Apple GPU），不需要 CUDA 套件。 |
+| Linux | 使用 CPU 轉錄，建議 medium；不需要 CUDA 套件。 |
 
 轉錄方式建議保留「自動使用 GPU」：Windows 有 NVIDIA 且套件已安裝就用 GPU，其餘情況用 CPU。「改用 CPU」即使套件已安裝也會強制用 CPU，僅在 GPU 不穩或要對照速度時使用。執行緒建議留空，自動使用邏輯核心數的一半、最多 8 個。small 約 488 MB、較快；medium 約 1.5 GB、中文較準，約需兩倍時間。一般會議依上表選即可。
 

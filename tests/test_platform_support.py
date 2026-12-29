@@ -145,6 +145,17 @@ class PlatformSupportTests(unittest.TestCase):
             with self.assertRaises(FileNotFoundError):
                 platform_support.show_in_folder(target)
 
+    def test_default_transcription_backend_label_covers_three_platforms(self) -> None:
+        with patch.object(platform_support, "is_windows", return_value=True), \
+             patch.object(platform_support, "is_macos", return_value=False):
+            self.assertEqual(platform_support.default_transcription_backend_label(), "CPU")
+        with patch.object(platform_support, "is_windows", return_value=False), \
+             patch.object(platform_support, "is_macos", return_value=True):
+            self.assertEqual(platform_support.default_transcription_backend_label(), "Mac（Metal）")
+        with patch.object(platform_support, "is_windows", return_value=False), \
+             patch.object(platform_support, "is_macos", return_value=False):
+            self.assertEqual(platform_support.default_transcription_backend_label(), "Linux（CPU）")
+
 
 if __name__ == "__main__":
     unittest.main()

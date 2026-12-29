@@ -8,6 +8,7 @@ import unittest
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Sequence
+from unittest.mock import patch
 
 from src.transcription import (
     ArtifactKind,
@@ -148,6 +149,23 @@ class TranscriptionCoreTests(unittest.TestCase):
         self.assertIn((Stage.NORMALIZE, ProgressStatus.STARTED), self.events)
         self.assertIn((Stage.TRANSCRIBE, ProgressStatus.FINISHED), self.events)
         self.assertEqual(self.events[-1], (Stage.VALIDATE_ARTIFACTS, ProgressStatus.FINISHED))
+
+    def test_default_backend_label_matches_platform(self) -> None:
+        cases = (
+            (True, False, "CPU"),
+            (False, True, "Mac（Metal）"),
+            (False, False, "Linux（CPU）"),
+        )
+        for windows, macos, expected in cases:
+            with self.subTest(expected=expected):
+                runner = FakeRunner()
+                with patch("src.platform_support.is_windows", return_value=windows), \
+                     patch("src.platform_support.is_macos", return_value=macos), \
+                     patch("src.transcription.core.is_windows", return_value=windows):
+                    result = transcribe(self._request(normalize=False), runner=runner)
+                self.assertEqual(result.backend, expected)
+                for leftover in self.output_dir.glob("*"):
+                    leftover.unlink()
 
     def test_normalize_false_skips_ffmpeg(self) -> None:
         runner = FakeRunner()

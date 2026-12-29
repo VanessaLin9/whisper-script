@@ -109,9 +109,9 @@ Windows 請把執行檔路徑改成 `<專案路徑>\\.venv\\Scripts\\python.exe`
 
 ## 給 AI 助理：怎麼幫使用者選
 
-轉錄前先呼叫 MCP `environment`，直接依下表給一個建議，不要請使用者研究模型與硬體。沒有 NVIDIA、GPU 套件已安裝或使用 Mac 時，不要呼叫 `open_settings(section=gpu)`，也不要請使用者去設定頁；直接建議 small（沒有 NVIDIA）或依現況開始轉錄（套件已安裝、Mac）。只有 NVIDIA 套件未安裝、下載中或損毀時，才呼叫唯讀的 `open_settings(section=gpu)`，轉述 `message`，請使用者按亮起來的地方。需要調整模型或執行緒時，仍可呼叫 `open_settings(section=model)` 或 `open_settings(section=threads)`。助理不會自行下載或儲存設定。
+轉錄前先呼叫 MCP `environment`，直接依下表給一個建議，不要請使用者研究模型與硬體。沒有 NVIDIA、GPU 套件已安裝、使用 Mac 或 Linux 時，不要呼叫 `open_settings(section=gpu)`，也不要請使用者去設定頁；直接建議 small（Windows 沒有 NVIDIA）或依現況開始轉錄（套件已安裝、Mac、Linux）。只有 NVIDIA 套件未安裝、下載中或損毀時，才呼叫唯讀的 `open_settings(section=gpu)`，轉述 `message`，請使用者按亮起來的地方。需要調整模型或執行緒時，仍可呼叫 `open_settings(section=model)` 或 `open_settings(section=threads)`。助理不會自行下載或儲存設定。
 
-`open_settings` 在需要操作時，透過只限本機的控制通道找到正在執行的工作台；尚未開啟時會嘗試啟動，並保留提示等畫面出現。`section=gpu` 若被誤呼叫，而電腦沒有 NVIDIA、套件已安裝或使用 Mac，會直接回傳 `skipped=true` 與 `reason`，不開視窗；`message` 說明原因，`next_step` 請使用者直接開始轉錄。`opened` 表示介面是否已連上，`focused` 表示是否成功送出聚焦要求，另有 `gpu.detected`、`gpu.package_status`、`gpu.downloading` 與 `recommended_model`。需要操作時，工作台將暫時標亮相關控制項。控制通道的 session 檔存於本機資料目錄，Unix 權限設為 0600；Windows 權限仍受使用者資料目錄的 ACL 限制。關閉服務時會清除 session 檔，失效的行程資訊不會使用。
+`open_settings` 在需要操作時，透過只限本機的控制通道找到正在執行的工作台；尚未開啟時會嘗試啟動，並保留提示等畫面出現。`section=gpu` 若被誤呼叫，而電腦沒有 NVIDIA、套件已安裝、使用 Mac 或 Linux，會直接回傳 `skipped=true` 與 `reason`，不開視窗；`message` 說明原因，`next_step` 請使用者直接開始轉錄。Mac 的 `reason` 是 `macos_metal`，Linux 是 `linux_cpu`，Windows 沒有 NVIDIA 是 `no_nvidia`，套件已安裝是 `already_installed`。`opened` 表示介面是否已連上，`focused` 表示是否成功送出聚焦要求，另有 `gpu.detected`、`gpu.package_status`、`gpu.downloading` 與 `recommended_model`。需要操作時，工作台將暫時標亮相關控制項。控制通道的 session 檔存於本機資料目錄，Unix 權限設為 0600；Windows 權限仍受使用者資料目錄的 ACL 限制。關閉服務時會清除 session 檔，失效的行程資訊不會使用。
 
 | 偵測結果 | 建議 |
 | --- | --- |
@@ -119,14 +119,15 @@ Windows 請把執行檔路徑改成 `<專案路徑>\\.venv\\Scripts\\python.exe`
 | Windows 有 NVIDIA，套件已安裝 | 不開設定頁，直接開始轉錄，建議 medium。 |
 | Windows 沒有 NVIDIA，只能用 CPU | 使用 small。medium 沒有顯卡加速會明顯變慢；只有使用者明確很在意準確度且能等待時才改選 medium。 |
 | Mac | 使用 medium；whisper-cli 自動用 Metal（Apple GPU），不用 CUDA 套件。 |
+| Linux | 使用 CPU 轉錄，建議 medium；不用 CUDA 套件，也不要開啟 GPU 設定頁。 |
 
-讀 `gpu.detected` 判斷有無 NVIDIA；`gpu.package_status` 是「未下載／已安裝／損毀」；`gpu.backend` 是目前設定下預計使用的後端，Mac 為 `metal`（與建議文字的 Metal 一致），Windows 為 `gpu` 或 `cpu`；`gpu.offer` 表示介面是否還會詢問下載。`recommended_model` 是依電腦選出的模型，`advice` 是可直接轉述的下一步。也要核對 `settings.model`、`settings.accelerator`（`auto`／`cpu`）、`settings.threads`（0 或空代表自動）與 `auto_threads`（自動值）。若模型或執行緒設定需要調整，可呼叫對應 section 的 `open_settings` 標亮欄位，清楚說明建議。
+讀 `gpu.detected` 判斷有無 NVIDIA；`gpu.package_status` 是「未下載／已安裝／損毀」；`gpu.backend` 是目前設定下預計使用的後端，Mac 為 `metal`（與建議文字的 Metal 一致），Windows 為 `gpu` 或 `cpu`，Linux 為 `cpu`；`gpu.offer` 表示介面是否還會詢問下載。`recommended_model` 是依電腦選出的模型，`advice` 是可直接轉述的下一步。也要核對 `settings.model`、`settings.accelerator`（`auto`／`cpu`）、`settings.threads`（0 或空代表自動）與 `auto_threads`（自動值）。若模型或執行緒設定需要調整，可呼叫對應 section 的 `open_settings` 標亮欄位，清楚說明建議。
 
 「自動使用 GPU」是建議預設：有 NVIDIA 且套件已安裝時用 GPU，否則用 CPU。「改用 CPU」會強制用 CPU，只有 GPU 不穩或對照速度時才改。執行緒建議留空，自動取邏輯核心數一半、最多 8；除非使用者明確要求，無須更動。small 約 488 MB、較快；medium 約 1.5 GB、中文較準，但約需兩倍時間。一般會議不要主動建議 tiny、base 或 large-v3。
 
 GPU 套件從官方 whisper.cpp release 下載，約 736 MB，解壓後約 1.3 GB，下載前約需 2.1 GB 可用空間；存於 `%LOCALAPPDATA%\WhisperScript\accelerators\cuda\b5907\`。可在「環境與設定」下載或「移除套件」；轉錄中或下載中不能移除。下載可續傳並核對 SHA-256，不需另裝 CUDA Toolkit。多數情況照建議設定即可。
 
-透過 MCP 只要把本機絕對路徑傳給 `transcribe_start(path=...)`；標題和時間由 Desk 推定，已儲存的模型、CPU／GPU 和執行緒設定保留。用戶端斷線不會取消進行中的轉錄，下一次連線用同一個 `job_id` 呼叫 `transcribe_status`；只有 `transcribe_cancel` 會取消。轉錄中用 `transcribe_status` 讀進度百分比、估計剩餘時間和這次的 `backend`；完成時 `files.raw` 與 `files.srt` 是可直接告訴使用者的 TXT／SRT 路徑；畫面進度文字也會顯示後端。`backend` 會是「GPU（NVIDIA CUDA）」、「CPU」、「Mac（Metal）」或「GPU 失敗，已改用 CPU 完成」。最後一種表示結果仍可用，不必重跑；之後可建議更新 NVIDIA 驅動（CUDA 12.4 需 551.61 以上），或暫時在設定改用 CPU，不必重裝程式。若要核對執行紀錄，在「環境與設定」按「開啟 log 資料夾」，Windows 路徑是 `%LOCALAPPDATA%\WhisperScript\logs\`。stderr 需出現 `whisper_backend_init_gpu: using CUDA<數字> backend` 才算真的用 GPU；只有 `ggml_cuda_init: found … CUDA devices` 或 `use gpu = 1` 不夠。不要把逐字稿貼進聊天。
+透過 MCP 只要把本機絕對路徑傳給 `transcribe_start(path=...)`；標題和時間由 Desk 推定，已儲存的模型、CPU／GPU 和執行緒設定保留。用戶端斷線不會取消進行中的轉錄，下一次連線用同一個 `job_id` 呼叫 `transcribe_status`；只有 `transcribe_cancel` 會取消。轉錄中用 `transcribe_status` 讀進度百分比、估計剩餘時間和這次的 `backend`；完成時 `files.raw` 與 `files.srt` 是可直接告訴使用者的 TXT／SRT 路徑；畫面進度文字也會顯示後端。`backend` 會是「GPU（NVIDIA CUDA）」、「CPU」、「Mac（Metal）」、「Linux（CPU）」或「GPU 失敗，已改用 CPU 完成」。最後一種表示結果仍可用，不必重跑；之後可建議更新 NVIDIA 驅動（CUDA 12.4 需 551.61 以上），或暫時在設定改用 CPU，不必重裝程式。若要核對執行紀錄，在「環境與設定」按「開啟 log 資料夾」，Windows 路徑是 `%LOCALAPPDATA%\WhisperScript\logs\`。stderr 需出現 `whisper_backend_init_gpu: using CUDA<數字> backend` 才算真的用 GPU；只有 `ggml_cuda_init: found … CUDA devices` 或 `use gpu = 1` 不夠。不要把逐字稿貼進聊天。
 
 遇到空間不足，請使用者清出空間後重試；模型或套件都會先檢查空間。下載中斷就重新開啟續傳；SHA-256 驗證失敗或檔案不完整，移除後重新下載。會議根目錄若在 OneDrive 同步的「文件」裡，清理暫存可能被鎖住而顯示失敗，即使逐字稿已產生；建議改到非 OneDrive 路徑。「轉錄警告」表示同一句重複太多次，後段可能沒轉出來；請檢查並換模型或再轉一次，會議不會被標成失敗。SmartScreen 可先核對 SHA-256，再按「其他資訊」→「仍要執行」。其他錯誤請照畫面的白話下一步處理。
 

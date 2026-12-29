@@ -72,6 +72,15 @@ def is_macos() -> bool:
     return sys.platform == "darwin"
 
 
+def default_transcription_backend_label() -> str:
+    """畫面與 MCP 使用的預設轉錄後端名稱。Windows GPU 路徑會再覆寫。"""
+    if is_windows():
+        return "CPU"
+    if is_macos():
+        return "Mac（Metal）"
+    return "Linux（CPU）"
+
+
 def is_frozen() -> bool:
     return bool(getattr(sys, "frozen", False))
 
