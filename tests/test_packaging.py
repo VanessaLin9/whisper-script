@@ -60,6 +60,14 @@ class PackagingTests(unittest.TestCase):
         for key in ('auto', 'standup', 'decision', 'interview', 'one-on-one'):
             self.assertTrue((root / 'src' / 'notes_formats' / f'{key}.md').is_file())
 
+    def test_web_favicon_is_bundled_with_static_files(self):
+        root = Path(__file__).resolve().parents[1]
+        spec = (root / 'packaging' / 'meeting_desk.spec').read_text(encoding='utf-8')
+        favicon = root / 'src' / 'web_ui' / 'static' / 'favicon.ico'
+        self.assertTrue(favicon.is_file())
+        self.assertGreater(favicon.stat().st_size, 0)
+        self.assertIn("str(root / 'src' / 'web_ui' / 'static'), 'src/web_ui/static'", spec)
+
     def test_mac_handoff_shows_selectable_instruction_and_copy_feedback(self):
         source = (Path(__file__).resolve().parents[1] / 'desktop' / 'MeetingDesk.swift').read_text(encoding='utf-8')
         sheet = source.split('private struct HandoffSheet:', 1)[1].split('struct ContentView:', 1)[0]
