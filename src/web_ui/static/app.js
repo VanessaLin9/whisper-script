@@ -10,10 +10,17 @@ let processId = null, busy = false, environment = null, editDirty = false;
 let meetingsLoading = 0;
 let setup = null, wizardPage = 0, wizardMode = 'first', wizardModel = 'medium', wizardModelChosen = false, downloadTimer = null, wizardVerifyFailed = false, gpuPollTimer = null, wizardReturnModel = null, downloadCancelling = false;
 let agentConnection = null;
+function formatLastSeen(value){
+  const date=new Date(value);
+  if(Number.isNaN(date.getTime()))return value;
+  const zone=Intl.DateTimeFormat().resolvedOptions().timeZone||'';
+  const text=new Intl.DateTimeFormat('zh-TW',{year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false}).format(date);
+  return zone?text+'（'+zone+'）':text;
+}
 function agentPanel(data) {
   const box=el('div');
   box.append(el('p',data.status+'。'+data.hint));
-  if(data.last_seen)box.append(el('p','上次連線：'+new Date(data.last_seen).toLocaleString('zh-TW'),'muted'));
+  if(data.last_seen)box.append(el('p','上次連線：'+formatLastSeen(data.last_seen),'muted'));
   const addCopy=(title,value)=>{
     if(!value)return;
     const row=el('div',null,'agent-copy-row');

@@ -16,7 +16,7 @@ from src.desktop.service import DesktopService, REPO
 from src.mcp_server.registry import transcription_tool_specs, validate_arguments
 from src.mcp_server.server import _completed_status, _failure_step, _guide_result, _serve_stdio, TRANSCRIPTION_HELP
 from src.mcp_server.transcription import (
-    TranscriptionManager, _pid_alive, local_audio_path, run_transcription_job, safe_error_summary,
+    TranscriptionManager, _initial_backend, _pid_alive, local_audio_path, run_transcription_job, safe_error_summary,
     spawn_detached, worker_command,
 )
 from src.transcription.types import Stage, TranscriptionError
@@ -71,6 +71,11 @@ class PathTests(unittest.TestCase):
                 result = service.import_audio(local_audio_path(str(audio)), '示範會議', '2026-12-01 10:00')
             self.assertTrue(Path(result['meeting']['id']).is_relative_to(meetings.resolve()))
             self.assertTrue(result['meeting']['id'])
+            renamed = base / 'renamed.wav'
+            renamed.write_bytes(b'audio')
+            with patch.object(service, 'inspect_audio', return_value={'path': local_audio_path(str(renamed))}):
+                with self.assertRaisesRegex(ValueError, '已經匯入過了'):
+                    service.import_audio(local_audio_path(str(renamed)), '改名會議', '2026-12-02 11:00')
 
     def test_tool_schemas_and_help(self):
         specs = {item['name']: item for item in transcription_tool_specs()}
@@ -78,6 +83,8 @@ class PathTests(unittest.TestCase):
         self.assertEqual(len(TRANSCRIPTION_HELP), 3)
         self.assertIn('估計剩餘時間', specs['transcribe_status']['description'])
         self.assertIn('GPU 失敗，已改用 CPU 完成', specs['transcribe_status']['description'])
+        self.assertIn('Linux（CPU）', specs['transcribe_status']['description'])
+        self.assertIn('Mac（Metal）', specs['transcribe_status']['description'])
         self.assertIn('不帶就用 Meeting Desk 目前設定', specs['transcribe_start']['description'])
         self.assertNotIn('default', specs['transcribe_start']['inputSchema']['properties']['language'])
         validate_arguments(specs['transcribe_start']['inputSchema'], {'path': '/tmp/a.wav'})
@@ -310,6 +317,24 @@ class ManagerTests(unittest.TestCase):
                     child.kill()
                 child.wait(timeout=2)
 
+
+    def test_initial_backend_labels_follow_platform(self):
+        with patch('src.mcp_server.transcription.is_windows', return_value=True), \
+             patch('src.platform_support.is_macos', return_value=True), \
+             patch('src.mcp_server.transcription.selected_backend', return_value='cpu'):
+            self.assertEqual(_initial_backend({}), 'CPU')
+        with patch('src.mcp_server.transcription.is_windows', return_value=True), \
+             patch('src.platform_support.is_macos', return_value=True), \
+             patch('src.mcp_server.transcription.selected_backend', return_value='gpu'):
+            self.assertEqual(_initial_backend({}), 'GPU（NVIDIA CUDA）')
+        with patch('src.mcp_server.transcription.is_windows', return_value=False), \
+             patch('src.platform_support.is_windows', return_value=False), \
+             patch('src.platform_support.is_macos', return_value=True):
+            self.assertEqual(_initial_backend({}), 'Mac（Metal）')
+        with patch('src.mcp_server.transcription.is_windows', return_value=False), \
+             patch('src.platform_support.is_windows', return_value=False), \
+             patch('src.platform_support.is_macos', return_value=False):
+            self.assertEqual(_initial_backend({}), 'Linux（CPU）')
 
     def test_worker_command_and_detached_spawn_flags(self):
         job = self.root / 'queued.json'

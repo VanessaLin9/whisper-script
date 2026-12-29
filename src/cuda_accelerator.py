@@ -104,8 +104,8 @@ def package_status(*, spec=None, folder=None) -> str:
 
 
 def selected_backend(accelerator="auto", *, detected=None, status=None) -> str:
-    """Windows 回傳 gpu 或 cpu。Mac 的 whisper-cli 使用 Metal，回傳 metal，與 environment 的建議文字一致。"""
-    if is_macos():
+    """Windows 回傳 gpu 或 cpu。Mac 的 whisper-cli 使用 Metal，回傳 metal。Linux 回傳 cpu。"""
+    if is_macos() and not is_windows():
         return "metal"
     if detected is None:
         detected = detect_nvidia()

@@ -45,7 +45,7 @@ from src.desktop.segments import SegmentationError, write_job_segments
 from src.common.error_log import exception_log_summary
 from src.output_manager import SourceDescriptor, SourceKind, create_workspace, plan_workspace
 from src.output_manager.types import WorkspaceError, WorkspaceStage
-from src.platform_support import default_meeting_root, default_whisper_threads, file_lock, find_executable, config_dir, data_dir, is_frozen, is_windows, subprocess_window_flags, open_directory, local_timezone
+from src.platform_support import default_meeting_root, default_transcription_backend_label, default_whisper_threads, file_lock, find_executable, config_dir, data_dir, is_frozen, is_macos, is_windows, subprocess_window_flags, open_directory, local_timezone
 from src.output_manager.workspace import exclusive_write_text
 from src.postprocessing.preparer import prepare_file
 from src.prompt_profiles import BUILTIN_PROFILE_KEY, default_prompt_notes_dir, load_prompt_profiles
@@ -131,12 +131,28 @@ def _cleanup_warning(message: str, exc: OSError) -> None:
         logging.getLogger("meeting_desk.launch").warning("%s（%s）", message, summary)
 
 
+_AUDIO_DIGEST_CACHE: dict[tuple[str, int, int], str] = {}
+
+
 def digest(path: Path) -> str:
     h = hashlib.sha256()
     with path.open("rb") as stream:
         for block in iter(lambda: stream.read(1024 * 1024), b""):
             h.update(block)
     return h.hexdigest()
+
+
+def cached_digest(path: Path) -> str:
+    """Hash a file in 1 MB chunks, reusing the result while size and mtime stay the same."""
+    resolved = path.resolve()
+    stat = resolved.stat()
+    key = (str(resolved), stat.st_size, stat.st_mtime_ns)
+    cached = _AUDIO_DIGEST_CACHE.get(key)
+    if cached:
+        return cached
+    value = digest(resolved)
+    _AUDIO_DIGEST_CACHE[key] = value
+    return value
 
 
 def read_json(path: Path) -> dict:
@@ -239,18 +255,21 @@ class DesktopService:
         detected = detect_nvidia()
         status = package_status()
         model = recommended_model(windows=is_windows(), detected=detected)
-        if not is_windows():
+        if is_windows():
+            if not detected:
+                advice = "沒有偵測到 NVIDIA 顯卡。建議使用 small 模型；不用開啟設定頁，可以直接開始轉錄。medium 在 CPU 上會明顯變慢。"
+            elif status == "損毀":
+                advice = "偵測到 NVIDIA，但 GPU 加速套件損毀。請先呼叫 open_settings（section=gpu），再請使用者按亮起來的「移除套件」；之後可自行重新下載，並使用 medium 模型。"
+            elif status != "已安裝":
+                advice = "偵測到 NVIDIA，但尚未下載 GPU 加速套件。請先呼叫 open_settings（section=gpu），再請使用者按亮起來的「下載套件」，並使用 medium 模型。"
+            elif self.settings.get("accelerator") == "cpu":
+                advice = "偵測到 NVIDIA 且套件已安裝，目前強制使用 CPU。不用開啟設定頁，可以直接開始轉錄；建議使用 medium 模型。"
+            else:
+                advice = "偵測到 NVIDIA 且套件已安裝。不用開啟設定頁，可以直接開始轉錄；建議使用 medium 模型。"
+        elif is_macos():
             advice = "Mac 會自動使用 Metal。建議使用 medium 模型，不需要 CUDA 套件；不用開啟設定頁，可以直接開始轉錄。"
-        elif not detected:
-            advice = "沒有偵測到 NVIDIA 顯卡。建議使用 small 模型；不用開啟設定頁，可以直接開始轉錄。medium 在 CPU 上會明顯變慢。"
-        elif status == "損毀":
-            advice = "偵測到 NVIDIA，但 GPU 加速套件損毀。請先呼叫 open_settings（section=gpu），再請使用者按亮起來的「移除套件」；之後可自行重新下載，並使用 medium 模型。"
-        elif status != "已安裝":
-            advice = "偵測到 NVIDIA，但尚未下載 GPU 加速套件。請先呼叫 open_settings（section=gpu），再請使用者按亮起來的「下載套件」，並使用 medium 模型。"
-        elif self.settings.get("accelerator") == "cpu":
-            advice = "偵測到 NVIDIA 且套件已安裝，目前強制使用 CPU。不用開啟設定頁，可以直接開始轉錄；建議使用 medium 模型。"
         else:
-            advice = "偵測到 NVIDIA 且套件已安裝。不用開啟設定頁，可以直接開始轉錄；建議使用 medium 模型。"
+            advice = "這台 Linux 電腦會使用 CPU 轉錄。建議使用 medium 模型，不需要 CUDA 套件；不用開啟設定頁，可以直接開始轉錄。"
         return {"settings": self.settings, "language": self.settings["language"], "checks": checks, "profiles": profiles,
                 "gpu": {"detected": detected, "package_status": status,
                         "backend": selected_backend(self.settings.get("accelerator", "auto"), detected=detected),
@@ -873,11 +892,91 @@ class DesktopService:
                 isinstance(item, dict) and item.get("codec_type") == "audio" for item in streams):
             raise ValueError("這個音檔無法讀取或已損壞，請重新選擇有效的音訊檔。")
 
+    def _legacy_audio_file(self, meta: dict) -> Path | None:
+        candidates: list[Path] = []
+        audio_path = meta.get("audio_path_for_core")
+        if isinstance(audio_path, str) and audio_path:
+            candidates.append(Path(audio_path))
+        original = meta.get("source_original_path")
+        if isinstance(original, str) and original:
+            candidates.append(Path(original))
+        seen: set[Path] = set()
+        for candidate in candidates:
+            try:
+                resolved = candidate.expanduser()
+                if resolved in seen or resolved.is_symlink() or not resolved.is_file():
+                    continue
+                seen.add(resolved)
+                return resolved
+            except OSError:
+                continue
+        return None
+
+    def _remember_audio_hash(self, folder: Path, audio_sha256: str) -> None:
+        """Best-effort write-back for old meetings. Failures must not block import."""
+        meta_path = folder / "source_meta.json"
+        try:
+            if meta_path.is_symlink() or not meta_path.is_file():
+                return
+            meta = read_json(meta_path)
+            if not isinstance(meta, dict):
+                return
+            recorded = meta.get("audio_sha256")
+            if isinstance(recorded, str) and re.fullmatch(r"[0-9a-f]{64}", recorded):
+                return
+            meta["audio_sha256"] = audio_sha256
+            atomic_json(meta_path, meta)
+        except (OSError, UnicodeError, json.JSONDecodeError, ValueError, TypeError):
+            return
+
+    def _meeting_audio_hash(self, folder: Path, *, expected_size: int | None = None) -> str:
+        """Return the stored or computed audio hash. Missing hashes stay compatible with old meetings."""
+        try:
+            meta = read_json(folder / "source_meta.json")
+        except (OSError, UnicodeError, json.JSONDecodeError, ValueError, TypeError):
+            return ""
+        if not isinstance(meta, dict):
+            return ""
+        recorded = meta.get("audio_sha256")
+        if isinstance(recorded, str) and re.fullmatch(r"[0-9a-f]{64}", recorded):
+            return recorded
+        audio = self._legacy_audio_file(meta)
+        if audio is None:
+            return ""
+        try:
+            if expected_size is not None and audio.stat().st_size != expected_size:
+                return ""
+            value = cached_digest(audio)
+        except OSError:
+            return ""
+        self._remember_audio_hash(folder, value)
+        return value
+
+    def _existing_meeting_for_audio(self, audio_sha256: str, source_size: int | None = None) -> dict | None:
+        if not audio_sha256 or not self.root.is_dir():
+            return None
+        for folder in sorted(self.root.iterdir()):
+            if not folder.is_dir() or folder.is_symlink():
+                continue
+            if not ((folder / "source_meta.json").exists() or list(folder.glob("*_transcription.txt"))):
+                continue
+            if self._meeting_audio_hash(folder, expected_size=source_size) != audio_sha256:
+                continue
+            try:
+                return self.row(folder)
+            except (OSError, ValueError, KeyError, TypeError, json.JSONDecodeError):
+                return {"id": str(folder), "title": folder.name}
+        return None
+
     def import_audio(self, path: str, title: str, meeting_time: str) -> dict:
         source = Path(self.inspect_audio(path)["path"])
         date = datetime.strptime(meeting_time, "%Y-%m-%d %H:%M").replace(tzinfo=recording_timezone())
         if not title.strip():
             raise ValueError("請輸入會議名稱。")
+        audio_sha256 = digest(source)
+        existing = self._existing_meeting_for_audio(audio_sha256, source.stat().st_size)
+        if existing is not None:
+            raise DuplicateImportError(existing)
         plan = plan_workspace(self.root, SourceDescriptor(SourceKind.MANAGED_IMPORT, source,
                               title.strip() + source.suffix), date)
         try:
@@ -893,6 +992,11 @@ class DesktopService:
                     meeting = {"id": str(plan.workspace_dir), "title": plan.workspace_dir.name}
                 raise DuplicateImportError(meeting) from exc
             raise
+        meta_path = workspace.workspace_dir / "source_meta.json"
+        meta = read_json(meta_path)
+        if isinstance(meta, dict):
+            meta["audio_sha256"] = audio_sha256
+            atomic_json(meta_path, meta)
         atomic_json(workspace.workspace_dir / STATE_NAME, {
             "schema_version": 1, "title": title.strip(), "status": "imported", "attempts": [],
         })
@@ -945,7 +1049,7 @@ class DesktopService:
                     whisper_cli = find_executable("whisper-cli", settings=self.settings, whisper_root=root)
                     gpu_cli = package_folder() / "whisper-cli.exe" if selected_backend(
                         self.settings.get("accelerator", "auto")) == "gpu" else None
-                    attempt["backend"] = "GPU（NVIDIA CUDA）" if gpu_cli else ("CPU" if is_windows() else "Mac（Metal）")
+                    attempt["backend"] = "GPU（NVIDIA CUDA）" if gpu_cli else default_transcription_backend_label()
                     progress({"stage": "transcribe", "status": "backend", "message": attempt["backend"]})
                     transcriptions_active(1)
                     try:
@@ -1605,7 +1709,7 @@ ACTION_REGISTRY = [
      "returns": ["actions", "name", "summary", "required", "optional", "returns", "read_only", "long_running", "cancellable"],
      "read_only": True, "long_running": False, "cancellable": False,
      "handler": "help"},
-    {"name": "environment", "summary": "選模型與 GPU 前先呼叫。language／settings.language 是目前設定的轉錄語言（預設 auto 自動偵測）。讀 gpu.detected（有無 NVIDIA）、gpu.package_status（未下載／已安裝／損毀）、gpu.backend（Mac 為 metal，與建議文字的 Metal 一致；Windows 為 gpu 或 cpu）、gpu.offer、settings.model／accelerator／threads、auto_threads、recommended_model 與 advice。沒有 NVIDIA：選 small，直接轉錄；套件已安裝：直接轉錄；Mac：選 medium，會自動用 Metal。只有 NVIDIA 套件未安裝、下載中或損毀時才呼叫 open_settings（section=gpu），請使用者按亮起來的地方操作；調整模型或執行緒時可指定對應 section。",
+    {"name": "environment", "summary": "選模型與 GPU 前先呼叫。language／settings.language 是目前設定的轉錄語言（預設 auto 自動偵測）。讀 gpu.detected（有無 NVIDIA）、gpu.package_status（未下載／已安裝／損毀）、gpu.backend（Mac 為 metal，與建議文字的 Metal 一致；Windows 為 gpu 或 cpu；Linux 為 cpu）、gpu.offer、settings.model／accelerator／threads、auto_threads、recommended_model 與 advice。沒有 NVIDIA：選 small，直接轉錄；套件已安裝：直接轉錄；Mac：選 medium，會自動用 Metal；Linux：使用 CPU，不用開啟 GPU 設定頁。只有 NVIDIA 套件未安裝、下載中或損毀時才呼叫 open_settings（section=gpu），請使用者按亮起來的地方操作；調整模型或執行緒時可指定對應 section。",
      "required": {}, "optional": {}, "returns": ["settings", "language", "checks", "profiles", "gpu", "auto_threads", "recommended_model", "advice"],
      "read_only": True, "long_running": False, "cancellable": False, "handler": "environment"},
     {"name": "agent_connection", "summary": "唯讀檢查本機 MCP 安裝與最近連線，提供可複製的設定與指令；不透過 MCP。",

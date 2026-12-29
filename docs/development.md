@@ -21,7 +21,7 @@ Windows 與 Mac 瀏覽器也可從 repo 根目錄執行 `python3 -m src.web_ui`�
 在 Finder 雙擊根目錄的 **`開啟 Meeting Desk.command`**。第一次會以系統 Swift 編譯原生 App；後續直接啟動。需要 macOS 14+、Xcode Command Line Tools、Python 3.10+，以及原有 FFmpeg / whisper.cpp 環境，不需額外 Python GUI 套件。
 
 1. 從語音備忘錄拖出音檔，再拖進 App（或按「匯入音檔」選檔）。不必先放到 `Transcripts`。
-2. 確認會議名稱與錄音時間。工具保存原始音檔副本，來源不移動、不刪除；同名會議不覆寫。
+2. 確認會議名稱與錄音時間。工具保存原始音檔副本，來源不移動、不刪除；同一錄音檔即使改名或換時間也不會再建一場，同名會議也不覆寫。
 3. 按「轉錄並整理」。Meeting Desk 預設依硬體建議模型 + `auto` 自動偵測語言，輸出 TXT / SRT / JSON，再做 deterministic 預清洗。繁體校正留到 LLM 清洗，不改寫 raw ASR。
 4. 選「不用提示詞／只順一次（內建校字）」或自訂提示詞，按「清洗」。沒有自訂提示詞時會自動選內建選項。工具在會議資料根目錄的 `.llm_jobs/inbox` 建立小份 job JSON（路徑與 hash），並依 SRT 把長會議切成約 10 分鐘的核心區段。剪貼簿只放 job 路徑。沒有可解析的 SRT 會停止，不會把整份逐字稿貼進聊天。
 5. Agent 把清洗稿與 result JSON 寫入 `.llm_jobs/outbox` 後，按「匯入清洗稿」。工具核對 job、來源 hash 與輸出 hash。縮短超過 20% 會擋下，不會覆寫既有稿件。

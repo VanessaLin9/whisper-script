@@ -23,7 +23,7 @@ from pathlib import Path
 from src.common.cancellation import CancellationController, OperationCancelled
 from src.cuda_accelerator import selected_backend
 from src.desktop.service import AUDIO_EXTENSIONS, LANGUAGES, REPO, DesktopService, atomic_json, dispatch, read_json
-from src.platform_support import data_dir, is_frozen, is_windows
+from src.platform_support import data_dir, default_transcription_backend_label, is_frozen, is_windows
 
 _JOB_ID = re.compile(r"[A-Za-z0-9_-]{1,80}")
 _START_GRACE_SECONDS = 30.0
@@ -194,7 +194,7 @@ def _initial_backend(settings: dict) -> str:
     if is_windows():
         accelerator = settings.get("accelerator", "auto") if isinstance(settings, dict) else "auto"
         return "GPU（NVIDIA CUDA）" if selected_backend(accelerator) == "gpu" else "CPU"
-    return "Mac（Metal）"
+    return default_transcription_backend_label()
 
 
 def _reap(proc: subprocess.Popen) -> None:

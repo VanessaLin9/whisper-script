@@ -13,7 +13,7 @@ from urllib.request import Request, urlopen
 
 import ctypes
 
-from src.platform_support import data_dir, is_frozen, is_windows, subprocess_window_flags
+from src.platform_support import data_dir, is_frozen, is_macos, is_windows, subprocess_window_flags
 from src.cuda_accelerator import detect_nvidia, package_status, recommended_model
 
 REPO = Path(__file__).resolve().parents[2]
@@ -178,17 +178,22 @@ def open_settings(section: str = "gpu") -> dict:
         detected = detect_nvidia()
         status = package_status()
         model = recommended_model(windows=windows, detected=detected)
-        if not windows:
+        if windows:
+            if not detected:
+                reason = "no_nvidia"
+                message = "這台電腦沒有 NVIDIA 顯卡，不需要下載 GPU 加速套件，用 small 就好。"
+            elif status == "已安裝":
+                reason = "already_installed"
+                message = "GPU 加速套件已就緒，可以直接開始轉錄。"
+            else:
+                reason = None
+                message = ""
+        elif is_macos():
             reason = "macos_metal"
             message = "Mac 會自動使用 Metal，建議使用 medium 模型，不必下載 GPU 套件。"
-        elif not detected:
-            reason = "no_nvidia"
-            message = "這台電腦沒有 NVIDIA 顯卡，不需要下載 GPU 加速套件，用 small 就好。"
-        elif status == "已安裝":
-            reason = "already_installed"
-            message = "GPU 加速套件已就緒，可以直接開始轉錄。"
         else:
-            reason = None
+            reason = "linux_cpu"
+            message = "這台 Linux 電腦使用 CPU 轉錄，建議使用 medium 模型，不必下載 GPU 套件。"
         if reason:
             return {"ok": True, "opened": False, "focused": False, "skipped": True,
                     "reason": reason, "section": section,

@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from src.common import CancellationToken, OperationCancelled
-from src.platform_support import is_windows
+from src.platform_support import default_transcription_backend_label, is_windows
 
 from .artifacts import (
     assert_no_output_conflicts,
@@ -168,7 +168,7 @@ def transcribe(
         transcribe_started = time.monotonic()
         last_percent = -1
         cuda_seen = False
-        backend = "CPU" if is_windows() else "Mac（Metal）"
+        backend = default_transcription_backend_label()
         cuda_log_seen = lambda line: False
         if request.gpu_whisper_cli is not None and is_windows():
             from src.cuda_accelerator import cuda_log_seen, disable_gpu_for_session, safe_gpu_diagnostic
