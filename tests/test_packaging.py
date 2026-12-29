@@ -92,6 +92,36 @@ class PackagingTests(unittest.TestCase):
         self.assertNotIn('.buttonBorderShape(', highlight)
         self.assertNotIn('.scaleEffect(', highlight)
 
+    def test_mac_cleaned_import_keeps_job_and_file_actions_independent(self):
+        source = (Path(__file__).resolve().parents[1] / 'desktop' / 'MeetingDesk.swift').read_text(encoding='utf-8')
+        job_import = source.split('func importCleanJob() {', 1)[1].split('func importCleanedFile() {', 1)[0]
+        file_import = source.split('func importCleanedFile() {', 1)[1].split('func importNotes() {', 1)[0]
+        finish = source.split('func finishCleanedImport() {', 1)[1].split('func showCleanedImportFailure(', 1)[0]
+        detail = source.split('func detail(_ meeting: Meeting) -> some View {', 1)[1].split('func step(', 1)[0]
+        notes_format = source.split('private struct NotesFormatView:', 1)[1].split('private struct HandoffSheet:', 1)[0]
+
+        self.assertIn('["action": "import_job", "folder": selected]', job_import)
+        self.assertIn('failed: showCleanedImportFailure', job_import)
+        self.assertNotIn('NSOpenPanel', job_import)
+        self.assertNotIn('meeting?.cleaned', job_import)
+        self.assertIn('NSOpenPanel()', file_import)
+        self.assertIn('["action": "import_cleaned", "folder": selected, "path": url.path]', file_import)
+        self.assertIn('failed: showCleanedImportFailure', file_import)
+        self.assertNotIn('import_job', file_import)
+        self.assertNotIn('meeting?.cleaned', file_import)
+        self.assertIn('previewKind = "cleaned"', finish)
+        self.assertIn('refresh()', finish)
+        self.assertIn('Button("匯入清洗工作結果", action: desk.importCleanJob).disabled(!meeting.prepared)', detail)
+        self.assertIn('Button("從本機 TXT 匯入", action: desk.importCleanedFile).disabled(!meeting.prepared)', detail)
+        self.assertNotIn('meeting.cleaned ? "重新檢查清洗稿" : "匯入清洗稿"', detail)
+        self.assertIn('NextActionHighlight(active: !meeting.notes)', detail)
+        self.assertNotIn('NextActionHighlight(active: true)', detail)
+        self.assertIn('.onChange(of: name) {', notes_format)
+        self.assertIn('.onChange(of: desk.busy) {', notes_format)
+        self.assertNotIn('.onChange(of: name) { value in', notes_format)
+        self.assertNotIn('.onChange(of: desk.busy) { busy in', notes_format)
+        self.assertNotIn('onChange(of:perform:)', source)
+
     def test_mac_meeting_list_follows_disk_and_agent_entry_is_visible(self):
         source = (Path(__file__).resolve().parents[1] / 'desktop' / 'MeetingDesk.swift').read_text(encoding='utf-8')
         quiet = source.split('func launchQuiet(', 1)[1].split('func readPreview(', 1)[0]

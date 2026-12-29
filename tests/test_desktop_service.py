@@ -1446,6 +1446,38 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual(len(meetings), 1)
         self.assertTrue(os.path.samefile(meetings[0]["id"], folder))
 
+    def test_new_clean_job_can_import_outbox_after_cleaned_exists(self):
+        folder = self.prepared()
+        body = self.service.paths(folder)["prepared"].read_text(encoding="utf-8")
+        first = self.service.handoff(str(folder), "test")
+        first_text = body + "。第一版合成清洗"
+        self.write_outbox(first, first_text)
+        imported = self.service.import_job(str(folder))
+        self.assertTrue(imported["meeting"]["cleaned"])
+        self.assertEqual(imported["meeting"]["status"], "待檢查清洗稿")
+        original = self.service.paths(folder)["cleaned"]
+        self.assertEqual(original.read_text(encoding="utf-8"), first_text + "\n")
+
+        with self.assertRaisesRegex(ValueError, "已結束"):
+            self.service.import_job(str(folder))
+
+        second = self.service.handoff(str(folder), "test")
+        second_text = body + "。第二版合成清洗"
+        self.write_outbox(second, second_text)
+        again = self.service.import_job(str(folder))
+        self.assertTrue(again["meeting"]["cleaned"])
+        self.assertFalse(again["meeting"]["reviewed"])
+        self.assertEqual(again["meeting"]["status"], "待檢查清洗稿")
+        self.assertEqual(self.service.preview(str(folder), "cleaned")["text"], second_text + "\n")
+        self.assertEqual(original.read_text(encoding="utf-8"), first_text + "\n")
+        self.assertEqual(read_json(folder / "desktop_state.json")["quality"]["status"], "pending_review")
+
+        local = self.home / "manual-cleaned.txt"
+        local.write_text(body + "。本機合成清洗", encoding="utf-8")
+        manual = self.service.import_cleaned(str(folder), str(local))
+        self.assertEqual(manual["meeting"]["status"], "待檢查清洗稿")
+        self.assertEqual(self.service.preview(str(folder), "cleaned")["text"], body + "。本機合成清洗")
+
     def test_profile_or_output_mismatch_does_not_publish_cleaned(self):
         folder = self.prepared()
         packet = self.service.handoff(str(folder), "test")

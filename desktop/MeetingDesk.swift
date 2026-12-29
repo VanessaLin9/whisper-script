@@ -605,24 +605,30 @@ final class Desk: ObservableObject {
         NSPasteboard.general.clearContents()
         return NSPasteboard.general.setString(instruction, forType: .string)
     }
-    func importCleaned() {
+    func finishCleanedImport() {
+        previewKind = "cleaned"
+        notice = "清洗稿已匯入。下一步：對照預清洗稿，再按「已檢查，確認清洗稿」。"
+        refresh()
+    }
+    func showCleanedImportFailure(_ message: String) {
+        errorDetails = ""
+        error = message
+    }
+    func importCleanJob() {
         guard let selected = selected else { return }
-        if meeting?.cleaned != true {
-            call(["action": "import_job", "folder": selected]) { _ in
-                self.previewKind = "cleaned"
-                self.notice = "清洗稿已匯入。下一步：對照預清洗稿，再按「已檢查，確認清洗稿」。"
-                self.refresh()
-            }
-            return
+        call(["action": "import_job", "folder": selected], failed: showCleanedImportFailure) { _ in
+            self.finishCleanedImport()
         }
+    }
+    func importCleanedFile() {
+        guard let selected = selected else { return }
         let panel = NSOpenPanel()
-        panel.title = "匯入 LLM 回傳的完整清洗逐字稿"
+        panel.title = "選擇本機清洗稿 TXT"
         panel.allowedContentTypes = [.plainText]
+        panel.allowsMultipleSelection = false
         if panel.runModal() == .OK, let url = panel.url {
-            call(["action": "import_cleaned", "folder": selected, "path": url.path]) { _ in
-                self.previewKind = "cleaned"
-                self.notice = "清洗稿已匯入。下一步：對照預清洗稿，再按「已檢查，確認清洗稿」。"
-                self.refresh()
+            call(["action": "import_cleaned", "folder": selected, "path": url.path], failed: showCleanedImportFailure) { _ in
+                self.finishCleanedImport()
             }
         }
     }
@@ -693,12 +699,12 @@ private struct NotesFormatView: View {
         VStack(alignment: .leading, spacing: 14) {
             Text(draft.mode == "update" ? "編輯會議記錄格式" : "新增會議記錄格式").font(.title2.bold())
             TextField("格式名稱", text: $name)
-                .onChange(of: name) { value in
+                .onChange(of: name) {
                     guard draft.mode == "create", !keyEdited else { return }
                     generation += 1
                     let request = generation
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-                        syncKey(value, generation: request)
+                        syncKey(name, generation: request)
                     }
                 }
             Text("格式說明")
@@ -727,8 +733,8 @@ private struct NotesFormatView: View {
                 }.buttonStyle(.borderedProminent).disabled(desk.busy)
             }
         }
-        .onChange(of: desk.busy) { busy in
-            if !busy && draft.mode == "create" && !keyEdited && syncedGeneration != generation {
+        .onChange(of: desk.busy) {
+            if !desk.busy && draft.mode == "create" && !keyEdited && syncedGeneration != generation {
                 syncKey(name, generation: generation)
             }
         }
@@ -1090,8 +1096,11 @@ struct ContentView: View {
                 }.frame(maxWidth: 260)
                 Button("清洗") { desk.handoff() }.disabled(!meeting.prepared || desk.profile.isEmpty)
                     .modifier(NextActionHighlight(active: meeting.prepared && !meeting.cleaned && !meeting.cleanHandoff))
-                Button(meeting.cleaned ? "重新檢查清洗稿" : "匯入清洗稿", action: desk.importCleaned).disabled(!meeting.prepared)
-                    .modifier(NextActionHighlight(active: meeting.cleanHandoff && !meeting.cleaned))
+                Button("匯入清洗工作結果", action: desk.importCleanJob).disabled(!meeting.prepared)
+                    .modifier(NextActionHighlight(active: meeting.cleanHandoff))
+                    .help("從 AI 助理寫入的清洗工作結果匯入")
+                Button("從本機 TXT 匯入", action: desk.importCleanedFile).disabled(!meeting.prepared)
+                    .help("選擇本機已整理好的清洗稿 TXT")
                 Spacer(minLength: 0)
             }.disabled(desk.busy)
             if meeting.cleaned {
@@ -1127,7 +1136,7 @@ struct ContentView: View {
                                 }
                             }.frame(maxWidth: 310)
                             Button("準備會議記錄交接") { desk.handoff(summary: true) }
-                                .modifier(NextActionHighlight(active: true))
+                                .modifier(NextActionHighlight(active: !meeting.notes))
                             Button("匯入會議記錄") { desk.importNotes() }
                             Spacer(minLength: 0)
                         }
