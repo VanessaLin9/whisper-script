@@ -40,6 +40,10 @@ class ProgressEvent:
     stage: Stage
     status: ProgressStatus
     detail: str | None = None
+    # Optional numeric progress for UI consumers. Omit from serialized events
+    # when unset; do not fill null or 0 as a stand-in for "unknown".
+    percent: int | None = None
+    remaining_minutes: int | None = None
 
 
 ProgressCallback = Callable[[ProgressEvent], None]

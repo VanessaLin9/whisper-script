@@ -117,6 +117,15 @@ class DuplicateImportError(ValueError):
         super().__init__(f"這個錄音已經匯入過了（會議：{meeting['title']}），不會覆蓋原本的檔案。")
 
 
+def _transcription_progress_payload(event) -> dict:
+    payload = {"stage": event.stage.value, "status": event.status.value, "message": event.detail}
+    if event.percent is not None:
+        payload["percent"] = event.percent
+    if event.remaining_minutes is not None and event.remaining_minutes >= 1:
+        payload["remaining_minutes"] = event.remaining_minutes
+    return payload
+
+
 def public_error(exc: Exception) -> dict:
     result = {"error": str(exc)}
     if isinstance(exc, DuplicateImportError):
@@ -1061,8 +1070,7 @@ class DesktopService:
                         outputs=frozenset({ArtifactKind.TXT, ArtifactKind.SRT, ArtifactKind.JSON}),
                         gpu_whisper_cli=gpu_cli,
                         ), cancellation=cancellation,
-                            on_progress=lambda event: progress({"stage": event.stage.value, "status": event.status.value,
-                                                               "message": event.detail}))
+                            on_progress=lambda event: progress(_transcription_progress_payload(event)))
                     finally:
                         transcriptions_active(-1)
                     attempt["backend"] = result.backend
