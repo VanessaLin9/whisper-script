@@ -38,14 +38,26 @@ logger = logging.getLogger(__name__)
 _gpu_warmed = False
 
 
-def transcription_progress_detail(percent: int, elapsed_seconds: float, *, gpu: bool = False,
-                                  first_gpu_use: bool = True) -> str:
+def transcription_progress_snapshot(percent: int, elapsed_seconds: float, *, gpu: bool = False,
+                                    first_gpu_use: bool = True) -> tuple[str, int | None]:
+    """進度文字與 remaining_minutes 共用同一次計算（PR #58）。
+
+    GPU 暖機、0%、100% 或未滿估計門檻時不回傳剩餘分鐘，避免畫面與文字各算一次。
+    """
     detail = f"轉錄中 {percent}%"
     if gpu and first_gpu_use and (elapsed_seconds < 90 or percent < 50):
-        return detail + "，準備中；第一次使用 GPU 約需 1 分鐘暖機"
+        return detail + "，準備中；第一次使用 GPU 約需 1 分鐘暖機", None
+    remaining_minutes = None
     if 0 < percent < 100 and elapsed_seconds >= (30 if gpu else 1):
-        minutes = math.ceil(elapsed_seconds * (100 - percent) / percent / 60)
-        detail += f"，估計還要約 {minutes} 分鐘"
+        remaining_minutes = math.ceil(elapsed_seconds * (100 - percent) / percent / 60)
+        detail += f"，估計還要約 {remaining_minutes} 分鐘"
+    return detail, remaining_minutes
+
+
+def transcription_progress_detail(percent: int, elapsed_seconds: float, *, gpu: bool = False,
+                                  first_gpu_use: bool = True) -> str:
+    detail, _remaining_minutes = transcription_progress_snapshot(
+        percent, elapsed_seconds, gpu=gpu, first_gpu_use=first_gpu_use)
     return detail
 
 
@@ -54,10 +66,19 @@ def _emit(
     stage: Stage,
     status: ProgressStatus,
     detail: str | None = None,
+    *,
+    percent: int | None = None,
+    remaining_minutes: int | None = None,
 ) -> None:
     if callback is None:
         return
-    callback(ProgressEvent(stage=stage, status=status, detail=detail))
+    callback(ProgressEvent(
+        stage=stage,
+        status=status,
+        detail=detail,
+        percent=percent,
+        remaining_minutes=remaining_minutes,
+    ))
 
 
 def _utc_now() -> datetime:
@@ -182,10 +203,12 @@ def transcribe(
                 return
             last_percent = percent
             elapsed = time.monotonic() - transcribe_started
-            _emit(on_progress, Stage.TRANSCRIBE, ProgressStatus.PROGRESS,
-                  transcription_progress_detail(percent, elapsed,
-                                                gpu=request.gpu_whisper_cli is not None and is_windows(),
-                                                first_gpu_use=not _gpu_warmed))
+            detail, remaining_minutes = transcription_progress_snapshot(
+                percent, elapsed,
+                gpu=request.gpu_whisper_cli is not None and is_windows(),
+                first_gpu_use=not _gpu_warmed)
+            _emit(on_progress, Stage.TRANSCRIBE, ProgressStatus.PROGRESS, detail,
+                  percent=percent, remaining_minutes=remaining_minutes)
         base = output_base(request)
         if not is_windows():
             for kind in request.outputs:

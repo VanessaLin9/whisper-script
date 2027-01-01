@@ -40,6 +40,10 @@ class ProgressEvent:
     stage: Stage
     status: ProgressStatus
     detail: str | None = None
+    # 選用數字進度（PR #58）：percent 含 0／100；remaining_minutes 只在文字有估計時出現。
+    # 沒有值時保持 None，序列化時省略欄位，不要填 null 或 0。
+    percent: int | None = None
+    remaining_minutes: int | None = None
 
 
 ProgressCallback = Callable[[ProgressEvent], None]
