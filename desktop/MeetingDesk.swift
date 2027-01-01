@@ -932,7 +932,7 @@ struct ContentView: View {
         }
         .background(DeskTheme.sidebarGradient)
         .background(MeetingDeskWindowChrome())
-        .ignoresSafeArea(edges: .top)
+        .ignoresSafeArea(edges: .top) // 讓「Meeting Desk」與紅黃綠燈同一列，上方不留空白（PR #60）。
         .frame(minWidth: 1000, minHeight: 680)
         .tint(DeskTheme.primaryFill)
         .overlay {
@@ -1158,6 +1158,7 @@ struct ContentView: View {
         VStack(spacing: 0) {
             topBar(meeting: nil)
             if desk.busy {
+                // 首頁匯入後清單可能還沒出現新會議，進度與取消不能只放在操作列（PR #60）。
                 busyProgressBar
                     .padding(.horizontal, 22)
                     .padding(.bottom, 12)
@@ -1287,7 +1288,7 @@ struct ContentView: View {
                         .foregroundStyle(DeskTheme.secondaryText)
                         .padding(.vertical, 10)
                 }
-                .frame(maxWidth: 720)
+                .frame(maxWidth: 720) // 操作列與內文置中並限制寬度（PR #60）。
                 .frame(maxWidth: .infinity)
                 .padding(.horizontal, 22)
             }
@@ -1354,6 +1355,7 @@ struct ContentView: View {
         )
     }
     @ViewBuilder func actionBarMessage(_ meeting: Meeting) -> some View {
+        // 處理中要蓋過重新清洗，否則進度與「取消轉錄」會被藏起來（PR #60）。
         if desk.busy {
             Text(desk.processing ? desk.progress : "處理中…")
                 .font(.system(size: 12))
@@ -1540,6 +1542,7 @@ struct ContentView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
     var floatingNotices: some View {
+        // 通知對齊右側內容卡片，並顯示全文，避免截掉「下一步」（PR #60）。
         HStack(alignment: .bottom, spacing: 0) {
             Color.clear.frame(width: 242).allowsHitTesting(false)
             VStack(spacing: 8) {
@@ -1807,6 +1810,7 @@ struct ContentView: View {
                 .buttonStyle(DeskPrimaryButtonStyle())
                 .disabled(desk.busy)
         case .pendingNotes:
+            // 「內容已由你確認」只留進度旁那一個，這裡不再重複（PR #60）。
             HStack(spacing: 8) {
                 Button("準備會議記錄交接") { desk.handoff(summary: true) }
                     .buttonStyle(DeskPrimaryButtonStyle())
@@ -1835,6 +1839,7 @@ struct ContentView: View {
 
 private struct DeskPrimaryButtonStyle: ButtonStyle {
     var large = false
+    // 側欄「接上 AI 助理」要佔滿整列；fixedSize 會讓外層 maxWidth 失效（PR #60）。
     var fillsWidth = false
     @Environment(\.isEnabled) private var isEnabled
     func makeBody(configuration: Configuration) -> some View {
