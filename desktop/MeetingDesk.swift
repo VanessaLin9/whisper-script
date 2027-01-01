@@ -1855,12 +1855,14 @@ private struct WindowDragHandle: NSViewRepresentable {
     func makeNSView(context: Context) -> NSView { DragView() }
     func updateNSView(_ nsView: NSView, context: Context) {}
     final class DragView: NSView {
+        // 雙擊要能縮放；若在第一次 mouseDown 就 performDrag，第二次點擊會被吃掉（PR #60）。
         override func mouseDown(with event: NSEvent) {
             if event.clickCount == 2 {
                 window?.performZoom(nil)
-            } else {
-                window?.performDrag(with: event)
             }
+        }
+        override func mouseDragged(with event: NSEvent) {
+            window?.performDrag(with: event)
         }
     }
 }
