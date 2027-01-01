@@ -83,8 +83,8 @@ class PackagingTests(unittest.TestCase):
     def test_mac_next_action_outline_has_fixed_geometry(self):
         source = (Path(__file__).resolve().parents[1] / 'desktop' / 'MeetingDesk.swift').read_text(encoding='utf-8')
         highlight = source.split('private struct NextActionHighlight:', 1)[1]
-        self.assertEqual(source.count('.modifier(NextActionHighlight('), 6)
-        self.assertEqual(source.count('NextActionHighlight(prominent: true, fill: accent)'), 3)
+        self.assertEqual(source.count('.modifier(NextActionHighlight('), 8)
+        self.assertEqual(source.count('NextActionHighlight(prominent: true, fill: accent)'), 5)
         self.assertIn('.buttonStyle(NextActionButtonStyle(', highlight)
         self.assertIn('shape.fill(fill)', highlight)
         self.assertIn('shape.stroke(Color.orange, lineWidth: 3)', highlight)
@@ -107,6 +107,8 @@ class PackagingTests(unittest.TestCase):
         finish = source.split('func finishCleanedImport() {', 1)[1].split('func showCleanedImportFailure(', 1)[0]
         detail = source.split('func detail(_ meeting: Meeting) -> some View {', 1)[1].split('func step(', 1)[0]
         notes_format = source.split('private struct NotesFormatView:', 1)[1].split('private struct HandoffSheet:', 1)[0]
+        stage_actions = source.split('func meetingStageActions(_ meeting: Meeting) -> some View {', 1)[1].split('func step(', 1)[0]
+        overflow = source.split('func overflowNSMenu(_ meeting: Meeting) -> NSMenu {', 1)[1].split('func addMenuItem(', 1)[0]
 
         self.assertIn('["action": "import_job", "folder": selected]', job_import)
         self.assertIn('failed: showCleanedImportFailure', job_import)
@@ -119,11 +121,15 @@ class PackagingTests(unittest.TestCase):
         self.assertNotIn('meeting?.cleaned', file_import)
         self.assertIn('previewKind = "cleaned"', finish)
         self.assertIn('refresh()', finish)
-        self.assertIn('Button("匯入清洗工作結果", action: desk.importCleanJob).disabled(!meeting.prepared)', detail)
-        self.assertIn('Button("從本機 TXT 匯入", action: desk.importCleanedFile).disabled(!meeting.prepared)', detail)
+        self.assertIn('Button("匯入清洗工作結果", action: desk.importCleanJob)', stage_actions)
+        self.assertIn('addMenuItem(menu, "從本機 TXT 匯入"', overflow)
+        self.assertIn('addMenuItem(menu, "匯入清洗工作結果"', overflow)
         self.assertNotIn('meeting.cleaned ? "重新檢查清洗稿" : "匯入清洗稿"', detail)
-        self.assertIn('NextActionHighlight(active: !meeting.notes)', detail)
-        self.assertNotIn('NextActionHighlight(active: true)', detail)
+        self.assertIn('case .hasNotes:', stage_actions)
+        self.assertIn('Button("準備會議記錄交接") { desk.handoff(summary: true) }', stage_actions)
+        self.assertNotIn('NextActionHighlight(active: !meeting.notes)', source)
+        self.assertIn('case .pendingNotes:', stage_actions)
+        self.assertIn('NextActionHighlight(active: true)', stage_actions)
         self.assertIn('.onChange(of: name) {', notes_format)
         self.assertIn('.onChange(of: desk.busy) {', notes_format)
         self.assertNotIn('.onChange(of: name) { value in', notes_format)

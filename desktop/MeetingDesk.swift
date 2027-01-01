@@ -102,6 +102,28 @@ struct Meeting: Identifiable {
     }
 }
 
+enum MeetingActionStage: String {
+    case organize
+    case pendingTranscription
+    case pendingPrepare
+    case pendingClean
+    case waitingCleanImport
+    case pendingReview
+    case pendingNotes
+    case hasNotes
+}
+
+/// 階段只看結構化旗標，不解析 status；失敗、取消或處理中會覆寫 status 文字（PR #59）。
+/// needsOrganization 優先於後續旗標，只顯示整理畫面。
+func meetingActionStage(_ meeting: Meeting) -> MeetingActionStage {
+    if meeting.needsOrganization { return .organize }
+    if !meeting.prepared { return meeting.raw ? .pendingPrepare : .pendingTranscription }
+    if !meeting.cleaned { return meeting.cleanHandoff ? .waitingCleanImport : .pendingClean }
+    if !meeting.reviewed { return .pendingReview }
+    if !meeting.notes { return .pendingNotes }
+    return .hasNotes
+}
+
 struct SubtitleCue: Identifiable {
     let id: Int
     let number: String
@@ -809,6 +831,7 @@ struct ContentView: View {
     @State private var showRetranscribe = false
     @State private var retranscribeMessage = ""
     @State private var showDelete = false
+    @State private var overflowMenuStore = OverflowMenuStore()
     private let accent = Color(nsColor: NSColor(name: nil) { appearance in
         if appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua {
             return NSColor(red: 0.40, green: 0.77, blue: 0.66, alpha: 1)
@@ -1047,13 +1070,20 @@ struct ContentView: View {
                 }
                 Spacer()
                 Button(action: desk.reveal) { Label("資料夾", systemImage: "folder") }
-                Button("刪除會議", role: .destructive) { showDelete = true }.disabled(desk.busy)
+                meetingOverflowMenu(meeting)
             }
             if meeting.needsOrganization {
                 VStack(alignment: .leading, spacing: 12) {
                     Text(meeting.organizationMessage).font(.system(size: 14)).textSelection(.enabled)
-                    ForEach(meeting.rawCandidates, id: \.self) { filename in
-                        Button("處理「\(filename)」") { desk.selectRaw(filename) }.disabled(desk.busy)
+                    if meeting.rawCandidates.count == 1, let filename = meeting.rawCandidates.first {
+                        // 只有一份候選時才突出；多份時不預設其中一份（PR #59）。
+                        Button("處理「\(filename)」") { desk.selectRaw(filename) }
+                            .modifier(NextActionHighlight(prominent: true, fill: accent))
+                            .disabled(desk.busy)
+                    } else {
+                        ForEach(meeting.rawCandidates, id: \.self) { filename in
+                            Button("處理「\(filename)」") { desk.selectRaw(filename) }.disabled(desk.busy)
+                        }
                     }
                     if meeting.rawCandidates.count > 1 {
                         Text("拆成兩場：請在 Finder 建立另一個會議資料夾，把另一份逐字稿及同名的字幕、音訊移入。請先確認每份檔案的對應關係；Meeting Desk 不會自動搬移或刪除檔案。")
@@ -1074,74 +1104,7 @@ struct ContentView: View {
             }.padding(15).background(Color(nsColor: .controlBackgroundColor)).cornerRadius(12)
             nextAction(!meeting.prepared ? "轉錄並整理，產生 TXT／SRT" : meeting.cleaned && !meeting.reviewed ? "對照清洗稿並確認" : meeting.reviewed ? meeting.nextStep : desk.agentConnection["status"] as? String != "已接上" ? "按左側「接上 AI 助理」，才能請助理清洗" : meeting.cleanHandoff ? "把剪貼簿裡的指令貼給你的 AI 助理，完成後匯入清洗稿" : "按清洗交給 AI 助理；也可直接使用 TXT／SRT")
             if !meeting.error.isEmpty { Text(meeting.error).font(.system(size: 12)).foregroundStyle(.red).textSelection(.enabled) }
-            HStack(spacing: 10) {
-                if !meeting.prepared {
-                    Button(meeting.raw ? "整理逐字稿" : "轉錄並整理") { desk.run() }
-                        .modifier(NextActionHighlight(prominent: true, fill: accent))
-                }
-                if meeting.raw {
-                    Button("用目前模型重新轉錄") {
-                        desk.call(["action": "retranscribe_warning", "folder": meeting.id]) { value in
-                            retranscribeMessage = value["message"] as? String ?? "會備份舊稿後重新轉錄。"
-                            showRetranscribe = true
-                        }
-                    }
-                }
-                Picker("清洗選項", selection: $desk.profile) {
-                    Text(desk.profiles.isEmpty ? "尚未設定提示詞" : "選擇提示詞").tag("")
-                    ForEach(desk.profiles.indices, id: \.self) { i in
-                        Text(desk.profiles[i]["label"] as? String ?? "").tag(desk.profiles[i]["key"] as? String ?? "")
-                    }
-                }.frame(maxWidth: 260)
-                Button("清洗") { desk.handoff() }.disabled(!meeting.prepared || desk.profile.isEmpty)
-                    .modifier(NextActionHighlight(active: meeting.prepared && !meeting.cleaned && !meeting.cleanHandoff))
-                Button("匯入清洗工作結果", action: desk.importCleanJob).disabled(!meeting.prepared)
-                    .modifier(NextActionHighlight(active: meeting.cleanHandoff))
-                    .help("從 AI 助理寫入的清洗工作結果匯入")
-                Button("從本機 TXT 匯入", action: desk.importCleanedFile).disabled(!meeting.prepared)
-                    .help("選擇本機已整理好的清洗稿 TXT")
-                Spacer(minLength: 0)
-            }.disabled(desk.busy)
-            if meeting.cleaned {
-                HStack {
-                    if !meeting.reviewed {
-                        Button("已檢查，確認清洗稿") { desk.showReview = true }
-                            .modifier(NextActionHighlight(prominent: true, fill: accent))
-                    } else {
-                        Label("內容已由你確認", systemImage: "checkmark.seal.fill").foregroundStyle(accent)
-                        Spacer()
-                    }
-                }.font(.system(size: 12)).disabled(desk.busy)
-                if meeting.reviewed {
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack {
-                            Picker("會議記錄格式", selection: $desk.notesFormat) {
-                                ForEach(desk.notesFormats.indices, id: \.self) { i in
-                                    Text(desk.notesFormats[i]["label"] as? String ?? "").tag(desk.notesFormats[i]["key"] as? String ?? "")
-                                }
-                            }.frame(maxWidth: 310)
-                            Button("新增／編輯") { desk.editNotesFormat() }
-                            Button("刪除自訂") { desk.deleteNotesFormat() }
-                                .disabled(desk.notesFormats.first(where: { ($0["key"] as? String) == desk.notesFormat })?["built_in"] as? Bool != false)
-                            Spacer(minLength: 0)
-                        }
-                        HStack {
-                            Picker("背景提示詞（選用）", selection: $desk.notesProfile) {
-                                Text("不使用").tag("")
-                                ForEach(desk.profiles.indices, id: \.self) { i in
-                                    if (desk.profiles[i]["key"] as? String) != "builtin-proofread" && (desk.profiles[i]["available"] as? Bool) == true {
-                                        Text(desk.profiles[i]["label"] as? String ?? "").tag(desk.profiles[i]["key"] as? String ?? "")
-                                    }
-                                }
-                            }.frame(maxWidth: 310)
-                            Button("準備會議記錄交接") { desk.handoff(summary: true) }
-                                .modifier(NextActionHighlight(active: !meeting.notes))
-                            Button("匯入會議記錄") { desk.importNotes() }
-                            Spacer(minLength: 0)
-                        }
-                    }.font(.system(size: 12)).disabled(desk.busy)
-                }
-            }
+            meetingStageActions(meeting)
             HStack {
                 Picker("預覽", selection: $desk.previewKind) {
                     Text("原始稿").tag("raw")
@@ -1173,6 +1136,235 @@ struct ContentView: View {
                 .font(.system(size: 10)).foregroundStyle(.secondary)
             }
         }.padding(26)
+    }
+    func requestRetranscribe(_ meeting: Meeting) {
+        desk.call(["action": "retranscribe_warning", "folder": meeting.id]) { value in
+            retranscribeMessage = value["message"] as? String ?? "會備份舊稿後重新轉錄。"
+            showRetranscribe = true
+        }
+    }
+    var selectedNotesFormatIsCustom: Bool {
+        desk.notesFormats.first(where: { ($0["key"] as? String) == desk.notesFormat })?["built_in"] as? Bool == false
+    }
+    func cleanProfilePicker() -> some View {
+        Picker("清洗選項", selection: $desk.profile) {
+            Text(desk.profiles.isEmpty ? "尚未設定提示詞" : "選擇提示詞").tag("")
+            ForEach(desk.profiles.indices, id: \.self) { i in
+                Text(desk.profiles[i]["label"] as? String ?? "").tag(desk.profiles[i]["key"] as? String ?? "")
+            }
+        }.frame(maxWidth: 260)
+    }
+    func notesFormatPicker() -> some View {
+        Picker("會議記錄格式", selection: $desk.notesFormat) {
+            ForEach(desk.notesFormats.indices, id: \.self) { i in
+                Text(desk.notesFormats[i]["label"] as? String ?? "").tag(desk.notesFormats[i]["key"] as? String ?? "")
+            }
+        }.frame(maxWidth: 310)
+    }
+    func notesProfilePicker() -> some View {
+        Picker("背景提示詞（選用）", selection: $desk.notesProfile) {
+            Text("不使用").tag("")
+            ForEach(desk.profiles.indices, id: \.self) { i in
+                if (desk.profiles[i]["key"] as? String) != "builtin-proofread" && (desk.profiles[i]["available"] as? Bool) == true {
+                    Text(desk.profiles[i]["label"] as? String ?? "").tag(desk.profiles[i]["key"] as? String ?? "")
+                }
+            }
+        }.frame(maxWidth: 310)
+    }
+    func meetingOverflowMenu(_ meeting: Meeting) -> some View {
+        OverflowMenuButton(store: overflowMenuStore) {
+            overflowNSMenu(meeting)
+        }
+        .frame(width: 28, height: 22)
+        .help("更多操作")
+        .accessibilityLabel("更多操作")
+    }
+    func overflowNSMenu(_ meeting: Meeting) -> NSMenu {
+        // 這個階段用不到的操作仍要找得到；刪除會議固定在最下方並用分隔線隔開（PR #59）。
+        overflowMenuStore.targets.removeAll()
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        let stage = meetingActionStage(meeting)
+        if stage != .organize {
+            if meeting.raw {
+                addMenuItem(menu, "用目前模型重新轉錄", enabled: !desk.busy) { requestRetranscribe(meeting) }
+            }
+            switch stage {
+            case .pendingTranscription, .pendingPrepare:
+                addCleanProfileSubmenu(menu)
+                addMenuItem(menu, "清洗", enabled: meeting.prepared && !desk.profile.isEmpty && !desk.busy) { desk.handoff() }
+                addMenuItem(menu, "匯入清洗工作結果", enabled: meeting.prepared && !desk.busy, help: "從 AI 助理寫入的清洗工作結果匯入") { desk.importCleanJob() }
+                addMenuItem(menu, "從本機 TXT 匯入", enabled: meeting.prepared && !desk.busy, help: "選擇本機已整理好的清洗稿 TXT") { desk.importCleanedFile() }
+            case .pendingClean:
+                addMenuItem(menu, "匯入清洗工作結果", enabled: meeting.prepared && !desk.busy, help: "從 AI 助理寫入的清洗工作結果匯入") { desk.importCleanJob() }
+                addMenuItem(menu, "從本機 TXT 匯入", enabled: meeting.prepared && !desk.busy, help: "選擇本機已整理好的清洗稿 TXT") { desk.importCleanedFile() }
+            case .waitingCleanImport:
+                addCleanProfileSubmenu(menu)
+                addMenuItem(menu, "清洗", enabled: meeting.prepared && !desk.profile.isEmpty && !desk.busy) { desk.handoff() }
+                addMenuItem(menu, "從本機 TXT 匯入", enabled: meeting.prepared && !desk.busy, help: "選擇本機已整理好的清洗稿 TXT") { desk.importCleanedFile() }
+            case .pendingReview:
+                addCleanProfileSubmenu(menu)
+                addMenuItem(menu, "清洗", enabled: meeting.prepared && !desk.profile.isEmpty && !desk.busy) { desk.handoff() }
+                addMenuItem(menu, "匯入清洗工作結果", enabled: meeting.prepared && !desk.busy, help: "從 AI 助理寫入的清洗工作結果匯入") { desk.importCleanJob() }
+                addMenuItem(menu, "從本機 TXT 匯入", enabled: meeting.prepared && !desk.busy, help: "選擇本機已整理好的清洗稿 TXT") { desk.importCleanedFile() }
+            case .pendingNotes:
+                addMenuItem(menu, "清洗", enabled: meeting.prepared && !desk.profile.isEmpty && !desk.busy) { desk.handoff() }
+                addMenuItem(menu, "匯入清洗工作結果", enabled: meeting.prepared && !desk.busy, help: "從 AI 助理寫入的清洗工作結果匯入") { desk.importCleanJob() }
+                addMenuItem(menu, "從本機 TXT 匯入", enabled: meeting.prepared && !desk.busy, help: "選擇本機已整理好的清洗稿 TXT") { desk.importCleanedFile() }
+                addCleanProfileSubmenu(menu)
+                addMenuItem(menu, "新增／編輯", enabled: !desk.busy) { desk.editNotesFormat() }
+                addMenuItem(menu, "刪除自訂", enabled: selectedNotesFormatIsCustom && !desk.busy) { desk.deleteNotesFormat() }
+            case .hasNotes:
+                addMenuItem(menu, "清洗", enabled: meeting.prepared && !desk.profile.isEmpty && !desk.busy) { desk.handoff() }
+                addMenuItem(menu, "匯入清洗工作結果", enabled: meeting.prepared && !desk.busy, help: "從 AI 助理寫入的清洗工作結果匯入") { desk.importCleanJob() }
+                addMenuItem(menu, "從本機 TXT 匯入", enabled: meeting.prepared && !desk.busy, help: "選擇本機已整理好的清洗稿 TXT") { desk.importCleanedFile() }
+                addCleanProfileSubmenu(menu)
+                addNotesFormatSubmenu(menu)
+                addNotesProfileSubmenu(menu)
+                addMenuItem(menu, "新增／編輯", enabled: !desk.busy) { desk.editNotesFormat() }
+                addMenuItem(menu, "刪除自訂", enabled: selectedNotesFormatIsCustom && !desk.busy) { desk.deleteNotesFormat() }
+                addMenuItem(menu, "匯入會議記錄", enabled: !desk.busy) { desk.importNotes() }
+            case .organize:
+                break
+            }
+        }
+        menu.addItem(.separator())
+        addMenuItem(menu, "刪除會議", enabled: !desk.busy, destructive: true) { showDelete = true }
+        return menu
+    }
+    func addMenuItem(_ menu: NSMenu, _ title: String, enabled: Bool, help: String = "", destructive: Bool = false, action: @escaping () -> Void) {
+        let target = MenuActionTarget(action)
+        overflowMenuStore.targets.append(target)
+        let item = NSMenuItem(title: title, action: #selector(MenuActionTarget.invoke(_:)), keyEquivalent: "")
+        item.target = target
+        item.isEnabled = enabled
+        item.toolTip = help.isEmpty ? nil : help
+        if destructive {
+            // macOS 14 選單用 attributedTitle 顯示紅色，同時保留原本的「刪除會議」名稱（PR #59）。
+            item.attributedTitle = NSAttributedString(string: title, attributes: [
+                .foregroundColor: NSColor.systemRed,
+                .font: NSFont.menuFont(ofSize: 0),
+            ])
+        }
+        menu.addItem(item)
+    }
+    func addSubmenuItem(_ menu: NSMenu, _ title: String, selected: Bool, enabled: Bool, action: @escaping () -> Void) {
+        let target = MenuActionTarget(action)
+        overflowMenuStore.targets.append(target)
+        let item = NSMenuItem(title: title, action: #selector(MenuActionTarget.invoke(_:)), keyEquivalent: "")
+        item.target = target
+        item.isEnabled = enabled
+        item.state = selected ? .on : .off
+        menu.addItem(item)
+    }
+    func addCleanProfileSubmenu(_ menu: NSMenu) {
+        let submenu = NSMenu()
+        submenu.autoenablesItems = false
+        addSubmenuItem(submenu, desk.profiles.isEmpty ? "尚未設定提示詞" : "選擇提示詞", selected: desk.profile.isEmpty, enabled: !desk.busy) {
+            desk.profile = ""
+        }
+        for profile in desk.profiles {
+            let key = profile["key"] as? String ?? ""
+            addSubmenuItem(submenu, profile["label"] as? String ?? "", selected: desk.profile == key, enabled: !desk.busy) {
+                desk.profile = key
+            }
+        }
+        let item = NSMenuItem(title: "清洗選項", action: nil, keyEquivalent: "")
+        item.submenu = submenu
+        item.isEnabled = !desk.busy
+        menu.addItem(item)
+    }
+    func addNotesFormatSubmenu(_ menu: NSMenu) {
+        let submenu = NSMenu()
+        submenu.autoenablesItems = false
+        for format in desk.notesFormats {
+            let key = format["key"] as? String ?? ""
+            addSubmenuItem(submenu, format["label"] as? String ?? "", selected: desk.notesFormat == key, enabled: !desk.busy) {
+                desk.notesFormat = key
+            }
+        }
+        let item = NSMenuItem(title: "會議記錄格式", action: nil, keyEquivalent: "")
+        item.submenu = submenu
+        item.isEnabled = !desk.busy
+        menu.addItem(item)
+    }
+    func addNotesProfileSubmenu(_ menu: NSMenu) {
+        let submenu = NSMenu()
+        submenu.autoenablesItems = false
+        addSubmenuItem(submenu, "不使用", selected: desk.notesProfile.isEmpty, enabled: !desk.busy) {
+            desk.notesProfile = ""
+        }
+        for profile in desk.profiles where (profile["key"] as? String) != "builtin-proofread" && (profile["available"] as? Bool) == true {
+            let key = profile["key"] as? String ?? ""
+            addSubmenuItem(submenu, profile["label"] as? String ?? "", selected: desk.notesProfile == key, enabled: !desk.busy) {
+                desk.notesProfile = key
+            }
+        }
+        let item = NSMenuItem(title: "背景提示詞（選用）", action: nil, keyEquivalent: "")
+        item.submenu = submenu
+        item.isEnabled = !desk.busy
+        menu.addItem(item)
+    }
+    @ViewBuilder func meetingStageActions(_ meeting: Meeting) -> some View {
+        switch meetingActionStage(meeting) {
+        case .organize:
+            EmptyView()
+        case .pendingTranscription:
+            HStack(spacing: 10) {
+                Button("轉錄並整理") { desk.run() }
+                    .modifier(NextActionHighlight(prominent: true, fill: accent))
+                Spacer(minLength: 0)
+            }.disabled(desk.busy)
+        case .pendingPrepare:
+            HStack(spacing: 10) {
+                Button("整理逐字稿") { desk.run() }
+                    .modifier(NextActionHighlight(prominent: true, fill: accent))
+                Spacer(minLength: 0)
+            }.disabled(desk.busy)
+        case .pendingClean:
+            HStack(spacing: 10) {
+                cleanProfilePicker()
+                Button("清洗") { desk.handoff() }
+                    .disabled(!meeting.prepared || desk.profile.isEmpty)
+                    .modifier(NextActionHighlight(active: true))
+                Spacer(minLength: 0)
+            }.disabled(desk.busy)
+        case .waitingCleanImport:
+            HStack(spacing: 10) {
+                Button("匯入清洗工作結果", action: desk.importCleanJob)
+                    .disabled(!meeting.prepared)
+                    .modifier(NextActionHighlight(active: true))
+                    .help("從 AI 助理寫入的清洗工作結果匯入")
+                Spacer(minLength: 0)
+            }.disabled(desk.busy)
+        case .pendingReview:
+            HStack {
+                Button("已檢查，確認清洗稿") { desk.showReview = true }
+                    .modifier(NextActionHighlight(prominent: true, fill: accent))
+                Spacer(minLength: 0)
+            }.font(.system(size: 12)).disabled(desk.busy)
+        case .pendingNotes:
+            VStack(alignment: .leading, spacing: 8) {
+                Label("內容已由你確認", systemImage: "checkmark.seal.fill").foregroundStyle(accent)
+                HStack {
+                    notesFormatPicker()
+                    Spacer(minLength: 0)
+                }
+                HStack {
+                    notesProfilePicker()
+                    Button("準備會議記錄交接") { desk.handoff(summary: true) }
+                        .modifier(NextActionHighlight(active: true))
+                    Button("匯入會議記錄") { desk.importNotes() }
+                    Spacer(minLength: 0)
+                }
+            }.font(.system(size: 12)).disabled(desk.busy)
+        case .hasNotes:
+            // 已有會議記錄後「準備會議記錄交接」改為一般按鈕，不可再高亮（PR #59）。
+            VStack(alignment: .leading, spacing: 8) {
+                Label("內容已由你確認", systemImage: "checkmark.seal.fill").foregroundStyle(accent)
+                Button("準備會議記錄交接") { desk.handoff(summary: true) }
+            }.font(.system(size: 12)).disabled(desk.busy)
+        }
     }
     func step(_ number: String, _ label: String, _ complete: Bool) -> some View {
         HStack(spacing: 8) {
@@ -1533,6 +1725,55 @@ struct MeetingDeskApp: App {
     }
 }
 #endif
+
+private final class OverflowMenuStore: ObservableObject {
+    var targets: [MenuActionTarget] = []
+}
+
+private final class MenuActionTarget: NSObject {
+    let handler: () -> Void
+    init(_ handler: @escaping () -> Void) { self.handler = handler }
+    @objc func invoke(_ sender: Any?) { handler() }
+}
+
+private struct OverflowMenuButton: NSViewRepresentable {
+    // SwiftUI Menu 的 AX 名稱會停在「更多」；改用 NSButton 才能標成「更多操作」（PR #59）。
+    let store: OverflowMenuStore
+    let buildMenu: () -> NSMenu
+    func makeCoordinator() -> Coordinator { Coordinator(store: store, buildMenu: buildMenu) }
+    func makeNSView(context: Context) -> NSButton {
+        let image = NSImage(systemSymbolName: "ellipsis.circle", accessibilityDescription: "更多操作") ?? NSImage()
+        let button = NSButton(image: image, target: context.coordinator, action: #selector(Coordinator.showMenu(_:)))
+        button.bezelStyle = .inline
+        button.isBordered = false
+        button.imagePosition = .imageOnly
+        button.setButtonType(.momentaryChange)
+        button.setAccessibilityLabel("更多操作")
+        button.setAccessibilityTitle("更多操作")
+        button.setAccessibilityRole(.menuButton)
+        button.toolTip = "更多操作"
+        return button
+    }
+    func updateNSView(_ button: NSButton, context: Context) {
+        context.coordinator.store = store
+        context.coordinator.buildMenu = buildMenu
+        button.setAccessibilityLabel("更多操作")
+        button.setAccessibilityTitle("更多操作")
+        button.toolTip = "更多操作"
+    }
+    final class Coordinator: NSObject {
+        var store: OverflowMenuStore
+        var buildMenu: () -> NSMenu
+        init(store: OverflowMenuStore, buildMenu: @escaping () -> NSMenu) {
+            self.store = store
+            self.buildMenu = buildMenu
+        }
+        @objc func showMenu(_ sender: NSButton) {
+            let menu = buildMenu()
+            menu.popUp(positioning: nil, at: NSPoint(x: 0, y: sender.bounds.height + 2), in: sender)
+        }
+    }
+}
 
 private struct NextActionHighlight: ViewModifier {
     var active = true

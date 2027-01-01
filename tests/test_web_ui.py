@@ -904,7 +904,11 @@ assert.equal(choose([{key:'disabled', available:false}]), '');
         self.assertIn("$('handoffNotes').hidden=!m.reviewed", actions)
         self.assertIn("name==='review'?data.next_step:success", source)
         swift = (Path(__file__).resolve().parents[1] / 'desktop' / 'MeetingDesk.swift').read_text(encoding='utf-8')
-        self.assertIn('NextActionHighlight(active: !meeting.notes)', swift)
+        stage_actions = swift.split('func meetingStageActions(_ meeting: Meeting) -> some View {', 1)[1].split('func step(', 1)[0]
+        has_notes = stage_actions.split('case .hasNotes:', 1)[1]
+        pending_notes = stage_actions.split('case .pendingNotes:', 1)[1].split('case .hasNotes:', 1)[0]
+        self.assertIn('NextActionHighlight(active: true)', pending_notes)
+        self.assertNotIn('NextActionHighlight', has_notes)
 
     def test_notes_handoff_highlight_clears_after_notes_exist(self):
         node = shutil.which('node')
