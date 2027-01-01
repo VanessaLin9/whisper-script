@@ -49,3 +49,14 @@ PYTHONPATH="$ROOT" python3 tests/test_cuda_accelerator.py -v
 bash tests/test_recorder_audio.sh
 bash tests/test_shell_workflows.sh
 bash tests/test_transcribe_english_wrapper.sh
+if [ "$(uname -s)" = "Darwin" ]; then
+    echo "Checking Mac meeting action stages..."
+    STAGE_BIN="$ROOT/.local/desktop-stage-actions"
+    mkdir -p "$ROOT/.local/swift-cache"
+    xcrun swiftc -parse-as-library -swift-version 5 -D DESKTOP_UI_TEST \
+      -target "$(uname -m)-apple-macosx14.0" \
+      -module-cache-path "$ROOT/.local/swift-cache" \
+      "$ROOT/desktop/MeetingDesk.swift" "$ROOT/tests/desktop_stage_actions.swift" \
+      -o "$STAGE_BIN"
+    "$STAGE_BIN"
+fi
