@@ -142,7 +142,7 @@ func deskAdaptiveColor(light: UInt32, dark: UInt32, lightAlpha: CGFloat = 1, dar
     })
 }
 
-/// 灰藍配色集中在這裡，淺色與深色成對定義，後續批次直接取用（本單新版版面）。
+/// 灰藍配色集中在這裡，淺色與深色成對定義，後續批次直接取用（PR #60）。
 enum DeskTheme {
     static let card = deskAdaptiveColor(light: 0xFDFEFE, dark: 0x1C2029)
     static let sidebarTop = deskAdaptiveColor(light: 0xEAEFF4, dark: 0x202530)
@@ -386,6 +386,7 @@ final class Desk: ObservableObject {
             && (agentConnection["status"] as? String) != "已接上"
     }
     func dismissAgentHint() {
+        // 關閉底部「還沒接上 AI 助理」提示後要記住，下次開啟不再出現（PR #60）。
         agentHintDismissed = true
         UserDefaults.standard.set(true, forKey: "MeetingDesk.agentHintDismissed")
     }
@@ -1327,7 +1328,7 @@ struct ContentView: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
-        .frame(maxWidth: .infinity, minHeight: 68, alignment: .leading)
+        .frame(maxWidth: .infinity, minHeight: 68, alignment: .leading) // 待清洗說明會折行，固定最小高度避免切換階段時內容跳動（PR #60）。
         .background(DeskTheme.actionBar)
         .background(.ultraThinMaterial)
         .clipShape(RoundedRectangle(cornerRadius: meetingActionStage(meeting) == .pendingNotes && !recleaning ? 16 : 22, style: .continuous))
@@ -1463,6 +1464,7 @@ struct ContentView: View {
                     .font(.system(size: 22, weight: .semibold))
                     .foregroundStyle(DeskTheme.text)
                 if desk.previewKind == "srt", !desk.previewCues.isEmpty {
+                    // 時間軸直接用既有 previewCues，不再解析一次 SRT（PR #60）。
                     VStack(alignment: .leading, spacing: 10) {
                         ForEach(desk.previewCues) { cue in
                             HStack(alignment: .top, spacing: 16) {
@@ -1649,6 +1651,7 @@ struct ContentView: View {
         return menu
     }
     func beginReclean() {
+        // 從「⋯」進入重新清洗只換操作列；按「清洗」才建立工作，取消則回到原階段（PR #60）。
         recleaning = true
     }
     func addMenuItem(_ menu: NSMenu, _ title: String, enabled: Bool, help: String = "", destructive: Bool = false, action: @escaping () -> Void) {
@@ -1660,7 +1663,7 @@ struct ContentView: View {
         item.toolTip = help.isEmpty ? nil : help
         if destructive && enabled {
             // macOS 14 選單用 attributedTitle 顯示紅色，同時保留原本的「刪除會議」名稱（PR #59）。
-            // 停用時改回系統灰色，避免深色模式仍看到淡紅（本單新版版面）。
+            // 停用時不要套 attributedTitle，否則深色模式仍會看到淡紅（PR #60）。
             item.attributedTitle = NSAttributedString(string: title, attributes: [
                 .foregroundColor: NSColor.systemRed,
                 .font: NSFont.menuFont(ofSize: 0),
@@ -1745,7 +1748,7 @@ struct ContentView: View {
                         .disabled(!meeting.prepared || desk.profile.isEmpty || desk.busy)
                         .buttonStyle(DeskPrimaryButtonStyle())
                 } else {
-                    // 未接上 AI 助理時改突出「接上 AI 助理」，「清洗」仍可按（本單已確認做法）。
+                    // 未接上 AI 助理時改突出「接上 AI 助理」，「清洗」仍可按，不新增必須先接上的限制（PR #60）。
                     Button("清洗") { desk.handoff() }
                         .disabled(!meeting.prepared || desk.profile.isEmpty || desk.busy)
                         .buttonStyle(DeskSecondaryButtonStyle())
@@ -2204,7 +2207,7 @@ struct MeetingDeskApp: App {
                 }
                 .onOpenURL { desk.inspect($0) }
         }.defaultSize(width: 1180, height: 790)
-        .windowStyle(.hiddenTitleBar)
+        .windowStyle(.hiddenTitleBar) // 讓紅黃綠燈與側欄「Meeting Desk」同一列，內容延伸到標題列（PR #60）。
         .commands {
             CommandGroup(replacing: .newItem) { Button("匯入音檔…", action: desk.chooseAudio).keyboardShortcut("o").disabled(desk.busy) }
             CommandGroup(replacing: .appSettings) { Button("設定…") { desk.showSettings = true }.keyboardShortcut(",").disabled(desk.busy) }
