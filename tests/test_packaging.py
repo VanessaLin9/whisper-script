@@ -35,15 +35,15 @@ class PackagingTests(unittest.TestCase):
         quiet = source.split('func loadPreviewQuietly() {', 1)[1].split('func launchQuiet(', 1)[0]
         imported = source.split('func importNotes() {', 1)[1].split('func approve()', 1)[0]
         selection = source.split('.onChange(of: desk.selected) {', 1)[1].split('.onChange(of: desk.notesFormat)', 1)[0]
-        picker = source.split('Picker("預覽", selection: $desk.previewKind) {', 1)[1].split('}.pickerStyle(.segmented)', 1)[0]
+        picker = source.split('func previewTabs(_ meeting: Meeting) -> some View {', 1)[1].split('func previewTab(', 1)[0]
 
         self.assertIn('notes = value["notes"] as? Bool ?? false', meeting)
         priorities = [meeting.index(f'if {kind} {{ return "{kind}" }}') for kind in ('notes', 'corrected', 'prepared', 'raw')]
         self.assertEqual(priorities, sorted(priorities))
         self.assertIn('desk.previewKind = desk.meeting?.preferredPreviewKind ?? "prepared"', selection)
-        self.assertLess(picker.index('Text("清洗稿")'), picker.index('Text("會議記錄").tag("notes")'))
-        self.assertLess(picker.index('Text("會議記錄").tag("notes")'), picker.index('Text("時間軸")'))
-        self.assertIn('.disabled(!meeting.notes)', picker)
+        self.assertLess(picker.index('previewTab("清洗稿", "cleaned")'), picker.index('previewTab("會議記錄", "notes"'))
+        self.assertLess(picker.index('previewTab("會議記錄", "notes"'), picker.index('previewTab("時間軸", "srt")'))
+        self.assertIn('enabled: meeting.notes', picker)
         self.assertIn('尚未產生會議記錄', picker)
         self.assertIn('if (value["meeting"] as? [String: Any])?["notes"] as? Bool == true', imported)
         self.assertIn('self.previewKind = "notes"', imported)
@@ -80,25 +80,42 @@ class PackagingTests(unittest.TestCase):
         self.assertIn('.now() + 1.8', sheet)
         self.assertNotIn('再複製一次', sheet)
 
-    def test_mac_next_action_outline_has_fixed_geometry(self):
+    def test_mac_next_action_uses_solid_primary_without_blink(self):
         source = (Path(__file__).resolve().parents[1] / 'desktop' / 'MeetingDesk.swift').read_text(encoding='utf-8')
-        highlight = source.split('private struct NextActionHighlight:', 1)[1]
-        self.assertEqual(source.count('.modifier(NextActionHighlight('), 8)
-        self.assertEqual(source.count('NextActionHighlight(prominent: true, fill: accent)'), 5)
-        self.assertIn('.buttonStyle(NextActionButtonStyle(', highlight)
-        self.assertIn('shape.fill(fill)', highlight)
-        self.assertIn('shape.stroke(Color.orange, lineWidth: 3)', highlight)
-        self.assertIn('TimelineView(.animation(minimumInterval: 1.0 / 30.0))', highlight)
-        self.assertIn('let opacity = 0.675 + 0.325 * sin(phase)', highlight)
-        self.assertIn('.opacity(opacity)', highlight)
-        self.assertIn('if active {', highlight)
-        self.assertIn('configuration.isPressed ? 0.78 : 1', highlight)
-        self.assertNotIn('.repeatForever(', highlight)
-        self.assertNotIn('.onAppear', highlight)
-        self.assertIn('controlSize == .large ? 6 : 4', highlight)
-        self.assertIn('cornerRadius: controlSize == .large ? 10 : 8', highlight)
-        self.assertNotIn('.buttonBorderShape(', highlight)
-        self.assertNotIn('.scaleEffect(', highlight)
+        self.assertNotIn('NextActionHighlight', source)
+        self.assertNotIn('Color.orange', source)
+        self.assertNotIn('TimelineView(.animation', source)
+        primary = source.split('private struct DeskPrimaryButtonStyle:', 1)[1].split('private struct DeskSecondaryButtonStyle:', 1)[0]
+        self.assertIn('DeskTheme.primaryFill', primary)
+        self.assertIn('DeskTheme.primaryText', primary)
+        self.assertIn('clipShape(Capsule())', primary)
+        self.assertIn('configuration.isPressed ? 0.82 : 1', primary)
+        self.assertIn('enum DeskTheme', source)
+        self.assertIn('light: 0x505E7D, dark: 0xB2C5D5', source)
+        self.assertIn('light: 0xFDFEFE, dark: 0x1C2029', source)
+
+    def test_mac_progress_stays_visible_without_meeting_detail_or_during_reclean(self):
+        source = (Path(__file__).resolve().parents[1] / 'desktop' / 'MeetingDesk.swift').read_text(encoding='utf-8')
+        welcome = source.split('var welcome: some View {', 1)[1].split('func nextStepText(', 1)[0]
+        detail = source.split('func detail(_ meeting: Meeting) -> some View {', 1)[1].split('func organizePane(', 1)[0]
+        organize = detail.split('if meeting.needsOrganization {', 1)[1].split('} else {', 1)[0]
+        message = source.split('func actionBarMessage(_ meeting: Meeting) -> some View {', 1)[1].split('func actionBarControls(', 1)[0]
+        controls = source.split('func actionBarControls(_ meeting: Meeting) -> some View {', 1)[1].split('var busyProgressBar:', 1)[0]
+        progress = source.split('var busyProgressBar: some View {', 1)[1].split('var pendingNotesOptions:', 1)[0]
+        inspect = source.split('func inspect(_ url: URL) {', 1)[1].split('func addAudio(', 1)[0]
+
+        self.assertIn('if desk.busy {', welcome)
+        self.assertIn('busyProgressBar', welcome)
+        self.assertIn('if desk.busy {', organize)
+        self.assertIn('busyProgressBar', organize)
+        self.assertIn('Button("取消轉錄")', progress)
+        self.assertIn('desk.processing ? desk.progress : "處理中…"', progress)
+        self.assertLess(message.index('if desk.busy {'), message.index('else if recleaning {'))
+        self.assertLess(controls.index('if desk.busy {'), controls.index('else if recleaning {'))
+        self.assertIn('Button("取消轉錄")', controls)
+        self.assertIn('self.selected = meeting["id"] as? String', inspect)
+        self.assertIn('self.run()', inspect)
+        self.assertNotIn('self.refresh()', inspect)
 
     def test_mac_cleaned_import_keeps_job_and_file_actions_independent(self):
         source = (Path(__file__).resolve().parents[1] / 'desktop' / 'MeetingDesk.swift').read_text(encoding='utf-8')
@@ -129,7 +146,10 @@ class PackagingTests(unittest.TestCase):
         self.assertIn('Button("準備會議記錄交接") { desk.handoff(summary: true) }', stage_actions)
         self.assertNotIn('NextActionHighlight(active: !meeting.notes)', source)
         self.assertIn('case .pendingNotes:', stage_actions)
-        self.assertIn('NextActionHighlight(active: true)', stage_actions)
+        self.assertIn('DeskPrimaryButtonStyle()', stage_actions)
+        has_notes = stage_actions.split('case .hasNotes:', 1)[1]
+        self.assertIn('DeskSecondaryButtonStyle()', has_notes)
+        self.assertNotIn('DeskPrimaryButtonStyle()', has_notes)
         self.assertIn('.onChange(of: name) {', notes_format)
         self.assertIn('.onChange(of: desk.busy) {', notes_format)
         self.assertNotIn('.onChange(of: name) { value in', notes_format)

@@ -907,8 +907,9 @@ assert.equal(choose([{key:'disabled', available:false}]), '');
         stage_actions = swift.split('func meetingStageActions(_ meeting: Meeting) -> some View {', 1)[1].split('func step(', 1)[0]
         has_notes = stage_actions.split('case .hasNotes:', 1)[1]
         pending_notes = stage_actions.split('case .pendingNotes:', 1)[1].split('case .hasNotes:', 1)[0]
-        self.assertIn('NextActionHighlight(active: true)', pending_notes)
-        self.assertNotIn('NextActionHighlight', has_notes)
+        self.assertIn('DeskPrimaryButtonStyle()', pending_notes)
+        self.assertNotIn('DeskPrimaryButtonStyle()', has_notes)
+        self.assertIn('DeskSecondaryButtonStyle()', has_notes)
 
     def test_notes_handoff_highlight_clears_after_notes_exist(self):
         node = shutil.which('node')
