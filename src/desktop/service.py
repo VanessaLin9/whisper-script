@@ -118,6 +118,10 @@ class DuplicateImportError(ValueError):
 
 
 def _transcription_progress_payload(event) -> dict:
+    """把核心進度事件轉成桌面 JSON（PR #58）。
+
+    有值才帶 percent／remaining_minutes；percent 為 0 仍要帶出，缺值時省略欄位。
+    """
     payload = {"stage": event.stage.value, "status": event.status.value, "message": event.detail}
     if event.percent is not None:
         payload["percent"] = event.percent

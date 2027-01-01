@@ -40,7 +40,10 @@ _gpu_warmed = False
 
 def transcription_progress_snapshot(percent: int, elapsed_seconds: float, *, gpu: bool = False,
                                     first_gpu_use: bool = True) -> tuple[str, int | None]:
-    """Build progress text and optional remaining minutes from one calculation."""
+    """進度文字與 remaining_minutes 共用同一次計算（PR #58）。
+
+    GPU 暖機、0%、100% 或未滿估計門檻時不回傳剩餘分鐘，避免畫面與文字各算一次。
+    """
     detail = f"轉錄中 {percent}%"
     if gpu and first_gpu_use and (elapsed_seconds < 90 or percent < 50):
         return detail + "，準備中；第一次使用 GPU 約需 1 分鐘暖機", None
