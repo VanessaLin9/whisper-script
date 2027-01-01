@@ -94,6 +94,29 @@ class PackagingTests(unittest.TestCase):
         self.assertIn('light: 0x505E7D, dark: 0xB2C5D5', source)
         self.assertIn('light: 0xFDFEFE, dark: 0x1C2029', source)
 
+    def test_mac_progress_stays_visible_without_meeting_detail_or_during_reclean(self):
+        source = (Path(__file__).resolve().parents[1] / 'desktop' / 'MeetingDesk.swift').read_text(encoding='utf-8')
+        welcome = source.split('var welcome: some View {', 1)[1].split('func nextStepText(', 1)[0]
+        detail = source.split('func detail(_ meeting: Meeting) -> some View {', 1)[1].split('func organizePane(', 1)[0]
+        organize = detail.split('if meeting.needsOrganization {', 1)[1].split('} else {', 1)[0]
+        message = source.split('func actionBarMessage(_ meeting: Meeting) -> some View {', 1)[1].split('func actionBarControls(', 1)[0]
+        controls = source.split('func actionBarControls(_ meeting: Meeting) -> some View {', 1)[1].split('var busyProgressBar:', 1)[0]
+        progress = source.split('var busyProgressBar: some View {', 1)[1].split('var pendingNotesOptions:', 1)[0]
+        inspect = source.split('func inspect(_ url: URL) {', 1)[1].split('func addAudio(', 1)[0]
+
+        self.assertIn('if desk.busy {', welcome)
+        self.assertIn('busyProgressBar', welcome)
+        self.assertIn('if desk.busy {', organize)
+        self.assertIn('busyProgressBar', organize)
+        self.assertIn('Button("取消轉錄")', progress)
+        self.assertIn('desk.processing ? desk.progress : "處理中…"', progress)
+        self.assertLess(message.index('if desk.busy {'), message.index('else if recleaning {'))
+        self.assertLess(controls.index('if desk.busy {'), controls.index('else if recleaning {'))
+        self.assertIn('Button("取消轉錄")', controls)
+        self.assertIn('self.selected = meeting["id"] as? String', inspect)
+        self.assertIn('self.run()', inspect)
+        self.assertNotIn('self.refresh()', inspect)
+
     def test_mac_cleaned_import_keeps_job_and_file_actions_independent(self):
         source = (Path(__file__).resolve().parents[1] / 'desktop' / 'MeetingDesk.swift').read_text(encoding='utf-8')
         job_import = source.split('func importCleanJob() {', 1)[1].split('func importCleanedFile() {', 1)[0]

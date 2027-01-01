@@ -926,10 +926,13 @@ struct ContentView: View {
                 .padding(.trailing, 10)
                 .padding(.bottom, 10)
             }
-            floatingNotices
+            if desk.showAgentHint || !desk.notice.isEmpty {
+                floatingNotices
+            }
         }
         .background(DeskTheme.sidebarGradient)
         .background(MeetingDeskWindowChrome())
+        .ignoresSafeArea(edges: .top)
         .frame(minWidth: 1000, minHeight: 680)
         .tint(DeskTheme.primaryFill)
         .overlay {
@@ -1046,7 +1049,7 @@ struct ContentView: View {
                     .foregroundStyle(DeskTheme.text)
                 Spacer(minLength: 0)
             }
-            .padding(.top, 12)
+            .padding(.top, 14)
             .background(WindowDragHandle())
             TextField("搜尋會議", text: $search)
                 .textFieldStyle(.plain)
@@ -1125,7 +1128,8 @@ struct ContentView: View {
                             .font(.system(size: 12, weight: .semibold))
                             .frame(maxWidth: .infinity)
                     }
-                    .buttonStyle(DeskPrimaryButtonStyle())
+                    .buttonStyle(DeskPrimaryButtonStyle(fillsWidth: true))
+                    .frame(maxWidth: .infinity)
                     .disabled(desk.busy)
                 }
                 Button { desk.showSettings = true } label: {
@@ -1153,6 +1157,11 @@ struct ContentView: View {
     var welcome: some View {
         VStack(spacing: 0) {
             topBar(meeting: nil)
+            if desk.busy {
+                busyProgressBar
+                    .padding(.horizontal, 22)
+                    .padding(.bottom, 12)
+            }
             VStack(spacing: 18) {
                 Spacer()
                 Text("讓每場討論，留下完整記錄。")
@@ -1249,31 +1258,38 @@ struct ContentView: View {
         VStack(alignment: .leading, spacing: 0) {
             topBar(meeting: meeting)
             if meeting.needsOrganization {
+                if desk.busy {
+                    busyProgressBar
+                        .padding(.horizontal, 22)
+                        .padding(.bottom, 12)
+                }
                 organizePane(meeting)
             } else {
-                actionBar(meeting)
-                    .padding(.horizontal, 22)
-                    .padding(.bottom, 12)
-                previewTabs(meeting)
-                    .padding(.horizontal, 22)
-                    .padding(.bottom, 8)
-                if !desk.previewEditError.isEmpty {
-                    Text(desk.previewEditError).font(.caption).foregroundStyle(.orange)
-                        .padding(.horizontal, 28)
-                }
-                if desk.previewKind == "srt" {
-                    Label("時間碼已鎖定，僅可訂正字幕文字", systemImage: "lock.fill")
-                        .font(.caption)
+                VStack(spacing: 0) {
+                    actionBar(meeting)
+                        .padding(.bottom, 12)
+                    previewTabs(meeting)
+                        .padding(.bottom, 8)
+                    if !desk.previewEditError.isEmpty {
+                        Text(desk.previewEditError).font(.caption).foregroundStyle(.orange)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    if desk.previewKind == "srt" {
+                        Label("時間碼已鎖定，僅可訂正字幕文字", systemImage: "lock.fill")
+                            .font(.caption)
+                            .foregroundStyle(DeskTheme.secondaryText)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.bottom, 6)
+                    }
+                    previewBody(meeting)
+                    Text("清洗與摘要分開處理 · 原始逐字稿保留 · Notion 尚未自動發布")
+                        .font(.system(size: 10))
                         .foregroundStyle(DeskTheme.secondaryText)
-                        .padding(.horizontal, 28)
-                        .padding(.bottom, 6)
+                        .padding(.vertical, 10)
                 }
-                previewBody(meeting)
-                Text("清洗與摘要分開處理 · 原始逐字稿保留 · Notion 尚未自動發布")
-                    .font(.system(size: 10))
-                    .foregroundStyle(DeskTheme.secondaryText)
-                    .padding(.horizontal, 28)
-                    .padding(.vertical, 10)
+                .frame(maxWidth: 720)
+                .frame(maxWidth: .infinity)
+                .padding(.horizontal, 22)
             }
         }
     }
@@ -1338,17 +1354,17 @@ struct ContentView: View {
         )
     }
     @ViewBuilder func actionBarMessage(_ meeting: Meeting) -> some View {
-        if recleaning {
-            Text("重新清洗")
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(DeskTheme.text)
-            Spacer(minLength: 8)
-        } else if desk.busy {
+        if desk.busy {
             Text(desk.processing ? desk.progress : "處理中…")
                 .font(.system(size: 12))
                 .foregroundStyle(DeskTheme.text)
                 .lineLimit(2)
                 .frame(maxWidth: .infinity, alignment: .leading)
+        } else if recleaning {
+            Text("重新清洗")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(DeskTheme.text)
+            Spacer(minLength: 8)
         } else {
             Text("下一步：\(nextStepText(meeting))")
                 .font(.system(size: 12))
@@ -1358,7 +1374,12 @@ struct ContentView: View {
         }
     }
     @ViewBuilder func actionBarControls(_ meeting: Meeting) -> some View {
-        if recleaning {
+        if desk.busy {
+            if desk.processing {
+                Button("取消轉錄") { desk.active?.terminate(); desk.progress = "正在停止並保留音檔" }
+                    .buttonStyle(DeskSecondaryButtonStyle())
+            }
+        } else if recleaning {
             cleanProfilePicker()
             Button("取消") { recleaning = false }
                 .buttonStyle(DeskSecondaryButtonStyle())
@@ -1368,14 +1389,33 @@ struct ContentView: View {
             }
             .buttonStyle(DeskPrimaryButtonStyle())
             .disabled(!meeting.prepared || desk.profile.isEmpty)
-        } else if desk.busy {
+        } else {
+            meetingStageActions(meeting)
+        }
+    }
+    var busyProgressBar: some View {
+        HStack(alignment: .center, spacing: 12) {
+            ProgressView().controlSize(.small)
+            Text(desk.processing ? desk.progress : "處理中…")
+                .font(.system(size: 12))
+                .foregroundStyle(DeskTheme.text)
+                .lineLimit(2)
+                .frame(maxWidth: .infinity, alignment: .leading)
             if desk.processing {
                 Button("取消轉錄") { desk.active?.terminate(); desk.progress = "正在停止並保留音檔" }
                     .buttonStyle(DeskSecondaryButtonStyle())
             }
-        } else {
-            meetingStageActions(meeting)
         }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .frame(maxWidth: .infinity, minHeight: 68, alignment: .leading)
+        .background(DeskTheme.actionBar)
+        .background(.ultraThinMaterial)
+        .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 22, style: .continuous)
+                .strokeBorder(DeskTheme.hairline, lineWidth: 1)
+        )
     }
     var pendingNotesOptions: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -1494,35 +1534,38 @@ struct ContentView: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 28)
             .padding(.top, 8)
             .padding(.bottom, 16)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
     var floatingNotices: some View {
-        VStack(spacing: 8) {
-            if desk.showAgentHint {
-                floatingNotice(
-                    title: "還沒接上 AI 助理",
-                    message: "轉錄可以先用。要讓助理清洗逐字稿時，按左側「接上 AI 助理」。這一步可稍後再做。",
-                    actionTitle: "接上 AI 助理",
-                    action: { desk.showAgentSetup = true },
-                    dismiss: { desk.dismissAgentHint() }
-                )
+        HStack(alignment: .bottom, spacing: 0) {
+            Color.clear.frame(width: 242).allowsHitTesting(false)
+            VStack(spacing: 8) {
+                if desk.showAgentHint {
+                    floatingNotice(
+                        title: "還沒接上 AI 助理",
+                        message: "轉錄可以先用。要讓助理清洗逐字稿時，按左側「接上 AI 助理」。這一步可稍後再做。",
+                        actionTitle: "接上 AI 助理",
+                        action: { desk.showAgentSetup = true },
+                        dismiss: { desk.dismissAgentHint() }
+                    )
+                }
+                if !desk.notice.isEmpty {
+                    floatingNotice(
+                        title: nil,
+                        message: desk.notice,
+                        actionTitle: nil,
+                        action: nil,
+                        dismiss: { desk.notice = "" }
+                    )
+                }
             }
-            if !desk.notice.isEmpty {
-                floatingNotice(
-                    title: nil,
-                    message: desk.notice,
-                    actionTitle: nil,
-                    action: nil,
-                    dismiss: { desk.notice = "" }
-                )
-            }
+            .padding(.horizontal, 24)
+            .padding(.bottom, 18)
+            .frame(maxWidth: .infinity)
         }
-        .padding(.bottom, 18)
-        .padding(.horizontal, 24)
     }
     func floatingNotice(title: String?, message: String, actionTitle: String?, action: (() -> Void)?, dismiss: @escaping () -> Void) -> some View {
         HStack(alignment: .center, spacing: 12) {
@@ -1534,7 +1577,7 @@ struct ContentView: View {
                     .font(.system(size: 12))
                     .foregroundStyle(DeskTheme.secondaryText)
                     .textSelection(.enabled)
-                    .lineLimit(3)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 8)
             if let actionTitle, let action {
@@ -1765,10 +1808,6 @@ struct ContentView: View {
                 .disabled(desk.busy)
         case .pendingNotes:
             HStack(spacing: 8) {
-                Label("內容已由你確認", systemImage: "checkmark.seal.fill")
-                    .foregroundStyle(DeskTheme.confirmed)
-                    .font(.system(size: 12))
-                    .fixedSize()
                 Button("準備會議記錄交接") { desk.handoff(summary: true) }
                     .buttonStyle(DeskPrimaryButtonStyle())
                 Button("匯入會議記錄") { desk.importNotes() }
@@ -1778,10 +1817,6 @@ struct ContentView: View {
         case .hasNotes:
             // 已有會議記錄後「準備會議記錄交接」改為一般按鈕，不可再高亮（PR #59）。
             HStack(spacing: 8) {
-                Label("內容已由你確認", systemImage: "checkmark.seal.fill")
-                    .foregroundStyle(DeskTheme.confirmed)
-                    .font(.system(size: 12))
-                    .fixedSize()
                 Button("準備會議記錄交接") { desk.handoff(summary: true) }
                     .buttonStyle(DeskSecondaryButtonStyle())
             }
@@ -1800,6 +1835,7 @@ struct ContentView: View {
 
 private struct DeskPrimaryButtonStyle: ButtonStyle {
     var large = false
+    var fillsWidth = false
     @Environment(\.isEnabled) private var isEnabled
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
@@ -1807,9 +1843,10 @@ private struct DeskPrimaryButtonStyle: ButtonStyle {
             .foregroundStyle(DeskTheme.primaryText)
             .padding(.horizontal, large ? 16 : 12)
             .padding(.vertical, large ? 8 : 6)
+            .frame(maxWidth: fillsWidth ? .infinity : nil)
             .background(DeskTheme.primaryFill)
             .clipShape(Capsule())
-            .fixedSize(horizontal: true, vertical: false)
+            .fixedSize(horizontal: !fillsWidth, vertical: false)
             .opacity(isEnabled ? (configuration.isPressed ? 0.82 : 1) : 0.45)
     }
 }
