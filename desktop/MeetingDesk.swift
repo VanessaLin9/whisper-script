@@ -113,6 +113,8 @@ enum MeetingActionStage: String {
     case hasNotes
 }
 
+/// 階段只看結構化旗標，不解析 status；失敗、取消或處理中會覆寫 status 文字（PR #59）。
+/// needsOrganization 優先於後續旗標，只顯示整理畫面。
 func meetingActionStage(_ meeting: Meeting) -> MeetingActionStage {
     if meeting.needsOrganization { return .organize }
     if !meeting.prepared { return meeting.raw ? .pendingPrepare : .pendingTranscription }
@@ -1074,6 +1076,7 @@ struct ContentView: View {
                 VStack(alignment: .leading, spacing: 12) {
                     Text(meeting.organizationMessage).font(.system(size: 14)).textSelection(.enabled)
                     if meeting.rawCandidates.count == 1, let filename = meeting.rawCandidates.first {
+                        // 只有一份候選時才突出；多份時不預設其中一份（PR #59）。
                         Button("處理「\(filename)」") { desk.selectRaw(filename) }
                             .modifier(NextActionHighlight(prominent: true, fill: accent))
                             .disabled(desk.busy)
@@ -1177,6 +1180,7 @@ struct ContentView: View {
         .accessibilityLabel("更多操作")
     }
     func overflowNSMenu(_ meeting: Meeting) -> NSMenu {
+        // 這個階段用不到的操作仍要找得到；刪除會議固定在最下方並用分隔線隔開（PR #59）。
         overflowMenuStore.targets.removeAll()
         let menu = NSMenu()
         menu.autoenablesItems = false
@@ -1236,6 +1240,7 @@ struct ContentView: View {
         item.isEnabled = enabled
         item.toolTip = help.isEmpty ? nil : help
         if destructive {
+            // macOS 14 選單用 attributedTitle 顯示紅色，同時保留原本的「刪除會議」名稱（PR #59）。
             item.attributedTitle = NSAttributedString(string: title, attributes: [
                 .foregroundColor: NSColor.systemRed,
                 .font: NSFont.menuFont(ofSize: 0),
@@ -1354,6 +1359,7 @@ struct ContentView: View {
                 }
             }.font(.system(size: 12)).disabled(desk.busy)
         case .hasNotes:
+            // 已有會議記錄後「準備會議記錄交接」改為一般按鈕，不可再高亮（PR #59）。
             VStack(alignment: .leading, spacing: 8) {
                 Label("內容已由你確認", systemImage: "checkmark.seal.fill").foregroundStyle(accent)
                 Button("準備會議記錄交接") { desk.handoff(summary: true) }
@@ -1731,6 +1737,7 @@ private final class MenuActionTarget: NSObject {
 }
 
 private struct OverflowMenuButton: NSViewRepresentable {
+    // SwiftUI Menu 的 AX 名稱會停在「更多」；改用 NSButton 才能標成「更多操作」（PR #59）。
     let store: OverflowMenuStore
     let buildMenu: () -> NSMenu
     func makeCoordinator() -> Coordinator { Coordinator(store: store, buildMenu: buildMenu) }
