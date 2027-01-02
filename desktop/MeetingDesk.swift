@@ -1526,6 +1526,7 @@ struct ContentView: View {
                     }
                     .padding(.leading, 18)
                 } else if desk.previewKind == "notes" {
+                    // 只有會議記錄分頁做 Markdown 排版；其他分頁維持原本純文字（PR #62）。
                     MeetingNotesView(markdown: desk.preview)
                 } else {
                     Text(desk.preview)
@@ -1845,6 +1846,7 @@ private struct MeetingNotesView: View {
 
     var body: some View {
         let document = parseMeetingNotesMarkdown(markdown)
+        // 長會議記錄用 LazyVStack，避免一次排出全部段落（PR #62）。
         LazyVStack(alignment: .leading, spacing: 16) {
             if document.isEmpty {
                 Text(markdown)
@@ -1870,6 +1872,7 @@ private struct MeetingNotesView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .contentShape(Rectangle())
         .contextMenu {
+            // 跨區塊選取不保證，所以提供複製原始 Markdown 全文（PR #62）。
             Button("複製全文") { copyMeetingNotes(markdown) }
         }
         .accessibilityElement(children: .contain)
@@ -1964,6 +1967,7 @@ private struct MeetingNotesView: View {
                     .foregroundStyle(DeskTheme.text)
                     .frame(minWidth: 22, alignment: .trailing)
             } else if item.level > 0 {
+                // 第一層清單不顯示項目符號；只有巢狀層才顯示（PR #62）。
                 Text("•")
                     .font(.system(size: 14))
                     .foregroundStyle(DeskTheme.text)
@@ -1978,7 +1982,7 @@ private struct MeetingNotesView: View {
     @ViewBuilder
     private func notesInline(_ text: String) -> some View {
         if text.contains("![") || text.contains("<") {
-            // Keep image and HTML source visible; do not fetch or execute them.
+            // 圖片與 HTML 只顯示原文，不載入遠端圖片、不執行內嵌 HTML（PR #62）。
             Text(text)
                 .font(.system(size: 14))
                 .foregroundStyle(DeskTheme.text)

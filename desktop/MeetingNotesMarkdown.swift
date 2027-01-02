@@ -1,6 +1,6 @@
 import Foundation
 
-/// Block-level meeting-notes Markdown. Display only; the source file is never rewritten.
+/// 會議記錄 Markdown 只拆成顯示區塊，不改寫來源檔（PR #62）。
 struct MeetingNotesDocument: Equatable {
     var preamble: [MeetingNotesBlock]
     var title: String?
@@ -36,6 +36,7 @@ enum MeetingNotesBlock: Equatable {
     case raw(String)
 }
 
+/// 第一個 `#` 當頁面標題，其後的 `##` 當段落。無法辨識的內容以原文留下，不能漏掉（PR #62）。
 func parseMeetingNotesMarkdown(_ source: String) -> MeetingNotesDocument {
     let normalized = source
         .replacingOccurrences(of: "\r\n", with: "\n")
@@ -65,10 +66,11 @@ func parseMeetingNotesMarkdown(_ source: String) -> MeetingNotesDocument {
         preambleEnd = titleIndex
         introStart = titleIndex + 1
     } else if sectionStarts.isEmpty {
-        // No title and no ## : keep the body once, without treating it as indented intro.
+        // 沒有標題也沒有 ## 時，正文只放 preamble，避免同一段再被當成縮排導言（PR #62）。
         preambleEnd = lines.count
         introStart = lines.count
     } else {
+        // 沒有標題但有 ## 時，## 前的前言只走 intro，不要同時放進 preamble（PR #62）。
         preambleEnd = 0
         introStart = 0
     }
@@ -166,7 +168,7 @@ private func parseMeetingNotesBlocks(_ lines: [String], fenced: [Bool]) -> [Meet
             continue
         }
         if let heading = atxHeading(lines[index]), heading.level <= 2 {
-            // Extra # / ## that were not taken as title or section stay visible.
+            // 沒被當成頁面標題或段落的多餘 # / ## 仍以原文留下（PR #62）。
             blocks.append(.raw(lines[index]))
             index += 1
             continue
