@@ -1899,7 +1899,8 @@ private struct DeskSecondaryButtonStyle: ButtonStyle {
     }
 }
 
-/// 設定、編輯、改名、格式、匯入與錯誤詳細資訊共用的彈窗外觀。
+/// 設定、編輯、改名、格式、匯入與錯誤詳細資訊共用的彈窗外觀（PR #61）。
+/// 底部按鈕固定在 footer，內容過長時只捲中段；高度上限避免最小視窗把彈窗裁掉。
 private struct DeskDialog<Middle: View, Footer: View>: View {
     let title: String
     var subtitle: String = ""
@@ -1945,6 +1946,7 @@ private struct DeskDialog<Middle: View, Footer: View>: View {
     }
 }
 
+/// 輸入框用操作列底色加細邊框，避免跟彈窗卡片底色混在一起（PR #61）。
 private struct DeskFieldChrome: ViewModifier {
     func body(content: Content) -> some View {
         content
@@ -2044,6 +2046,7 @@ struct TranscriptEditor: View {
                                         .lineLimit(2...8)
                                         .textFieldStyle(.plain)
                                         .disabled(desk.busy)
+                                        // 時間與序號列對輔助使用隱藏，名稱改由輸入框讀出序號與時間（PR #61）。
                                         .accessibilityLabel("字幕 \(cue.number)，\(cue.time)")
                                         .modifier(DeskFieldChrome())
                                 }
@@ -2278,6 +2281,7 @@ struct SettingsView: View {
         DeskDialog(title: "本機設定",
                    subtitle: "預設自動偵測語言。繁體校正在後續清洗完成。",
                    width: 560) {
+            // 拿掉 Form 後仍保留全部欄位與檢查列；展開進階時只捲中段（PR #61）。
             ScrollView {
                 VStack(alignment: .leading, spacing: 10) {
                     settingsField("會議資料夾", text: $output)
