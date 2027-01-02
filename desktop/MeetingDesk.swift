@@ -165,6 +165,9 @@ enum DeskTheme {
     static let dropBorder = deskAdaptiveColor(light: 0x5E7197, dark: 0xB2C5D5)
     static let searchFill = deskAdaptiveColor(light: 0xF7FAFB, dark: 0x2C3341)
     static let confirmed = deskAdaptiveColor(light: 0x3F8468, dark: 0x8FCBB0)
+    // 日間彈窗用側欄淺灰底、輸入框用白底，避免跟卡片幾乎同色（PR #61）。
+    static let dialogFill = deskAdaptiveColor(light: 0xEAEFF4, dark: 0x1C2029)
+    static let fieldFill = deskAdaptiveColor(light: 0xFDFEFE, dark: 0x2C3341)
     static var sidebarGradient: LinearGradient {
         LinearGradient(colors: [sidebarTop, sidebarBottom], startPoint: .top, endPoint: .bottom)
     }
@@ -769,6 +772,8 @@ private struct NotesFormatView: View {
     @State private var keyEdited = false
     @State private var generation = 0
     @State private var syncedGeneration = 0
+    private enum Field { case name, description, key }
+    @FocusState private var focusedField: Field?
 
     init(desk: Desk, draft: NotesFormatDraft) {
         self.desk = desk
@@ -799,9 +804,13 @@ private struct NotesFormatView: View {
                    width: 560) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
+                    Text("格式名稱")
+                        .font(.system(size: 12))
+                        .foregroundStyle(DeskTheme.secondaryText)
                     TextField("格式名稱", text: $name)
                         .textFieldStyle(.plain)
-                        .modifier(DeskFieldChrome())
+                        .focused($focusedField, equals: .name)
+                        .modifier(DeskFieldChrome(focused: focusedField == .name))
                         .accessibilityLabel("格式名稱")
                         .onChange(of: name) {
                             guard draft.mode == "create", !keyEdited else { return }
@@ -818,7 +827,8 @@ private struct NotesFormatView: View {
                         .font(.body.monospaced())
                         .scrollContentBackground(.hidden)
                         .frame(minHeight: 180)
-                        .modifier(DeskFieldChrome())
+                        .focused($focusedField, equals: .description)
+                        .modifier(DeskFieldChrome(focused: focusedField == .description))
                         .accessibilityLabel("格式說明")
                     DisclosureGroup("進階", isExpanded: $advanced) {
                         TextField("代號", text: Binding(get: { key }, set: { value in
@@ -827,7 +837,8 @@ private struct NotesFormatView: View {
                             generation += 1
                         }))
                         .textFieldStyle(.plain)
-                        .modifier(DeskFieldChrome())
+                        .focused($focusedField, equals: .key)
+                        .modifier(DeskFieldChrome(focused: focusedField == .key))
                         .accessibilityLabel("代號")
                     }
                     .foregroundStyle(DeskTheme.text)
@@ -835,10 +846,9 @@ private struct NotesFormatView: View {
             }
             .frame(maxHeight: 420)
         } footer: {
-            HStack {
-                Spacer()
+            HStack(spacing: 10) {
                 Button("取消") { desk.notesFormatDraft = nil }
-                    .buttonStyle(DeskSecondaryButtonStyle())
+                    .buttonStyle(DeskSecondaryButtonStyle(fillsWidth: true))
                 Button("儲存") {
                     var request: [String: Any] = ["action": "save_notes_format", "mode": draft.mode,
                                                   "key": draft.mode == "create" && !keyEdited && syncedGeneration != generation ? "" : key,
@@ -849,7 +859,7 @@ private struct NotesFormatView: View {
                         desk.notesFormat = (result["format"] as? [String: Any])?["key"] as? String ?? "auto"
                         desk.loadNotesFormats()
                     }
-                }.buttonStyle(DeskPrimaryButtonStyle()).disabled(desk.busy)
+                }.buttonStyle(DeskPrimaryButtonStyle(fillsWidth: true)).disabled(desk.busy)
             }
         }
         .onChange(of: desk.busy) {
@@ -1885,6 +1895,8 @@ private struct DeskPrimaryButtonStyle: ButtonStyle {
 }
 
 private struct DeskSecondaryButtonStyle: ButtonStyle {
+    // 設定、改名與格式的底部取消要跟儲存等寬填滿整列（PR #61）。
+    var fillsWidth = false
     @Environment(\.isEnabled) private var isEnabled
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
@@ -1892,9 +1904,10 @@ private struct DeskSecondaryButtonStyle: ButtonStyle {
             .foregroundStyle(DeskTheme.text)
             .padding(.horizontal, 12)
             .padding(.vertical, 6)
+            .frame(maxWidth: fillsWidth ? .infinity : nil)
             .background(DeskTheme.secondaryFill)
             .clipShape(Capsule())
-            .fixedSize(horizontal: true, vertical: false)
+            .fixedSize(horizontal: !fillsWidth, vertical: false)
             .opacity(isEnabled ? (configuration.isPressed ? 0.82 : 1) : 0.45)
     }
 }
@@ -1940,24 +1953,69 @@ private struct DeskDialog<Middle: View, Footer: View>: View {
         .frame(width: width)
         .frame(height: height)
         .frame(maxHeight: 600)
-        .background(DeskTheme.card)
-        .presentationBackground(DeskTheme.card)
+        .background(DeskTheme.dialogFill)
+        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .background(DeskSheetChrome())
+        .presentationBackground(DeskTheme.dialogFill)
         .presentationCornerRadius(20)
     }
 }
 
-/// 輸入框用操作列底色加細邊框，避免跟彈窗卡片底色混在一起（PR #61）。
+/// macOS sheet 不一定吃 presentationCornerRadius，改由實際視窗套 20pt 圓角（PR #61）。
+private struct DeskSheetChrome: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView()
+        DispatchQueue.main.async { apply(view.window) }
+        return view
+    }
+    func updateNSView(_ nsView: NSView, context: Context) {
+        DispatchQueue.main.async { apply(nsView.window) }
+    }
+    private func apply(_ window: NSWindow?) {
+        guard let window else { return }
+        window.isOpaque = false
+        window.backgroundColor = .clear
+        window.contentView?.wantsLayer = true
+        window.contentView?.layer?.cornerRadius = 20
+        window.contentView?.layer?.masksToBounds = true
+        window.contentView?.layer?.cornerCurve = .continuous
+        if let frameView = window.contentView?.superview {
+            frameView.wantsLayer = true
+            frameView.layer?.cornerRadius = 20
+            frameView.layer?.masksToBounds = true
+            frameView.layer?.cornerCurve = .continuous
+        }
+    }
+}
+
+/// 輸入框用白底加細邊框；選到時改藍框，鍵盤操作才看得到目前欄位（PR #61）。
 private struct DeskFieldChrome: ViewModifier {
+    var focused = false
     func body(content: Content) -> some View {
         content
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
-            .background(DeskTheme.actionBar)
+            .background(DeskTheme.fieldFill)
             .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .strokeBorder(DeskTheme.hairline, lineWidth: 1)
+                    .strokeBorder(focused ? DeskTheme.dropBorder : DeskTheme.hairline, lineWidth: focused ? 2 : 1)
             )
+    }
+}
+
+private struct DeskGroupCard<Content: View>: View {
+    @ViewBuilder var content: () -> Content
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            content()
+        }
+        .background(DeskTheme.fieldFill)
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(DeskTheme.hairline, lineWidth: 1)
+        )
     }
 }
 
@@ -2006,6 +2064,8 @@ struct TranscriptEditor: View {
     @State private var cues: [SubtitleCue]
     @State private var error = ""
     @State private var confirmDiscard = false
+    @FocusState private var textFocused: Bool
+    @FocusState private var focusedCue: Int?
     init(desk: Desk, draft: EditDraft) {
         self.desk = desk
         self.draft = draft
@@ -2029,26 +2089,27 @@ struct TranscriptEditor: View {
                         .font(.caption)
                         .foregroundStyle(DeskTheme.secondaryText)
                     ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 10) {
+                        LazyVStack(alignment: .leading, spacing: 8) {
                             ForEach($cues) { $cue in
-                                VStack(alignment: .leading, spacing: 6) {
-                                    HStack {
+                                // 設計稿是左邊序號與時間、右邊輸入框，一段一列（PR #61）。
+                                HStack(alignment: .center, spacing: 12) {
+                                    VStack(alignment: .leading, spacing: 2) {
                                         Text("#\(cue.number)")
                                         Text(cue.time).monospacedDigit()
-                                        Spacer()
-                                        Image(systemName: "lock.fill")
                                     }
                                     .font(.caption)
                                     .foregroundStyle(DeskTheme.secondaryText)
                                     .textSelection(.enabled)
+                                    .frame(width: 196, alignment: .leading)
                                     .accessibilityHidden(true)
                                     TextField("字幕文字", text: $cue.text, axis: .vertical)
-                                        .lineLimit(2...8)
+                                        .lineLimit(1...6)
                                         .textFieldStyle(.plain)
                                         .disabled(desk.busy)
+                                        .focused($focusedCue, equals: cue.id)
                                         // 時間與序號列對輔助使用隱藏，名稱改由輸入框讀出序號與時間（PR #61）。
                                         .accessibilityLabel("字幕 \(cue.number)，\(cue.time)")
-                                        .modifier(DeskFieldChrome())
+                                        .modifier(DeskFieldChrome(focused: focusedCue == cue.id))
                                 }
                             }
                         }
@@ -2061,7 +2122,8 @@ struct TranscriptEditor: View {
                         .font(.system(size: 15))
                         .lineSpacing(6)
                         .scrollContentBackground(.hidden)
-                        .modifier(DeskFieldChrome())
+                        .focused($textFocused)
+                        .modifier(DeskFieldChrome(focused: textFocused))
                         .disabled(desk.busy)
                         .accessibilityLabel(draft.kind == "cleaned" ? "清洗稿" : "人工訂正逐字稿")
                 }
@@ -2114,6 +2176,7 @@ struct RenameMeetingView: View {
     @State private var title: String
     @State private var error = ""
     @State private var confirmDiscard = false
+    @FocusState private var titleFocused: Bool
     init(desk: Desk, draft: RenameDraft) {
         self.desk = desk
         self.draft = draft
@@ -2126,20 +2189,20 @@ struct RenameMeetingView: View {
             VStack(alignment: .leading, spacing: 10) {
                 TextField("會議名稱", text: $title)
                     .textFieldStyle(.plain)
-                    .modifier(DeskFieldChrome())
+                    .focused($titleFocused)
+                    .modifier(DeskFieldChrome(focused: titleFocused))
                     .disabled(desk.busy)
                     .accessibilityLabel("會議名稱")
                 if !error.isEmpty { Text(error).foregroundStyle(DeskTheme.danger).textSelection(.enabled) }
             }
         } footer: {
-            HStack {
+            HStack(spacing: 10) {
                 Button("取消") {
                     if title != draft.title { confirmDiscard = true } else { desk.renameDraft = nil }
                 }
-                .buttonStyle(DeskSecondaryButtonStyle())
+                .buttonStyle(DeskSecondaryButtonStyle(fillsWidth: true))
                 .keyboardShortcut(.cancelAction)
                 .disabled(desk.busy)
-                Spacer()
                 Button("儲存名稱") {
                     desk.call(["action": "rename", "folder": draft.folder, "title": title, "expected_title": draft.title], failed: { error = $0 }) { _ in
                         desk.hasUnsavedEdits = false
@@ -2148,7 +2211,7 @@ struct RenameMeetingView: View {
                         desk.refresh()
                     }
                 }
-                .buttonStyle(DeskPrimaryButtonStyle())
+                .buttonStyle(DeskPrimaryButtonStyle(fillsWidth: true))
                 .keyboardShortcut(.defaultAction)
                 .disabled(desk.busy || title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || title == draft.title)
             }
@@ -2166,6 +2229,8 @@ struct RenameMeetingView: View {
 struct ImportView: View {
     @ObservedObject var desk: Desk
     @State var draft: [String: String]
+    private enum Field { case title, time }
+    @FocusState private var focusedField: Field?
     var body: some View {
         DeskDialog(title: "加入一場會議",
                    subtitle: URL(fileURLWithPath: draft["path"] ?? "").lastPathComponent,
@@ -2174,12 +2239,14 @@ struct ImportView: View {
                 Text("會議名稱").font(.caption).foregroundStyle(DeskTheme.secondaryText)
                 TextField("會議名稱", text: Binding(get: { draft["title"] ?? "" }, set: { draft["title"] = $0 }))
                     .textFieldStyle(.plain)
-                    .modifier(DeskFieldChrome())
+                    .focused($focusedField, equals: .title)
+                    .modifier(DeskFieldChrome(focused: focusedField == .title))
                     .accessibilityLabel("會議名稱")
                 Text("錄音時間（台北時間）").font(.caption).foregroundStyle(DeskTheme.secondaryText).padding(.top, 8)
                 TextField("YYYY-MM-DD HH:MM", text: Binding(get: { draft["meeting_time"] ?? "" }, set: { draft["meeting_time"] = $0 }))
                     .textFieldStyle(.plain)
-                    .modifier(DeskFieldChrome())
+                    .focused($focusedField, equals: .time)
+                    .modifier(DeskFieldChrome(focused: focusedField == .time))
                     .accessibilityLabel("錄音時間（台北時間）")
                 Text("偵測來源：" + (draft["time_source"] ?? "") + "。可在匯入前修正。")
                     .font(.caption)
@@ -2271,6 +2338,8 @@ struct SettingsView: View {
     @State private var language = "auto"
     @State private var threads = 8
     @State private var confirmRootChange = false
+    private enum Field { case output, whisper }
+    @FocusState private var focusedField: Field?
     private func save() {
         desk.call(["action": "settings", "settings": ["output_root": output, "whisper_root": whisper, "model": model, "language": language, "threads": threads]]) { _ in
             dismiss()
@@ -2282,45 +2351,59 @@ struct SettingsView: View {
                    subtitle: "預設自動偵測語言。繁體校正在後續清洗完成。",
                    width: 560) {
             // 拿掉 Form 後仍保留全部欄位與檢查列；展開進階時只捲中段（PR #61）。
+            // 資料夾一組、模型與進階一組，組內用細線分隔；檢查結果橫排（PR #61）。
             ScrollView {
-                VStack(alignment: .leading, spacing: 10) {
-                    settingsField("會議資料夾", text: $output)
-                    settingsField("whisper.cpp 資料夾", text: $whisper)
-                    HStack {
-                        Text("多語言模型").foregroundStyle(DeskTheme.secondaryText)
-                        Spacer()
-                        Picker("多語言模型", selection: $model) {
-                            ForEach(["tiny", "base", "small", "medium", "large-v3"], id: \.self) { Text($0).tag($0) }
-                        }
-                        .labelsHidden()
-                        .accessibilityLabel("多語言模型")
+                VStack(alignment: .leading, spacing: 12) {
+                    DeskGroupCard {
+                        settingsField("會議資料夾", text: $output, field: .output)
+                        Divider().overlay(DeskTheme.hairline)
+                        settingsField("whisper.cpp 資料夾", text: $whisper, field: .whisper)
                     }
-                    .modifier(DeskFieldChrome())
-                    HStack {
-                        Text("執行緒：\(threads)").foregroundStyle(DeskTheme.text)
-                        Spacer()
-                        Stepper("執行緒：\(threads)", value: $threads, in: 1...256)
+                    DeskGroupCard {
+                        HStack {
+                            Text("多語言模型").foregroundStyle(DeskTheme.secondaryText)
+                            Spacer()
+                            Picker("多語言模型", selection: $model) {
+                                ForEach(["tiny", "base", "small", "medium", "large-v3"], id: \.self) { Text($0).tag($0) }
+                            }
                             .labelsHidden()
-                            .accessibilityLabel("執行緒")
-                    }
-                    .modifier(DeskFieldChrome())
-                    DisclosureGroup("進階：轉錄語言") {
-                        Picker("語言", selection: $language) {
-                            Text("自動偵測（預設）").tag("auto")
-                            Text("中文").tag("zh")
-                            Text("英文").tag("en")
-                            Text("日文").tag("ja")
-                            Text("韓文").tag("ko")
+                            .accessibilityLabel("多語言模型")
                         }
-                        .accessibilityLabel("語言")
-                        Text("中文為主的中英夾雜會議若被誤判，請改選中文。")
-                            .font(.caption)
-                            .foregroundStyle(DeskTheme.secondaryText)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        Divider().overlay(DeskTheme.hairline)
+                        HStack {
+                            Text("執行緒：\(threads)").foregroundStyle(DeskTheme.text)
+                            Spacer()
+                            Stepper("執行緒：\(threads)", value: $threads, in: 1...256)
+                                .labelsHidden()
+                                .accessibilityLabel("執行緒")
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        Divider().overlay(DeskTheme.hairline)
+                        DisclosureGroup("進階：轉錄語言") {
+                            Picker("語言", selection: $language) {
+                                Text("自動偵測（預設）").tag("auto")
+                                Text("中文").tag("zh")
+                                Text("英文").tag("en")
+                                Text("日文").tag("ja")
+                                Text("韓文").tag("ko")
+                            }
+                            .accessibilityLabel("語言")
+                            Text("中文為主的中英夾雜會議若被誤判，請改選中文。")
+                                .font(.caption)
+                                .foregroundStyle(DeskTheme.secondaryText)
+                        }
+                        .foregroundStyle(DeskTheme.text)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
                     }
-                    .foregroundStyle(DeskTheme.text)
-                    ForEach(desk.checks.indices, id: \.self) { i in
-                        Label(desk.checks[i]["name"] as? String ?? "", systemImage: desk.checks[i]["ok"] as? Bool == true ? "checkmark.circle.fill" : "exclamationmark.triangle")
-                            .foregroundStyle(desk.checks[i]["ok"] as? Bool == true ? DeskTheme.confirmed : DeskTheme.danger)
+                    HStack(spacing: 12) {
+                        ForEach(desk.checks.indices, id: \.self) { i in
+                            Label(desk.checks[i]["name"] as? String ?? "", systemImage: desk.checks[i]["ok"] as? Bool == true ? "checkmark.circle.fill" : "exclamationmark.triangle")
+                                .foregroundStyle(desk.checks[i]["ok"] as? Bool == true ? DeskTheme.confirmed : DeskTheme.danger)
+                        }
                     }
                     Button("接上 AI 助理") {
                         dismiss()
@@ -2338,17 +2421,16 @@ struct SettingsView: View {
             }
             .frame(maxHeight: 460)
         } footer: {
-            HStack {
+            HStack(spacing: 10) {
                 Button("取消") { dismiss() }
-                    .buttonStyle(DeskSecondaryButtonStyle())
-                Spacer()
+                    .buttonStyle(DeskSecondaryButtonStyle(fillsWidth: true))
                 Button("儲存") {
                     desk.call(["action": "settings_root_changed", "output_root": output]) { value in
                         if value["changed"] as? Bool == true { confirmRootChange = true }
                         else { save() }
                     }
                 }
-                .buttonStyle(DeskPrimaryButtonStyle())
+                .buttonStyle(DeskPrimaryButtonStyle(fillsWidth: true))
                 .disabled(desk.busy)
             }
         }
@@ -2366,15 +2448,22 @@ struct SettingsView: View {
         } message: { Text("清單會顯示新位置的會議，原本的檔案不會搬動。") }
     }
 
-    private func settingsField(_ label: String, text: Binding<String>) -> some View {
+    private func settingsField(_ label: String, text: Binding<String>, field: Field) -> some View {
         HStack {
             Text(label).foregroundStyle(DeskTheme.secondaryText)
             TextField(label, text: text)
                 .textFieldStyle(.plain)
                 .multilineTextAlignment(.trailing)
+                .focused($focusedField, equals: field)
                 .accessibilityLabel(label)
         }
-        .modifier(DeskFieldChrome())
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(focusedField == field ? DeskTheme.dropBorder : Color.clear, lineWidth: 2)
+                .padding(2)
+        )
     }
 }
 
