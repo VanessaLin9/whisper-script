@@ -159,5 +159,22 @@ struct NotesMarkdownCheck {
             }),
             "bold before less-than is emphasized"
         )
+
+        expect(meetingNotesInlinePlainText("5 * 3 * 2 = 30") == "5 * 3 * 2 = 30", "spaced asterisks stay multiplication")
+        expect(meetingNotesInlinePlainText("2 ** 3 ** 2") == "2 ** 3 ** 2", "spaced double asterisks stay literal")
+        expect(meetingNotesInlinePlainText("*.txt 和 *.md 檔") == "*.txt 和 *.md 檔", "glob asterisks stay literal")
+        expect(meetingNotesInlinePlainText(cjkBold) == "本次重點是確認活動流程。場地與時間已排定", "cjk bold still hides markers")
+        expect(meetingNotesInlinePlainText("***粗斜***") == "粗斜", "bold italic hides markers")
+        expect(
+            meetingNotesAttributedInline("***粗斜***").runs.contains(where: {
+                $0.inlinePresentationIntent?.contains(.stronglyEmphasized) == true
+                    && $0.inlinePresentationIntent?.contains(.emphasized) == true
+            }),
+            "bold italic is emphasized"
+        )
+        expect(meetingNotesInlinePlainText("__粗體__") == "粗體", "underscore bold hides markers")
+        expect(meetingNotesInlinePlainText("_斜體_") == "斜體", "underscore italic hides markers")
+        expect(meetingNotesInlinePlainText("file_name") == "file_name", "intra-word underscore stays")
+        expect(meetingNotesInlinePlainText("\\*") == "*", "escaped asterisk hides backslash")
     }
 }

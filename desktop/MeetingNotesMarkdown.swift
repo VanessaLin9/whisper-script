@@ -377,6 +377,7 @@ func meetingNotesInlinePlainText(_ source: String) -> String {
 }
 
 /// 行內格式自己拆，避免系統 Markdown 吃掉中文粗體、連結定義，或把 `<` 當成 HTML（PR #62）。
+/// 星號旁邊是空白時保留原文，避免把乘號或 `*.txt` 吃掉（PR #62）。
 func meetingNotesAttributedInline(_ source: String) -> AttributedString {
     if source.contains("![") || meetingNotesContainsHTML(source) || meetingNotesIsLinkDefinition(source) {
         return AttributedString(source)
@@ -388,32 +389,54 @@ private func parseMeetingNotesInline(_ source: String) -> AttributedString {
     var result = AttributedString()
     var index = source.startIndex
     while index < source.endIndex {
+        if source[index] == "\\" {
+            let next = source.index(after: index)
+            if next < source.endIndex {
+                result.append(AttributedString(String(source[next])))
+                index = source.index(after: next)
+                continue
+            }
+        }
         if source[index] == "`",
            let close = source[source.index(after: index)...].firstIndex(of: "`") {
             let code = String(source[source.index(after: index)..<close])
-            var piece = AttributedString(code)
-            piece.inlinePresentationIntent = .code
-            result.append(piece)
-            index = source.index(after: close)
-            continue
-        }
-        if source[index...].hasPrefix("**"),
-           let close = source[source.index(index, offsetBy: 2)...].range(of: "**") {
-            let inner = String(source[source.index(index, offsetBy: 2)..<close.lowerBound])
-            if !inner.isEmpty {
-                result.append(applyMeetingNotesIntent(parseMeetingNotesInline(inner), .stronglyEmphasized))
-                index = close.upperBound
-                continue
-            }
-        }
-        if source[index] == "*", !source[index...].hasPrefix("**"),
-           let close = source[source.index(after: index)...].firstIndex(of: "*") {
-            let inner = String(source[source.index(after: index)..<close])
-            if !inner.isEmpty, !inner.contains("*") {
-                result.append(applyMeetingNotesIntent(parseMeetingNotesInline(inner), .emphasized))
+            if !code.isEmpty {
+                var piece = AttributedString(code)
+                piece.inlinePresentationIntent = .code
+                result.append(piece)
                 index = source.index(after: close)
                 continue
             }
+        }
+        if let consumed = consumeMeetingNotesEmphasis(source, at: index, marker: "***", intents: [.stronglyEmphasized, .emphasized]) {
+            result.append(consumed.value)
+            index = consumed.next
+            continue
+        }
+        if let consumed = consumeMeetingNotesEmphasis(source, at: index, marker: "**", intents: [.stronglyEmphasized]) {
+            result.append(consumed.value)
+            index = consumed.next
+            continue
+        }
+        if let consumed = consumeMeetingNotesEmphasis(source, at: index, marker: "*", intents: [.emphasized]) {
+            result.append(consumed.value)
+            index = consumed.next
+            continue
+        }
+        if let consumed = consumeMeetingNotesEmphasis(source, at: index, marker: "___", intents: [.stronglyEmphasized, .emphasized], underscore: true) {
+            result.append(consumed.value)
+            index = consumed.next
+            continue
+        }
+        if let consumed = consumeMeetingNotesEmphasis(source, at: index, marker: "__", intents: [.stronglyEmphasized], underscore: true) {
+            result.append(consumed.value)
+            index = consumed.next
+            continue
+        }
+        if let consumed = consumeMeetingNotesEmphasis(source, at: index, marker: "_", intents: [.emphasized], underscore: true) {
+            result.append(consumed.value)
+            index = consumed.next
+            continue
         }
         if source[index] == "[",
            let closeBracket = source[source.index(after: index)...].firstIndex(of: "]"),
@@ -435,6 +458,49 @@ private func parseMeetingNotesInline(_ source: String) -> AttributedString {
         index = source.index(after: index)
     }
     return result
+}
+
+private func consumeMeetingNotesEmphasis(
+    _ source: String,
+    at index: String.Index,
+    marker: String,
+    intents: [InlinePresentationIntent],
+    underscore: Bool = false
+) -> (value: AttributedString, next: String.Index)? {
+    guard source[index...].hasPrefix(marker) else { return nil }
+    // 單星號不能從 `**` 或 `***` 中間開始配對，否則 `2 ** 3 ** 2` 會被吃掉（PR #62）。
+    if marker == "*" && (source[index...].hasPrefix("**")) { return nil }
+    if marker == "**" && (source[index...].hasPrefix("***")) { return nil }
+    if marker == "_" && (source[index...].hasPrefix("__")) { return nil }
+    if marker == "__" && (source[index...].hasPrefix("___")) { return nil }
+    let afterOpen = source.index(index, offsetBy: marker.count)
+    guard afterOpen < source.endIndex, !source[afterOpen].isWhitespace else { return nil }
+    if underscore, index > source.startIndex, isMeetingNotesWordCharacter(source[source.index(before: index)]) {
+        return nil
+    }
+    var search = afterOpen
+    while let close = source[search...].range(of: marker) {
+        let inner = String(source[afterOpen..<close.lowerBound])
+        let beforeClose = source.index(before: close.lowerBound)
+        let afterClose = close.upperBound
+        let closeOK = !inner.isEmpty
+            && !source[beforeClose].isWhitespace
+            && (!underscore || afterClose == source.endIndex || !isMeetingNotesWordCharacter(source[afterClose]))
+        if closeOK {
+            var value = parseMeetingNotesInline(inner)
+            for intent in intents {
+                value = applyMeetingNotesIntent(value, intent)
+            }
+            return (value, afterClose)
+        }
+        search = close.upperBound
+        if search >= source.endIndex { break }
+    }
+    return nil
+}
+
+private func isMeetingNotesWordCharacter(_ character: Character) -> Bool {
+    character.isLetter || character.isNumber
 }
 
 private func applyMeetingNotesIntent(
