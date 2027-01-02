@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import Accessibility
 import Darwin
 import UniformTypeIdentifiers
 
@@ -404,6 +405,59 @@ struct HandoffNotice: Identifiable {
     let path: String
 }
 
+func failureMessageContainsPath(_ message: String) -> Bool {
+    if message.contains("~/") || message.contains("file://") { return true }
+    if message.range(of: #"[A-Za-z]:[\\/]"#, options: .regularExpression) != nil { return true }
+    // 絕對路徑前面常是引號、冒號或括號，中文檔名也要抓到。
+    return message.range(of: #"(?:^|[^A-Za-z0-9._~-])/[^\s\"']+"#, options: .regularExpression) != nil
+}
+
+func failureMessageLooksTechnical(_ message: String) -> Bool {
+    if failureMessageContainsPath(message) { return true }
+    if message.range(of: #"Errno|Traceback|\b[A-Za-z]+Error\b|exit code|exited with"#, options: [.regularExpression, .caseInsensitive]) != nil {
+        return true
+    }
+    let hasHan = message.range(of: #"\p{Han}"#, options: .regularExpression) != nil
+    if hasHan {
+        // 中文句子裡若夾了連續英文句子，仍當技術原文，避免把路徑例外秀出來。
+        return message.range(of: #"(?:[A-Za-z][A-Za-z0-9_+-]*[ ,;:]+?){3}[A-Za-z][A-Za-z0-9_+-]*"#, options: .regularExpression) != nil
+    }
+    return message.range(of: #"[A-Za-z]{3,}"#, options: .regularExpression) != nil
+}
+
+func genericFailureMessage(for action: String) -> String {
+    switch action {
+    case "import", "inspect":
+        return "音檔匯入失敗。請檢查音檔、會議資料夾及可用空間。"
+    case "import_job", "import_cleaned":
+        return "清洗稿匯入失敗。請確認工作結果或選取的文字檔後重試。"
+    case "import_notes":
+        return "會議記錄匯入失敗。請確認工作結果後重試。"
+    case "review":
+        return "內容已確認，但自動建立會議記錄工作失敗。"
+    default:
+        return "轉錄或匯入未完成。請檢查音檔、模型及可用空間。"
+    }
+}
+
+func failurePresentation(_ message: String, action: String) -> (text: String, details: String) {
+    if action == "review", message.hasPrefix("內容已確認，但自動建立會議記錄工作失敗：") {
+        let reason = String(message.dropFirst("內容已確認，但自動建立會議記錄工作失敗：".count))
+        if failureMessageLooksTechnical(reason) || failureMessageLooksTechnical(message) {
+            return ("內容已確認，但自動建立會議記錄工作失敗。", message)
+        }
+        return (message, "")
+    }
+    if failureMessageLooksTechnical(message) {
+        return (genericFailureMessage(for: action), message)
+    }
+    return (message, "")
+}
+
+func noticeAfterUserSelectsMeeting(currentNotice: String, previous: String?, next: String) -> String {
+    previous == next ? currentNotice : ""
+}
+
 final class Desk: ObservableObject {
     @Published var meetings: [Meeting] = []
     @Published var selected: String?
@@ -451,14 +505,34 @@ final class Desk: ObservableObject {
     var repo: String { Bundle.main.object(forInfoDictionaryKey: "MeetingRepo") as? String ?? FileManager.default.currentDirectoryPath }
     var python: String { Bundle.main.object(forInfoDictionaryKey: "MeetingPython") as? String ?? "/usr/bin/python3" }
 
+    func presentNotice(_ text: String) {
+        error = nil
+        errorDetails = ""
+        showErrorDetails = false
+        notice = text
+    }
+    func dismissFailure() {
+        error = nil
+        errorDetails = ""
+        showErrorDetails = false
+    }
+    func selectMeeting(_ id: String) {
+        notice = noticeAfterUserSelectsMeeting(currentNotice: notice, previous: selected, next: id)
+        selected = id
+    }
     func reportFailure(_ message: String, action: String) {
-        if message.contains("/Users/") || message.contains("C:\\") || message.range(of: "[A-Za-z]{4,} ", options: .regularExpression) != nil {
-            errorDetails = message
-            error = action == "import" ? "音檔匯入失敗。請檢查音檔、會議資料夾及可用空間。" : "轉錄或匯入未完成。請檢查音檔、模型及可用空間。"
-        } else {
-            errorDetails = ""
-            error = message
-        }
+        let presented = failurePresentation(message, action: action)
+        notice = ""
+        showErrorDetails = false
+        errorDetails = presented.details
+        error = presented.text
+    }
+    func reportExistingImport(_ message: String) {
+        // 會議名稱可能是英文或含斜線，已匯入過的原文不可改寫。
+        notice = ""
+        showErrorDetails = false
+        errorDetails = ""
+        error = message
     }
 
     func call(_ request: [String: Any], failed: ((String) -> Void)? = nil, done: @escaping ([String: Any]) -> Void) {
@@ -484,7 +558,8 @@ final class Desk: ObservableObject {
             input.fileHandleForWriting.write(try JSONSerialization.data(withJSONObject: request))
             try input.fileHandleForWriting.close()
         } catch {
-            if let failed = failed { failed(error.localizedDescription) } else { self.error = error.localizedDescription }
+            if let failed = failed { failed(error.localizedDescription) }
+            else { self.reportFailure(error.localizedDescription, action: request["action"] as? String ?? "") }
             busy = false
             processing = false
             active = nil
@@ -523,15 +598,15 @@ final class Desk: ObservableObject {
                     done(value)
                 } else {
                     if final?["cancelled"] as? Bool == true {
-                        self.notice = "已取消，音檔已保留。可以稍後繼續。"
+                        self.presentNotice("已取消，音檔已保留。可以稍後繼續。")
                     } else {
                         let message = final?["error"] as? String ?? "背景程式未完成（\(process.terminationStatus)）。請重新開啟工具，或檢查 Python 路徑。"
                         if let existing = final?["existing_meeting"] as? [String: String], let folder = existing["id"] {
                             self.selected = folder
                             self.refresh()
-                        }
-                        if let failed = failed { failed(message) }
-                        else if final?["existing_meeting"] != nil { self.errorDetails = ""; self.error = message }
+                            if let failed = failed { failed(message) }
+                            else { self.reportExistingImport(message) }
+                        } else if let failed = failed { failed(message) }
                         else { self.reportFailure(message, action: request["action"] as? String ?? "") }
                     }
                     if ["process", "retranscribe"].contains(request["action"] as? String ?? "") { self.refresh() }
@@ -773,7 +848,7 @@ final class Desk: ObservableObject {
         if panel.runModal() == .OK, let url = panel.url { inspect(url) }
     }
     func inspect(_ url: URL) {
-        guard !busy else { notice = "請等待目前操作完成，再匯入音檔。"; return }
+        guard !busy else { presentNotice("請等待目前操作完成，再匯入音檔。"); return }
         call(["action": "inspect", "path": url.path]) { info in
             self.call(["action": "import", "path": url.path,
                        "title": info["title"] as? String ?? url.deletingPathExtension().lastPathComponent,
@@ -790,7 +865,7 @@ final class Desk: ObservableObject {
         progress = "保存音檔"
         call(["action": "import", "path": draft["path"] ?? "", "title": draft["title"] ?? "", "meeting_time": draft["meeting_time"] ?? ""]) { value in
             if let meeting = value["meeting"] as? [String: Any] { self.selected = meeting["id"] as? String }
-            self.notice = "音檔已保存。下一步：按「轉錄並整理」，產生 TXT／SRT。"
+            self.presentNotice("音檔已保存。下一步：按「轉錄並整理」，產生 TXT／SRT。")
             self.refresh()
         }
     }
@@ -871,16 +946,12 @@ final class Desk: ObservableObject {
     }
     func finishCleanedImport() {
         previewKind = "cleaned"
-        notice = "清洗稿已匯入。下一步：對照預清洗稿，再按「已檢查，確認清洗稿」。"
+        presentNotice("清洗稿已匯入。下一步：對照預清洗稿，再按「已檢查，確認清洗稿」。")
         refresh()
-    }
-    func showCleanedImportFailure(_ message: String) {
-        errorDetails = ""
-        error = message
     }
     func importCleanJob() {
         guard let selected = selected else { return }
-        call(["action": "import_job", "folder": selected], failed: showCleanedImportFailure) { _ in
+        call(["action": "import_job", "folder": selected]) { _ in
             self.finishCleanedImport()
         }
     }
@@ -891,7 +962,7 @@ final class Desk: ObservableObject {
         panel.allowedContentTypes = [.plainText]
         panel.allowsMultipleSelection = false
         if panel.runModal() == .OK, let url = panel.url {
-            call(["action": "import_cleaned", "folder": selected, "path": url.path], failed: showCleanedImportFailure) { _ in
+            call(["action": "import_cleaned", "folder": selected, "path": url.path]) { _ in
                 self.finishCleanedImport()
             }
         }
@@ -902,7 +973,7 @@ final class Desk: ObservableObject {
             if (value["meeting"] as? [String: Any])?["notes"] as? Bool == true {
                 self.previewKind = "notes"
             }
-            self.notice = "會議記錄草稿已匯入。請確認內容。這次沒有寫入 Notion。"
+            self.presentNotice("會議記錄草稿已匯入。請確認內容。這次沒有寫入 Notion。")
             self.refresh()
         }
     }
@@ -912,7 +983,7 @@ final class Desk: ObservableObject {
             let jobError = value["notes_job_error"] as? String ?? ""
             self.notice = value["next_step"] as? String ?? "清洗稿已確認。"
             if !jobError.isEmpty {
-                self.error = jobError
+                self.reportFailure(jobError, action: "review")
             } else if let notesJob = value["notes_job"] as? [String: Any] {
                 self.presentHandoff(notesJob, summary: true)
             }
@@ -1251,6 +1322,17 @@ struct ContentView: View {
         .onChange(of: desk.notesFormat) { desk.rememberNotesOptions() }
         .onChange(of: desk.notesProfile) { desk.rememberNotesOptions() }
         .onChange(of: desk.previewKind) { desk.readPreview() }
+        .onChange(of: desk.notice) {
+            if !desk.notice.isEmpty {
+                AccessibilityNotification.Announcement(desk.notice).post()
+            }
+        }
+        .onChange(of: desk.error) {
+            if let message = desk.error, !message.isEmpty {
+                AccessibilityNotification.Announcement("操作未完成。\(message)").post()
+            }
+        }
+        .background(DeskFailureHost(desk: desk))
         .sheet(isPresented: Binding(get: { desk.importDraft != nil }, set: { if !$0 { desk.importDraft = nil } })) {
             ImportView(desk: desk, draft: desk.importDraft ?? [:])
         }
@@ -1289,26 +1371,6 @@ struct ContentView: View {
         .sheet(item: $desk.notesFormatDraft) { draft in NotesFormatView(desk: desk, draft: draft) }
         .sheet(item: $desk.handoffNotice) { handoff in
             HandoffSheet(desk: desk, handoff: handoff)
-        }
-        .alert("操作未完成", isPresented: Binding(get: { desk.error != nil }, set: { if !$0 { desk.error = nil } })) {
-            Button("知道了", role: .cancel) { desk.error = nil }
-            if !desk.errorDetails.isEmpty { Button("詳細資訊…") { desk.showErrorDetails = true } }
-        } message: { Text(desk.error ?? "") }
-        .sheet(isPresented: $desk.showErrorDetails) {
-            DeskDialog(title: "錯誤詳細資訊", width: 480, height: 360) {
-                ScrollView {
-                    Text(desk.errorDetails)
-                        .textSelection(.enabled)
-                        .foregroundStyle(DeskTheme.text)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-            } footer: {
-                HStack {
-                    Spacer()
-                    Button("關閉") { desk.showErrorDetails = false }
-                        .buttonStyle(DeskPrimaryButtonStyle())
-                }
-            }
         }
         .alert("確認清洗稿內容", isPresented: $desk.showReview) {
             Button("已對照確認") { desk.approve() }
@@ -1357,7 +1419,7 @@ struct ContentView: View {
             ScrollView {
                 LazyVStack(spacing: 6) {
                     ForEach(desk.meetings.filter { search.isEmpty || ($0.title + $0.date).localizedCaseInsensitiveContains(search) }) { meeting in
-                        Button { desk.selected = meeting.id } label: {
+                        Button { desk.selectMeeting(meeting.id) } label: {
                             VStack(alignment: .leading, spacing: 5) {
                                 Text(meeting.title)
                                     .font(.system(size: 13, weight: .semibold))
@@ -1893,6 +1955,8 @@ struct ContentView: View {
         .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(DeskTheme.hairline, lineWidth: 1))
         .shadow(color: Color.black.opacity(0.08), radius: 12, y: 4)
         .frame(maxWidth: 560)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(title == nil ? message : "\(title ?? "")。\(message)")
     }
     func requestRetranscribe(_ meeting: Meeting) {
         desk.call(["action": "retranscribe_warning", "folder": meeting.id]) { value in
@@ -2127,6 +2191,242 @@ struct ContentView: View {
             Text(label).font(.system(size: 11, weight: .medium))
             Spacer(minLength: 4)
         }.foregroundStyle(complete ? DeskTheme.progressDone : .secondary)
+    }
+}
+
+private struct DeskFailureDialog: View {
+    @ObservedObject var desk: Desk
+    var body: some View {
+        DeskDialog(title: "操作未完成", subtitle: desk.error ?? "", width: 360) {
+            // 空白 middle 在 sheet 給無限高時會被撐開，改放固定高度的內容。
+            Color.clear.frame(height: 0)
+        } footer: {
+            HStack(spacing: 10) {
+                if !desk.errorDetails.isEmpty {
+                    Button("詳細資訊…") { desk.showErrorDetails = true }
+                        .buttonStyle(DeskSecondaryButtonStyle(fillsWidth: true))
+                }
+                Button("知道了") { desk.dismissFailure() }
+                    .buttonStyle(DeskPrimaryButtonStyle(fillsWidth: true))
+                    .keyboardShortcut(.defaultAction)
+            }
+        }
+        .accessibilityAddTraits(.isModal)
+    }
+}
+
+private struct DeskFailureDetailsDialog: View {
+    @ObservedObject var desk: Desk
+    var body: some View {
+        DeskDialog(title: "錯誤詳細資訊", width: 480, height: 360) {
+            ScrollView {
+                Text(desk.errorDetails)
+                    .textSelection(.enabled)
+                    .foregroundStyle(DeskTheme.text)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        } footer: {
+            HStack {
+                Spacer()
+                Button("關閉") { desk.showErrorDetails = false }
+                    .buttonStyle(DeskPrimaryButtonStyle())
+                    .keyboardShortcut(.defaultAction)
+            }
+        }
+        .accessibilityAddTraits(.isModal)
+    }
+}
+
+private final class DeskFailureSheetWindow: NSWindow {
+    var onReturn: (() -> Void)?
+    var onEscape: (() -> Void)?
+    override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { false }
+    override func cancelOperation(_ sender: Any?) { onEscape?() }
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if event.keyCode == 53 {
+            onEscape?()
+            return true
+        }
+        if event.keyCode == 36 || event.keyCode == 76 {
+            onReturn?()
+            return true
+        }
+        return super.performKeyEquivalent(with: event)
+    }
+}
+
+private struct DeskFailureHost: NSViewRepresentable {
+    @ObservedObject var desk: Desk
+    func makeCoordinator() -> Coordinator { Coordinator() }
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView()
+        context.coordinator.hostView = view
+        return view
+    }
+    func updateNSView(_ nsView: NSView, context: Context) {
+        context.coordinator.hostView = nsView
+        context.coordinator.schedule(desk: desk)
+    }
+    static func dismantleNSView(_ nsView: NSView, coordinator: Coordinator) {
+        coordinator.teardown()
+    }
+
+    final class Coordinator: NSObject {
+        enum Presented { case none, error, details }
+        weak var hostView: NSView?
+        private weak var desk: Desk?
+        private var presented: Presented = .none
+        private var sheetWindow: DeskFailureSheetWindow?
+        private var hosting: NSHostingView<AnyView>?
+        private weak var parentWindow: NSWindow?
+        private var scheduled = false
+        private var closing = false
+
+        func schedule(desk: Desk) {
+            self.desk = desk
+            guard !scheduled else { return }
+            scheduled = true
+            DispatchQueue.main.async { [weak self] in
+                self?.scheduled = false
+                self?.apply()
+            }
+        }
+
+        func teardown() {
+            NotificationCenter.default.removeObserver(self)
+            if let sheetWindow, let parent = sheetWindow.sheetParent {
+                parent.endSheet(sheetWindow)
+            }
+            sheetWindow = nil
+            hosting = nil
+            presented = .none
+        }
+
+        private func desiredState() -> Presented {
+            guard let desk else { return .none }
+            if desk.showErrorDetails && !desk.errorDetails.isEmpty { return .details }
+            if desk.error != nil { return .error }
+            return .none
+        }
+
+        private func apply() {
+            if closing { return }
+            let desired = desiredState()
+            if desired == .none {
+                if presented != .none || sheetWindow?.sheetParent != nil {
+                    endPresented()
+                }
+                return
+            }
+            if let sheetWindow, sheetWindow.sheetParent != nil {
+                if presented != desired { updateContent(desired) }
+                return
+            }
+            present(desired)
+        }
+
+        private func present(_ state: Presented) {
+            guard let desk, let main = hostView?.window ?? NSApp.mainWindow else {
+                DispatchQueue.main.async { [weak self] in self?.apply() }
+                return
+            }
+            let parent = topmostWindow(from: main)
+            if parent is DeskFailureSheetWindow {
+                DispatchQueue.main.async { [weak self] in self?.apply() }
+                return
+            }
+            let window = sheetWindow ?? makeSheetWindow(desk: desk)
+            sheetWindow = window
+            updateContent(state)
+            parentWindow = parent
+            presented = state
+            NotificationCenter.default.removeObserver(self, name: NSWindow.willCloseNotification, object: nil)
+            NotificationCenter.default.addObserver(self, selector: #selector(windowWillClose(_:)), name: NSWindow.willCloseNotification, object: nil)
+            parent.beginSheet(window) { [weak self] _ in
+                guard let self else { return }
+                self.closing = false
+                if self.sheetWindow === window {
+                    self.presented = .none
+                    if self.desiredState() == .none {
+                        self.sheetWindow = nil
+                        self.hosting = nil
+                    }
+                }
+                DispatchQueue.main.async { self.apply() }
+            }
+        }
+
+        private func updateContent(_ state: Presented) {
+            guard let desk, let sheetWindow else { return }
+            let root: AnyView = state == .details
+                ? AnyView(DeskFailureDetailsDialog(desk: desk))
+                : AnyView(DeskFailureDialog(desk: desk))
+            let hosting = self.hosting ?? NSHostingView(rootView: root)
+            hosting.rootView = root
+            hosting.layoutSubtreeIfNeeded()
+            var size = hosting.fittingSize
+            if size.width < 1 { size = NSSize(width: state == .details ? 480 : 360, height: state == .details ? 360 : 150) }
+            sheetWindow.contentView = hosting
+            sheetWindow.setContentSize(size)
+            self.hosting = hosting
+            presented = state
+        }
+
+        private func makeSheetWindow(desk: Desk) -> DeskFailureSheetWindow {
+            let window = DeskFailureSheetWindow(
+                contentRect: NSRect(x: 0, y: 0, width: 360, height: 150),
+                styleMask: [.titled, .fullSizeContentView],
+                backing: .buffered,
+                defer: false
+            )
+            window.titleVisibility = .hidden
+            window.titlebarAppearsTransparent = true
+            window.isReleasedWhenClosed = false
+            window.onEscape = { [weak desk] in
+                if desk?.showErrorDetails == true { desk?.showErrorDetails = false }
+                else { desk?.dismissFailure() }
+            }
+            window.onReturn = { [weak desk] in
+                if desk?.showErrorDetails == true { desk?.showErrorDetails = false }
+                else { desk?.dismissFailure() }
+            }
+            return window
+        }
+
+        private func endPresented() {
+            guard let sheetWindow, let parent = sheetWindow.sheetParent ?? parentWindow else {
+                presented = .none
+                self.sheetWindow = nil
+                hosting = nil
+                return
+            }
+            closing = true
+            parent.endSheet(sheetWindow)
+        }
+
+        @objc private func windowWillClose(_ notification: Notification) {
+            guard !closing, desiredState() != .none else { return }
+            guard let closingWindow = notification.object as? NSWindow else { return }
+            if closingWindow === sheetWindow { return }
+            if closingWindow === parentWindow || closingWindow === hostView?.window {
+                DispatchQueue.main.async { [weak self] in
+                    guard let self else { return }
+                    self.presented = .none
+                    self.apply()
+                }
+            }
+        }
+
+        private func topmostWindow(from window: NSWindow) -> NSWindow {
+            var current = window
+            var seen: Set<ObjectIdentifier> = [ObjectIdentifier(window)]
+            while let sheet = current.attachedSheet, seen.insert(ObjectIdentifier(sheet)).inserted {
+                if sheet is DeskFailureSheetWindow { break }
+                current = sheet
+            }
+            return current
+        }
     }
 }
 

@@ -59,6 +59,14 @@ if [ "$(uname -s)" = "Darwin" ]; then
       "$ROOT/desktop/MeetingNotesMarkdown.swift" "$ROOT/desktop/MeetingDesk.swift" "$ROOT/tests/desktop_stage_actions.swift" \
       -o "$STAGE_BIN"
     "$STAGE_BIN"
+    echo "Checking Mac import result presentation..."
+    IMPORT_BIN="$ROOT/.local/desktop-import-results"
+    xcrun swiftc -parse-as-library -swift-version 5 -D DESKTOP_UI_TEST \
+      -target "$(uname -m)-apple-macosx14.0" \
+      -module-cache-path "$ROOT/.local/swift-cache" \
+      "$ROOT/desktop/MeetingNotesMarkdown.swift" "$ROOT/desktop/MeetingDesk.swift" "$ROOT/tests/desktop_import_results.swift" \
+      -o "$IMPORT_BIN"
+    "$IMPORT_BIN"
     echo "Checking Mac meeting notes Markdown parser..."
     NOTES_BIN="$ROOT/.local/desktop-notes-markdown"
     xcrun swiftc -parse-as-library -swift-version 5 \
