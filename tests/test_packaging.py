@@ -176,6 +176,33 @@ class PackagingTests(unittest.TestCase):
         self.assertNotIn('繁體中文與英文', source)
         self.assertNotIn('self.busy = true', quiet)
 
+    def test_mac_appearance_switch_defaults_to_auto_and_applies_app_appearance(self):
+        source = (Path(__file__).resolve().parents[1] / 'desktop' / 'MeetingDesk.swift').read_text(encoding='utf-8')
+        sidebar = source.split('var sidebar: some View {', 1)[1].split('var welcome: some View {', 1)[0]
+        switcher = source.split('private struct AppearanceSwitcher:', 1)[1].split('private struct DeskPrimaryButtonStyle:', 1)[0]
+        appearance = source.split('enum DeskAppearance {', 1)[1].split('func sidebarDateLabel(', 1)[0]
+
+        self.assertIn('MeetingDesk.appearancePreference', source)
+        self.assertIn('return .auto', appearance)
+        self.assertIn('NSApp.appearance = appearance', appearance)
+        self.assertIn('NSAppearance(named: .aqua)', appearance)
+        self.assertIn('NSAppearance(named: .darkAqua)', appearance)
+        self.assertIn('accessibilityDisplayShouldReduceMotion', appearance)
+        self.assertIn('AppearanceSwitcher(desk: desk)', sidebar)
+        self.assertLess(sidebar.index('AppearanceSwitcher(desk: desk)'), sidebar.index('音訊留在這台 Mac'))
+        self.assertIn('.accessibilityLabel("外觀")', switcher)
+        self.assertIn('case day', source)
+        self.assertIn('return "日間"', source)
+        self.assertIn('return "夜間"', source)
+        self.assertIn('return "自動"', source)
+        self.assertIn('"已選取"', switcher)
+        self.assertIn('.focusable()', switcher)
+        self.assertIn('.onKeyPress(.leftArrow)', switcher)
+        self.assertIn('.onKeyPress(.rightArrow)', switcher)
+        self.assertIn('.onMoveCommand(perform: moveSelection)', switcher)
+        self.assertNotIn('.disabled(desk.busy)', switcher)
+        self.assertIn('applicationWillFinishLaunching', source)
+
     def test_development_paths_and_env_remain_unchanged(self):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)

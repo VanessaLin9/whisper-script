@@ -170,6 +170,145 @@ enum DeskTheme {
     }
 }
 
+enum DeskAppearancePreference: String, CaseIterable {
+    case day
+    case night
+    case auto
+
+    var title: String {
+        switch self {
+        case .day: return "日間"
+        case .night: return "夜間"
+        case .auto: return "自動"
+        }
+    }
+
+    var symbol: String? {
+        switch self {
+        case .day: return "sun.max"
+        case .night: return "moon"
+        case .auto: return nil
+        }
+    }
+}
+
+/// 外觀偏好用 App 層級套用，讓主畫面、彈窗、系統確認視窗與選單一起切換。
+enum DeskAppearance {
+    static let defaultsKey = "MeetingDesk.appearancePreference"
+
+    static func loadPreference() -> DeskAppearancePreference {
+        guard let raw = UserDefaults.standard.string(forKey: defaultsKey),
+              let value = DeskAppearancePreference(rawValue: raw) else {
+            return .auto
+        }
+        return value
+    }
+
+    static func persist(_ preference: DeskAppearancePreference) {
+        UserDefaults.standard.set(preference.rawValue, forKey: defaultsKey)
+    }
+
+    static func nsAppearance(for preference: DeskAppearancePreference) -> NSAppearance? {
+        switch preference {
+        case .day: return NSAppearance(named: .aqua)
+        case .night: return NSAppearance(named: .darkAqua)
+        case .auto: return nil
+        }
+    }
+
+    static func applyStoredPreference() {
+        apply(loadPreference(), animated: false, originInWindow: nil)
+    }
+
+    static func apply(_ preference: DeskAppearancePreference, animated: Bool, originInWindow: NSPoint?) {
+        persist(preference)
+        let next = nsAppearance(for: preference)
+        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        guard animated, !reduceMotion, let window = targetWindow(), let content = window.contentView else {
+            setAppearance(next)
+            return
+        }
+        reveal(on: window, content: content, appearance: next, originInWindow: originInWindow)
+    }
+
+    private static func targetWindow() -> NSWindow? {
+        NSApp.keyWindow ?? NSApp.windows.first { $0.isVisible }
+    }
+
+    private static func setAppearance(_ appearance: NSAppearance?) {
+        NSApp.appearance = appearance
+        for window in NSApp.windows {
+            window.appearance = appearance
+        }
+    }
+
+    private static func reveal(on window: NSWindow, content: NSView, appearance: NSAppearance?, originInWindow: NSPoint?) {
+        guard let bitmap = content.bitmapImageRepForCachingDisplay(in: content.bounds) else {
+            setAppearance(appearance)
+            return
+        }
+        content.cacheDisplay(in: content.bounds, to: bitmap)
+        let snapshot = NSImage(size: content.bounds.size)
+        snapshot.addRepresentation(bitmap)
+
+        setAppearance(appearance)
+        content.layoutSubtreeIfNeeded()
+        window.displayIfNeeded()
+
+        let overlay = NSImageView(frame: content.bounds)
+        overlay.image = snapshot
+        overlay.imageScaling = .scaleAxesIndependently
+        overlay.wantsLayer = true
+        overlay.autoresizingMask = [.width, .height]
+        content.addSubview(overlay, positioned: .above, relativeTo: nil)
+
+        let origin: NSPoint
+        if let originInWindow {
+            origin = content.convert(originInWindow, from: nil)
+        } else {
+            origin = NSPoint(x: 48, y: 36)
+        }
+        let bounds = overlay.bounds
+        let maxRadius = [
+            hypot(origin.x - bounds.minX, origin.y - bounds.minY),
+            hypot(origin.x - bounds.maxX, origin.y - bounds.minY),
+            hypot(origin.x - bounds.minX, origin.y - bounds.maxY),
+            hypot(origin.x - bounds.maxX, origin.y - bounds.maxY),
+        ].max() ?? max(bounds.width, bounds.height)
+
+        let mask = CAShapeLayer()
+        mask.frame = bounds
+        mask.fillRule = .evenOdd
+        mask.fillColor = NSColor.black.cgColor
+        overlay.layer?.mask = mask
+
+        let start = holePath(center: origin, radius: 0.5, bounds: bounds)
+        let end = holePath(center: origin, radius: maxRadius + 2, bounds: bounds)
+        mask.path = end
+
+        let animation = CABasicAnimation(keyPath: "path")
+        animation.fromValue = start
+        animation.toValue = end
+        animation.duration = 0.55
+        animation.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        animation.isRemovedOnCompletion = true
+
+        CATransaction.begin()
+        CATransaction.setCompletionBlock {
+            overlay.removeFromSuperview()
+        }
+        mask.add(animation, forKey: "deskAppearanceReveal")
+        CATransaction.commit()
+    }
+
+    private static func holePath(center: NSPoint, radius: CGFloat, bounds: CGRect) -> CGPath {
+        let path = CGMutablePath()
+        path.addRect(bounds)
+        path.addEllipse(in: CGRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2))
+        return path
+    }
+}
+
 func sidebarDateLabel(_ value: String) -> String {
     if value.count >= 10 {
         let start = value.index(value.startIndex, offsetBy: 5)
@@ -279,6 +418,7 @@ final class Desk: ObservableObject {
     @Published var showAgentWizard = false
     @Published var showAgentSetup = false
     @Published var agentHintDismissed = UserDefaults.standard.bool(forKey: "MeetingDesk.agentHintDismissed")
+    @Published var appearancePreference = DeskAppearance.loadPreference()
     @Published var agentConnection: [String: Any] = [:]
     private var meetingListTimer: Timer?
     private var listWatch: MeetingListWatch?
@@ -389,6 +529,12 @@ final class Desk: ObservableObject {
         // 關閉底部「還沒接上 AI 助理」提示後要記住，下次開啟不再出現（PR #60）。
         agentHintDismissed = true
         UserDefaults.standard.set(true, forKey: "MeetingDesk.agentHintDismissed")
+    }
+    func setAppearancePreference(_ preference: DeskAppearancePreference, originInWindow: NSPoint? = nil) {
+        // 處理中也可以切換外觀，不影響進行中的工作。
+        guard preference != appearancePreference else { return }
+        appearancePreference = preference
+        DeskAppearance.apply(preference, animated: true, originInWindow: originInWindow)
     }
     func load() {
         ensureMeetingListUpdates()
@@ -967,7 +1113,10 @@ struct ContentView: View {
             }
             return true
         }
-        .onAppear { desk.load() }
+        .onAppear {
+            DeskAppearance.applyStoredPreference()
+            desk.load()
+        }
         .onChange(of: desk.selected) {
             recleaning = false
             desk.profile = desk.cleanProfile(for: desk.meeting)
@@ -1049,7 +1198,7 @@ struct ContentView: View {
                     .foregroundStyle(DeskTheme.text)
                 Spacer(minLength: 0)
             }
-            .padding(.top, 14)
+            .padding(.top, 6) // 側欄「Meeting Desk」上移約 8 點，與紅黃綠燈對齊。
             .background(WindowDragHandle())
             TextField("搜尋會議", text: $search)
                 .textFieldStyle(.plain)
@@ -1144,6 +1293,7 @@ struct ContentView: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(desk.busy)
+                AppearanceSwitcher(desk: desk)
                 Label("音訊留在這台 Mac", systemImage: "internaldrive")
                     .font(.system(size: 10))
                     .foregroundStyle(DeskTheme.secondaryText)
@@ -1837,6 +1987,68 @@ struct ContentView: View {
     }
 }
 
+private struct AppearanceSwitcher: View {
+    @ObservedObject var desk: Desk
+
+    var body: some View {
+        HStack(spacing: 2) {
+            ForEach(DeskAppearancePreference.allCases, id: \.self) { option in
+                Button {
+                    desk.setAppearancePreference(option, originInWindow: NSApp.currentEvent?.locationInWindow)
+                } label: {
+                    HStack(spacing: 4) {
+                        if let symbol = option.symbol {
+                            Image(systemName: symbol)
+                                .font(.system(size: 10, weight: .semibold))
+                        }
+                        Text(option.title)
+                    }
+                    .font(.system(size: 11, weight: desk.appearancePreference == option ? .semibold : .medium))
+                    .foregroundStyle(desk.appearancePreference == option ? DeskTheme.text : DeskTheme.secondaryText)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 6)
+                    .background(desk.appearancePreference == option ? DeskTheme.selectedMeeting : Color.clear)
+                    .clipShape(Capsule())
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(option.title)
+                .accessibilityValue(desk.appearancePreference == option ? "已選取" : "未選取")
+                .accessibilityAddTraits(desk.appearancePreference == option ? .isSelected : [])
+            }
+        }
+        .padding(3)
+        .background(DeskTheme.searchFill)
+        .clipShape(Capsule())
+        .overlay(Capsule().strokeBorder(DeskTheme.hairline, lineWidth: 1))
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("外觀")
+        .focusable()
+        .onMoveCommand(perform: moveSelection)
+        .onKeyPress(.leftArrow) {
+            moveSelection(.left)
+            return .handled
+        }
+        .onKeyPress(.rightArrow) {
+            moveSelection(.right)
+            return .handled
+        }
+    }
+
+    private func moveSelection(_ direction: MoveCommandDirection) {
+        let options = DeskAppearancePreference.allCases
+        guard let index = options.firstIndex(of: desk.appearancePreference) else { return }
+        switch direction {
+        case .left:
+            desk.setAppearancePreference(options[max(index - 1, 0)])
+        case .right:
+            desk.setAppearancePreference(options[min(index + 1, options.count - 1)])
+        default:
+            break
+        }
+    }
+}
+
 private struct DeskPrimaryButtonStyle: ButtonStyle {
     var large = false
     // 側欄「接上 AI 助理」要佔滿整列；fixedSize 會讓外層 maxWidth 失效（PR #60）。
@@ -2198,6 +2410,9 @@ struct SettingsView: View {
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     static var desk: Desk?
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        DeskAppearance.applyStoredPreference()
+    }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         if let desk = Self.desk, desk.hasUnsavedEdits {
             let alert = NSAlert()
