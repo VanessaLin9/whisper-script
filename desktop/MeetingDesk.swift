@@ -192,11 +192,12 @@ enum DeskAppearancePreference: String, CaseIterable {
     }
 }
 
-/// 外觀偏好用 App 層級套用，讓主畫面、彈窗、系統確認視窗與選單一起切換。
+/// 外觀偏好用 App 層級套用，讓主畫面、彈窗、系統確認視窗與選單一起切換（PR #63）。
 enum DeskAppearance {
     static let defaultsKey = "MeetingDesk.appearancePreference"
 
     static func loadPreference() -> DeskAppearancePreference {
+        // 沒設定過時預設自動，跟隨 macOS（PR #63）。
         guard let raw = UserDefaults.standard.string(forKey: defaultsKey),
               let value = DeskAppearancePreference(rawValue: raw) else {
             return .auto
@@ -212,7 +213,7 @@ enum DeskAppearance {
         switch preference {
         case .day: return NSAppearance(named: .aqua)
         case .night: return NSAppearance(named: .darkAqua)
-        case .auto: return nil
+        case .auto: return nil // 交回系統外觀，切換 macOS 時不必重開（PR #63）。
         }
     }
 
@@ -224,6 +225,7 @@ enum DeskAppearance {
         persist(preference)
         let next = nsAppearance(for: preference)
         let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        // 減少動態效果或啟動套用時直接切換，不做展開動畫（PR #63）。
         guard animated, !reduceMotion, let window = targetWindow(), let content = window.contentView else {
             setAppearance(next)
             return
@@ -236,6 +238,7 @@ enum DeskAppearance {
     }
 
     private static func setAppearance(_ appearance: NSAppearance?) {
+        // 用 App 層級外觀，系統確認視窗、選單與檔案選擇器才會一起變（PR #63）。
         NSApp.appearance = appearance
         for window in NSApp.windows {
             window.appearance = appearance
@@ -531,7 +534,7 @@ final class Desk: ObservableObject {
         UserDefaults.standard.set(true, forKey: "MeetingDesk.agentHintDismissed")
     }
     func setAppearancePreference(_ preference: DeskAppearancePreference, originInWindow: NSPoint? = nil) {
-        // 處理中也可以切換外觀，不影響進行中的工作。
+        // 處理中也可以切換外觀，不影響進行中的工作（PR #63）。
         guard preference != appearancePreference else { return }
         appearancePreference = preference
         DeskAppearance.apply(preference, animated: true, originInWindow: originInWindow)
@@ -1198,7 +1201,7 @@ struct ContentView: View {
                     .foregroundStyle(DeskTheme.text)
                 Spacer(minLength: 0)
             }
-            .padding(.top, 6) // 側欄「Meeting Desk」上移約 8 點，與紅黃綠燈對齊。
+            .padding(.top, 6) // 側欄「Meeting Desk」上移約 8 點，與紅黃綠燈對齊（PR #63）。
             .background(WindowDragHandle())
             TextField("搜尋會議", text: $search)
                 .textFieldStyle(.plain)
@@ -2023,6 +2026,7 @@ private struct AppearanceSwitcher: View {
         .overlay(Capsule().strokeBorder(DeskTheme.hairline, lineWidth: 1))
         .accessibilityElement(children: .contain)
         .accessibilityLabel("外觀")
+        // Tab 聚焦此群組後，左右鍵可切換三個選項（PR #63）。
         .focusable()
         .onMoveCommand(perform: moveSelection)
         .onKeyPress(.leftArrow) {
