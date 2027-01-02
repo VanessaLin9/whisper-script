@@ -83,4 +83,12 @@ if [ "$(uname -s)" = "Darwin" ]; then
       "$ROOT/desktop/MeetingNotesMarkdown.swift" "$ROOT/tests/desktop_notes_markdown.swift" \
       -o "$NOTES_BIN"
     "$NOTES_BIN"
+    echo "Checking Mac transcription progress rules..."
+    PROGRESS_BIN="$ROOT/.local/desktop-transcription-progress"
+    xcrun swiftc -parse-as-library -swift-version 5 -D DESKTOP_UI_TEST \
+      -target "$(uname -m)-apple-macosx14.0" \
+      -module-cache-path "$ROOT/.local/swift-cache" \
+      "$ROOT/desktop/MeetingNotesMarkdown.swift" "$ROOT/desktop/MeetingDesk.swift" "$ROOT/tests/desktop_transcription_progress.swift" \
+      -o "$PROGRESS_BIN"
+    "$PROGRESS_BIN"
 fi

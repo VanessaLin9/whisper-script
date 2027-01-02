@@ -166,6 +166,15 @@ enum DeskTheme {
     static let dropBorder = deskAdaptiveColor(light: 0x5E7197, dark: 0xB2C5D5)
     static let searchFill = deskAdaptiveColor(light: 0xF7FAFB, dark: 0x2C3341)
     static let confirmed = deskAdaptiveColor(light: 0x3F8468, dark: 0x8FCBB0)
+    // 水杯只用少量水色，日夜都跟灰藍主題走，避免另開一套配色。
+    static let glassStroke = deskAdaptiveColor(light: 0x8AA3B8, dark: 0x9BB0C2)
+    static let glassWaterTop = deskAdaptiveColor(light: 0xB7D0E4, dark: 0x8AADC8)
+    static let glassWaterBottom = deskAdaptiveColor(light: 0x7AA3C4, dark: 0x5A7F9C)
+    static let glassWaterSurface = deskAdaptiveColor(light: 0xC5D9EA, dark: 0x9BB8D0)
+    static let glassStream = deskAdaptiveColor(light: 0x7EA6C4, dark: 0x8FB4D0)
+    static let glassBody = deskAdaptiveColor(light: 0xF4F8FB, dark: 0x252B36)
+    static let glassHighlight = deskAdaptiveColor(light: 0xFFFFFF, dark: 0xD5E2EC, lightAlpha: 0.78, darkAlpha: 0.28)
+    static let glassShadow = deskAdaptiveColor(light: 0x8AA3B8, dark: 0x000000, lightAlpha: 0.16, darkAlpha: 0.34)
     // 日間彈窗用側欄淺灰底、輸入框用白底，避免跟卡片幾乎同色（PR #61）。
     static let dialogFill = deskAdaptiveColor(light: 0xEAEFF4, dark: 0x1C2029)
     static let fieldFill = deskAdaptiveColor(light: 0xFDFEFE, dark: 0x2C3341)
@@ -458,12 +467,223 @@ func noticeAfterUserSelectsMeeting(currentNotice: String, previous: String?, nex
     previous == next ? currentNotice : ""
 }
 
+func deskJSONInt(_ value: Any?) -> Int? {
+    switch value {
+    case let number as Int:
+        return number
+    case let number as Int64:
+        return Int(number)
+    case let number as Double:
+        guard number.isFinite else { return nil }
+        return Int(number)
+    case let number as NSNumber:
+        return number.intValue
+    default:
+        return nil
+    }
+}
+
+func transcriptionStageLabel(_ stage: String) -> String {
+    let labels = [
+        "validate_input": "檢查音訊",
+        "check_outputs": "檢查輸出",
+        "normalize": "準備音訊",
+        "transcribe": "Whisper 正在轉錄",
+        "validate_artifacts": "檢查逐字稿",
+        "cleanup": "整理產物",
+        "preclean": "整理逐字稿段落",
+    ]
+    return labels[stage] ?? stage
+}
+
+/// 同一份進度狀態給水杯、數字、剩餘時間與操作列第 2 段共用，避免各畫面各算一次。
+struct TranscriptionProgressState: Equatable {
+    var folder: String = ""
+    var generation: Int = 0
+    var running = false
+    var stopping = false
+    var holding = false
+    var stage = ""
+    var message = ""
+    var percent: Int? = nil
+    var remainingMinutes: Int? = nil
+
+    static let idle = TranscriptionProgressState()
+
+    var organizing: Bool {
+        ["validate_artifacts", "cleanup", "preclean"].contains(stage)
+    }
+
+    var showsGlass: Bool { running && !stopping && !folder.isEmpty }
+
+    var displayedPercent: Int? {
+        if organizing { return 100 }
+        return percent
+    }
+
+    var waterFill: Double {
+        if organizing { return 1 }
+        guard let percent else { return 0 }
+        return Double(min(max(percent, 0), 100)) / 100
+    }
+}
+
+func startTranscriptionProgress(folder: String, generation: Int) -> TranscriptionProgressState {
+    TranscriptionProgressState(
+        folder: folder,
+        generation: generation,
+        running: true,
+        stopping: false,
+        stage: "",
+        message: "準備開始",
+        percent: nil,
+        remainingMinutes: nil
+    )
+}
+
+func applyTranscriptionProgress(
+    _ state: TranscriptionProgressState,
+    generation: Int,
+    stage: String,
+    status: String,
+    message: String,
+    percent: Int?,
+    remainingMinutes: Int?
+) -> TranscriptionProgressState {
+    // 已取消、已結束或下一次已開始時，遲到事件不可把水杯叫回來。
+    guard state.running, !state.stopping, state.generation == generation else { return state }
+    if status == "cancelled" || status == "failed" {
+        var stopped = state
+        stopped.stopping = true
+        return stopped
+    }
+    var next = state
+    if !stage.isEmpty { next.stage = stage }
+    next.message = transcriptionProgressMessage(message: message, stage: next.stage, fallback: next.message)
+    if next.organizing {
+        next.percent = 100
+        next.remainingMinutes = nil
+        return next
+    }
+    if let percent {
+        let clamped = min(max(percent, 0), 100)
+        if let current = next.percent, clamped < current {
+            // 同一次轉錄只往前；倒退事件連剩餘時間也不採用。
+            return state
+        }
+        if let current = next.percent {
+            if clamped > current { next.percent = clamped }
+        } else {
+            next.percent = clamped
+        }
+    }
+    if let remainingMinutes, remainingMinutes >= 1, next.percent != nil {
+        next.remainingMinutes = remainingMinutes
+    } else if percent != nil {
+        next.remainingMinutes = nil
+    }
+    return next
+}
+
+func transcriptionGlassCaption(_ state: TranscriptionProgressState) -> String {
+    if state.organizing { return "整理逐字稿段落" }
+    if state.percent != nil, let minutes = state.remainingMinutes {
+        return "估計還要約 \(minutes) 分鐘"
+    }
+    if !state.message.isEmpty { return state.message }
+    let label = transcriptionStageLabel(state.stage)
+    return label.isEmpty ? "準備開始" : label
+}
+
+func transcriptionAccessibilityValue(_ state: TranscriptionProgressState) -> String {
+    if let percent = state.displayedPercent {
+        if state.organizing { return "\(percent)%，整理逐字稿段落" }
+        if let minutes = state.remainingMinutes {
+            return "\(percent)%，估計還要約 \(minutes) 分鐘"
+        }
+        return "\(percent)%"
+    }
+    return transcriptionGlassCaption(state)
+}
+
+func transcriptionGlassVisible(_ state: TranscriptionProgressState, meetingId: String) -> Bool {
+    state.showsGlass && state.folder == meetingId
+}
+
+func transcriptionMeterVisible(_ state: TranscriptionProgressState, meetingId: String) -> Bool {
+    // 取消後停止期間仍算同一場轉錄，進度條不可先跳回舊階段。
+    state.running && !state.folder.isEmpty && state.folder == meetingId
+}
+
+func transcriptionMeterSecondFill(_ state: TranscriptionProgressState, meetingId: String) -> Double? {
+    guard transcriptionGlassVisible(state, meetingId: meetingId), let percent = state.displayedPercent else { return nil }
+    return Double(percent) / 100
+}
+
+let transcriptionStoppingProgress = "正在停止並保留音檔"
+
+func transcriptionVisibleProgress(incoming: String, stopping: Bool) -> String {
+    stopping ? transcriptionStoppingProgress : incoming
+}
+
+func transcriptionProgressMessage(message: String, stage: String, fallback: String = "") -> String {
+    let text = message.trimmingCharacters(in: .whitespacesAndNewlines)
+    let label = transcriptionStageLabel(stage)
+    if text.isEmpty { return label.isEmpty ? fallback : label }
+    // normalize 完成事件會把輸出路徑放進 message，畫面與 VoiceOver 都不可唸出路徑。
+    if text.hasPrefix("/") || text.hasPrefix("~") {
+        return label.isEmpty ? fallback : label
+    }
+    return text
+}
+
+func transcriptionCompletionResetsPreview(selected: String?, transcribedFolder: String) -> Bool {
+    selected == transcribedFolder
+}
+
+func holdTranscriptionProgress(_ state: TranscriptionProgressState) -> TranscriptionProgressState {
+    var next = state
+    next.holding = true
+    next.running = true
+    next.stopping = false
+    next.stage = "preclean"
+    next.percent = 100
+    next.remainingMinutes = nil
+    next.message = "整理逐字稿段落"
+    return next
+}
+
+func transcriptionHoldShouldClear(
+    state: TranscriptionProgressState,
+    selected: String?,
+    meetingPresent: Bool,
+    previewReady: Bool,
+    failed: Bool
+) -> Bool {
+    guard state.holding else { return false }
+    if failed { return true }
+    if selected != state.folder { return true }
+    if !meetingPresent { return true }
+    return previewReady
+}
+
+func transcriptionHoldKeepsActionBar(_ state: TranscriptionProgressState, meetingId: String) -> Bool {
+    state.holding && state.folder == meetingId
+}
+
+func hidesPreviewChrome(meeting: Meeting, transcription: TranscriptionProgressState) -> Bool {
+    if transcriptionGlassVisible(transcription, meetingId: meeting.id) { return true }
+    return meetingActionStage(meeting) == .pendingTranscription
+}
+
 final class Desk: ObservableObject {
     @Published var meetings: [Meeting] = []
     @Published var selected: String?
     @Published var busy = false
     @Published var processing = false
     @Published var progress = ""
+    @Published var transcription = TranscriptionProgressState.idle
+    private var callGeneration = 0
     @Published var notice = ""
     @Published var error: String?
     @Published var errorDetails = ""
@@ -519,6 +739,16 @@ final class Desk: ObservableObject {
     func selectMeeting(_ id: String) {
         notice = noticeAfterUserSelectsMeeting(currentNotice: notice, previous: selected, next: id)
         selected = id
+        // 完成後若切到別場，水杯不可繼續停在畫面上。
+        if transcriptionHoldShouldClear(
+            state: transcription,
+            selected: selected,
+            meetingPresent: meetings.contains(where: { $0.id == transcription.folder }),
+            previewReady: false,
+            failed: false
+        ) {
+            clearTranscriptionProgress()
+        }
     }
     func reportFailure(_ message: String, action: String) {
         let presented = failurePresentation(message, action: action)
@@ -535,9 +765,25 @@ final class Desk: ObservableObject {
         error = message
     }
 
+    func cancelTranscription() {
+        guard processing else { return }
+        transcription.stopping = true
+        progress = transcriptionStoppingProgress
+        active?.terminate()
+    }
+    func clearTranscriptionProgress() {
+        transcription = .idle
+    }
     func call(_ request: [String: Any], failed: ((String) -> Void)? = nil, done: @escaping ([String: Any]) -> Void) {
         guard !busy else { return }
         busy = true
+        callGeneration += 1
+        let generation = callGeneration
+        if processing {
+            transcription.generation = generation
+            transcription.running = true
+            if transcription.folder.isEmpty { transcription.folder = selected ?? "" }
+        }
         let process = Process()
         let input = Pipe(), output = Pipe(), errors = Pipe()
         process.executableURL = URL(fileURLWithPath: python)
@@ -562,6 +808,7 @@ final class Desk: ObservableObject {
             else { self.reportFailure(error.localizedDescription, action: request["action"] as? String ?? "") }
             busy = false
             processing = false
+            clearTranscriptionProgress()
             active = nil
             errors.fileHandleForReading.readabilityHandler = nil
             return
@@ -580,10 +827,37 @@ final class Desk: ObservableObject {
                     if event["type"] as? String == "result" { result = event }
                     if event["type"] as? String == "progress" {
                         let stage = event["stage"] as? String ?? ""
-                        let labels = ["validate_input": "檢查音訊", "check_outputs": "檢查輸出", "normalize": "準備音訊", "transcribe": "Whisper 正在轉錄", "validate_artifacts": "檢查逐字稿", "cleanup": "整理產物", "preclean": "整理逐字稿段落"]
-                        let label = labels[stage] ?? stage
+                        let status = event["status"] as? String ?? ""
+                        let label = transcriptionStageLabel(stage)
                         let message = event["message"] as? String ?? ""
-                        DispatchQueue.main.async { self.progress = message.isEmpty ? label : message }
+                        // 百分比與剩餘時間只讀結構化欄位，不從中文 message 拆數字。
+                        let percent = deskJSONInt(event["percent"])
+                        let remainingMinutes = deskJSONInt(event["remaining_minutes"])
+                        DispatchQueue.main.async {
+                            guard generation == self.callGeneration, self.busy else { return }
+                            let incoming = transcriptionProgressMessage(message: message, stage: stage, fallback: label)
+                            // 取消後遲到的 cancelled 事件常帶英文原文，不可蓋掉停止說明。
+                            if self.processing && self.transcription.stopping {
+                                self.progress = transcriptionVisibleProgress(incoming: incoming, stopping: true)
+                                return
+                            }
+                            if self.processing {
+                                self.transcription = applyTranscriptionProgress(
+                                    self.transcription,
+                                    generation: generation,
+                                    stage: stage,
+                                    status: status,
+                                    message: message,
+                                    percent: percent,
+                                    remainingMinutes: remainingMinutes
+                                )
+                                if self.transcription.stopping {
+                                    self.progress = transcriptionVisibleProgress(incoming: incoming, stopping: true)
+                                    return
+                                }
+                            }
+                            self.progress = transcriptionVisibleProgress(incoming: incoming, stopping: false)
+                        }
                     }
                 }
             }
@@ -591,12 +865,24 @@ final class Desk: ObservableObject {
             errors.fileHandleForReading.readabilityHandler = nil
             let final = result
             DispatchQueue.main.async {
+                guard generation == self.callGeneration else { return }
+                let transcriptionCall = ["process", "retranscribe"].contains(request["action"] as? String ?? "")
+                let succeeded = final?["ok"] as? Bool == true
                 self.busy = false
                 self.active = nil
                 self.processing = false
+                if transcriptionCall, succeeded, !self.transcription.stopping, !self.transcription.folder.isEmpty {
+                    // 清單與預覽還沒回來前先維持滿杯，避免閃回待轉錄畫面。
+                    self.transcription = holdTranscriptionProgress(self.transcription)
+                } else if transcriptionCall || !self.transcription.holding {
+                    self.clearTranscriptionProgress()
+                }
                 if let value = final, value["ok"] as? Bool == true {
                     done(value)
                 } else {
+                    if self.transcription.holding {
+                        self.clearTranscriptionProgress()
+                    }
                     if final?["cancelled"] as? Bool == true {
                         self.presentNotice("已取消，音檔已保留。可以稍後繼續。")
                     } else {
@@ -609,7 +895,7 @@ final class Desk: ObservableObject {
                         } else if let failed = failed { failed(message) }
                         else { self.reportFailure(message, action: request["action"] as? String ?? "") }
                     }
-                    if ["process", "retranscribe"].contains(request["action"] as? String ?? "") { self.refresh() }
+                    if transcriptionCall { self.refresh() }
                 }
             }
         }
@@ -665,6 +951,15 @@ final class Desk: ObservableObject {
             self.meetings = (value["meetings"] as? [[String: Any]] ?? []).map(Meeting.init)
             if let warnings = value["warnings"] as? [String], !warnings.isEmpty { self.notice = warnings.joined(separator: "\n") }
             if let selected = self.selected, !self.meetings.contains(where: { $0.id == selected }) { self.selected = nil }
+            if transcriptionHoldShouldClear(
+                state: self.transcription,
+                selected: self.selected,
+                meetingPresent: self.meetings.contains(where: { $0.id == self.transcription.folder }),
+                previewReady: false,
+                failed: false
+            ) {
+                self.clearTranscriptionProgress()
+            }
             self.readPreview()
         }
     }
@@ -794,17 +1089,22 @@ final class Desk: ObservableObject {
         previewToken = ""
         previewCues = []
         previewEditError = ""
-        guard let meeting = meeting, !meeting.needsOrganization else { return }
+        guard let meeting = meeting, !meeting.needsOrganization else {
+            if transcription.holding { clearTranscriptionProgress() }
+            return
+        }
         if meeting.preferredPreviewKind == nil {
             preview = "尚未產生稿件。請先轉錄並整理音檔。"
+            if transcription.holding { clearTranscriptionProgress() }
             return
         }
         let kind = previewKind
         if kind == "notes" && !meeting.notes {
             preview = "尚未產生會議記錄。"
+            if transcription.holding { clearTranscriptionProgress() }
             return
         }
-        call(["action": "preview", "folder": meeting.id, "kind": kind]) { value in
+        let applyPreview: ([String: Any]) -> Void = { value in
             guard self.selected == meeting.id, self.previewKind == kind else { return }
             self.preview = value["text"] as? String ?? ""
             self.previewPath = value["path"] as? String ?? ""
@@ -812,7 +1112,31 @@ final class Desk: ObservableObject {
             self.previewEditable = value["editable"] as? Bool ?? false
             self.previewEditError = value["edit_error"] as? String ?? ""
             self.previewCues = (value["cues"] as? [[String: Any]] ?? []).map(SubtitleCue.init)
+            if transcriptionHoldShouldClear(
+                state: self.transcription,
+                selected: self.selected,
+                meetingPresent: true,
+                previewReady: true,
+                failed: false
+            ) {
+                self.clearTranscriptionProgress()
+            }
         }
+        // 轉錄中仍可切到別場會議，預覽改走安靜讀取，避免被 busy 擋住。
+        if busy {
+            launchQuiet(["action": "preview", "folder": meeting.id, "kind": kind]) { value in
+                guard let value, value["ok"] as? Bool == true else {
+                    if self.transcription.holding { self.clearTranscriptionProgress() }
+                    return
+                }
+                applyPreview(value)
+            }
+            return
+        }
+        call(["action": "preview", "folder": meeting.id, "kind": kind], failed: { message in
+            if self.transcription.holding { self.clearTranscriptionProgress() }
+            self.reportFailure(message, action: "preview")
+        }, done: applyPreview)
     }
     func beginEdit() {
         guard !busy, let meeting = meeting, previewEditable, !previewToken.isEmpty else { return }
@@ -874,12 +1198,18 @@ final class Desk: ObservableObject {
         processing = true
         progress = "準備開始"
         notice = ""
+        // 新的轉錄（含重轉、取消後續跑、上次失敗）都從沒有百分比開始。
+        transcription = startTranscriptionProgress(folder: selected, generation: callGeneration + 1)
+        let transcribedFolder = selected
         call(["action": retranscribe ? "retranscribe" : "process", "folder": selected]) { result in
             let files = result["files"] as? [String: String] ?? [:]
             let next = self.agentConnection["status"] as? String == "已接上" ? "下一步：按「清洗」交給 AI 助理；不清洗、直接使用 TXT／SRT 也可以。" : "下一步：按左側「接上 AI 助理」，才能請助理清洗；也可直接使用 TXT／SRT。"
             let backup = result["backup"] as? String
             self.notice = "轉錄完成。TXT：\(files["raw"] ?? "")　SRT：\(files["srt"] ?? "")。可按資料夾開啟。\(backup.map { "舊稿已備份至：\($0)。" } ?? "")\(next)"
-            self.previewKind = "prepared"
+            // 完成時若已切到別場，只更新清單與提示，不可改那場的預覽分頁。
+            if transcriptionCompletionResetsPreview(selected: self.selected, transcribedFolder: transcribedFolder) {
+                self.previewKind = "prepared"
+            }
             self.refresh()
         }
     }
@@ -1497,7 +1827,8 @@ struct ContentView: View {
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
-                        .disabled(desk.busy)
+                        // 轉錄中仍可點別場會議；其他忙碌操作維持不能切換。
+                        .disabled(desk.busy && !desk.processing)
                     }
                 }
             }
@@ -1602,11 +1933,18 @@ struct ContentView: View {
     func nextStepText(_ meeting: Meeting) -> String {
         !meeting.prepared ? "轉錄並整理，產生 TXT／SRT" : meeting.cleaned && !meeting.reviewed ? "對照清洗稿並確認" : meeting.reviewed ? meeting.nextStep : desk.agentConnection["status"] as? String != "已接上" ? "按左側「接上 AI 助理」，才能請助理清洗" : meeting.cleanHandoff ? "把剪貼簿裡的指令貼給你的 AI 助理，完成後匯入清洗稿" : "按清洗交給 AI 助理；也可直接使用 TXT／SRT"
     }
-    func progressInfo(_ meeting: Meeting) -> (filled: Int, partial: Bool, label: String, confirmed: Bool) {
-        if meeting.reviewed { return (4, false, "內容已由你確認", true) }
-        if meeting.cleaned { return (3, false, "內容確認 4 / 4", false) }
-        if meeting.prepared { return (2, false, "LLM 清洗 3 / 4", false) }
-        return (1, desk.processing, "轉錄與預清洗 2 / 4", false)
+    func progressInfo(_ meeting: Meeting) -> (filled: Int, partial: Bool, label: String, confirmed: Bool, secondFill: Double?) {
+        if transcriptionMeterVisible(desk.transcription, meetingId: meeting.id) {
+            if desk.transcription.stopping {
+                return (1, true, "轉錄與預清洗 2 / 4", false, nil)
+            }
+            let fill = transcriptionMeterSecondFill(desk.transcription, meetingId: meeting.id)
+            return (1, fill == nil, "轉錄與預清洗 2 / 4", false, fill)
+        }
+        if meeting.reviewed { return (4, false, "內容已由你確認", true, nil) }
+        if meeting.cleaned { return (3, false, "內容確認 4 / 4", false, nil) }
+        if meeting.prepared { return (2, false, "LLM 清洗 3 / 4", false, nil) }
+        return (1, false, "轉錄與預清洗 2 / 4", false, nil)
     }
     @ViewBuilder func topBar(meeting: Meeting?) -> some View {
         HStack(alignment: .center, spacing: 10) {
@@ -1676,18 +2014,20 @@ struct ContentView: View {
                 VStack(spacing: 0) {
                     actionBar(meeting)
                         .padding(.bottom, 12)
-                    previewTabs(meeting)
-                        .padding(.bottom, 8)
-                    if !desk.previewEditError.isEmpty {
-                        Text(desk.previewEditError).font(.caption).foregroundStyle(.orange)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    if desk.previewKind == "srt" {
-                        Label("時間碼已鎖定，僅可訂正字幕文字", systemImage: "lock.fill")
-                            .font(.caption)
-                            .foregroundStyle(DeskTheme.secondaryText)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(.bottom, 6)
+                    if !hidesPreviewChrome(meeting: meeting, transcription: desk.transcription) {
+                        previewTabs(meeting)
+                            .padding(.bottom, 8)
+                        if !desk.previewEditError.isEmpty {
+                            Text(desk.previewEditError).font(.caption).foregroundStyle(.orange)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        if desk.previewKind == "srt" {
+                            Label("時間碼已鎖定，僅可訂正字幕文字", systemImage: "lock.fill")
+                                .font(.caption)
+                                .foregroundStyle(DeskTheme.secondaryText)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.bottom, 6)
+                        }
                     }
                     previewBody(meeting)
                         .modifier(PreviewTabFade(kind: desk.previewKind))
@@ -1695,6 +2035,8 @@ struct ContentView: View {
                         .font(.system(size: 10))
                         .foregroundStyle(DeskTheme.secondaryText)
                         .padding(.vertical, 10)
+                        .opacity(hidesPreviewChrome(meeting: meeting, transcription: desk.transcription) ? 0 : 1)
+                        .accessibilityHidden(hidesPreviewChrome(meeting: meeting, transcription: desk.transcription))
                 }
                 .frame(maxWidth: 720) // 操作列與內文置中並限制寬度（PR #60）。
                 .frame(maxWidth: .infinity)
@@ -1764,12 +2106,33 @@ struct ContentView: View {
     }
     @ViewBuilder func actionBarMessage(_ meeting: Meeting) -> some View {
         // 處理中要蓋過重新清洗，否則進度與「取消轉錄」會被藏起來（PR #60）。
-        if desk.busy {
-            Text(desk.processing ? desk.progress : "處理中…")
+        if transcriptionHoldKeepsActionBar(desk.transcription, meetingId: meeting.id) {
+            Text("轉錄中")
                 .font(.system(size: 12))
                 .foregroundStyle(DeskTheme.text)
                 .lineLimit(2)
                 .frame(maxWidth: .infinity, alignment: .leading)
+        } else if desk.busy {
+            if desk.processing && desk.transcription.folder == meeting.id {
+                // 內容區已有階段或剩餘時間，操作列只留「轉錄中」；取消後仍顯示停止說明。
+                Text(desk.transcription.stopping ? desk.progress : "轉錄中")
+                    .font(.system(size: 12))
+                    .foregroundStyle(DeskTheme.text)
+                    .lineLimit(2)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            } else if desk.processing {
+                Text("下一步：\(nextStepText(meeting))")
+                    .font(.system(size: 12))
+                    .foregroundStyle(DeskTheme.secondaryText)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                Text("處理中…")
+                    .font(.system(size: 12))
+                    .foregroundStyle(DeskTheme.text)
+                    .lineLimit(2)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
         } else if recleaning {
             Text("重新清洗")
                 .font(.system(size: 12, weight: .semibold))
@@ -1784,9 +2147,11 @@ struct ContentView: View {
         }
     }
     @ViewBuilder func actionBarControls(_ meeting: Meeting) -> some View {
-        if desk.busy {
-            if desk.processing {
-                Button("取消轉錄") { desk.active?.terminate(); desk.progress = "正在停止並保留音檔" }
+        if transcriptionHoldKeepsActionBar(desk.transcription, meetingId: meeting.id) {
+            EmptyView()
+        } else if desk.busy {
+            if desk.processing && desk.transcription.folder == meeting.id && !desk.transcription.stopping {
+                Button("取消轉錄") { desk.cancelTranscription() }
                     .buttonStyle(DeskSecondaryButtonStyle())
             }
         } else if recleaning {
@@ -1811,8 +2176,8 @@ struct ContentView: View {
                 .foregroundStyle(DeskTheme.text)
                 .lineLimit(2)
                 .frame(maxWidth: .infinity, alignment: .leading)
-            if desk.processing {
-                Button("取消轉錄") { desk.active?.terminate(); desk.progress = "正在停止並保留音檔" }
+            if desk.processing && !desk.transcription.stopping {
+                Button("取消轉錄") { desk.cancelTranscription() }
                     .buttonStyle(DeskSecondaryButtonStyle())
             }
         }
@@ -1841,13 +2206,24 @@ struct ContentView: View {
         .font(.system(size: 12))
         .disabled(desk.busy)
     }
-    func progressMeter(_ progress: (filled: Int, partial: Bool, label: String, confirmed: Bool)) -> some View {
+    func progressMeter(_ progress: (filled: Int, partial: Bool, label: String, confirmed: Bool, secondFill: Double?)) -> some View {
         HStack(spacing: 8) {
             HStack(spacing: 4) {
                 ForEach(0..<4, id: \.self) { index in
-                    Capsule()
-                        .fill(segmentColor(index: index, filled: progress.filled, partial: progress.partial))
+                    if index == 1, let fill = progress.secondFill {
+                        ZStack(alignment: .leading) {
+                            Capsule().fill(DeskTheme.progressTodo)
+                            Capsule()
+                                .fill(DeskTheme.progressDone)
+                                .frame(width: max(0, 18 * min(max(fill, 0), 1)))
+                        }
                         .frame(width: 18, height: 5)
+                        .clipShape(Capsule())
+                    } else {
+                        Capsule()
+                            .fill(segmentColor(index: index, filled: progress.filled, partial: progress.partial))
+                            .frame(width: 18, height: 5)
+                    }
                 }
             }
             Text(progress.label)
@@ -1907,7 +2283,22 @@ struct ContentView: View {
             .help(help)
             .accessibilityAddTraits(desk.previewKind == kind ? .isSelected : [])
     }
-    func previewBody(_ meeting: Meeting) -> some View {
+    @ViewBuilder func previewBody(_ meeting: Meeting) -> some View {
+        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        Group {
+            if transcriptionGlassVisible(desk.transcription, meetingId: meeting.id) {
+                TranscriptionProgressPane(state: desk.transcription)
+                    .transition(.opacity)
+            } else if meetingActionStage(meeting) == .pendingTranscription {
+                PendingTranscriptionPlaceholder()
+            } else {
+                previewTranscriptBody(meeting)
+                    .transition(.opacity)
+            }
+        }
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.32), value: desk.transcription.showsGlass)
+    }
+    func previewTranscriptBody(_ meeting: Meeting) -> some View {
         let notesDocument = desk.previewKind == "notes" ? parseMeetingNotesMarkdown(desk.preview) : nil
         return ScrollView {
             VStack(alignment: .leading, spacing: 14) {
@@ -2868,6 +3259,348 @@ private struct DeskGroupCard<Content: View>: View {
             RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .strokeBorder(DeskTheme.hairline, lineWidth: 1)
         )
+    }
+}
+
+private struct PendingTranscriptionPlaceholder: View {
+    var body: some View {
+        VStack(spacing: 14) {
+            Spacer()
+            Image(systemName: "waveform")
+                .font(.system(size: 28, weight: .light))
+                .foregroundStyle(DeskTheme.progressDone)
+            Text("轉錄完成後，逐字稿會出現在這裡。")
+                .font(.system(size: 13))
+                .foregroundStyle(DeskTheme.secondaryText)
+            Spacer()
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+private enum DeskGlassMetrics {
+    static let width: CGFloat = 56
+    static let height: CGFloat = 74
+    static let streamAbove: CGFloat = 26
+    static let wallInset: CGFloat = 2
+    static let fullTopGap: CGFloat = 5
+    static let bottomRadius: CGFloat = 5
+    static let topTaper: CGFloat = 1.5
+    static let bottomTaper: CGFloat = 7
+    static let waterWave: CGFloat = 1.6
+
+    static func waterSurfaceDrop(waterHeight: CGFloat) -> CGFloat {
+        guard waterHeight > 0 else { return 0 }
+        return min(waterWave, max(waterHeight * 0.08, 0))
+    }
+}
+
+private struct DeskGlassShape: Shape {
+    var closed = true
+    var inset: CGFloat = 0
+
+    func path(in rect: CGRect) -> Path {
+        let box = rect.insetBy(dx: inset, dy: inset)
+        let topInset = DeskGlassMetrics.topTaper
+        let bottomInset = DeskGlassMetrics.bottomTaper
+        let radius = min(DeskGlassMetrics.bottomRadius, box.height * 0.12)
+        var path = Path()
+        path.move(to: CGPoint(x: box.minX + topInset, y: box.minY))
+        path.addLine(to: CGPoint(x: box.minX + bottomInset, y: box.maxY - radius))
+        path.addQuadCurve(
+            to: CGPoint(x: box.minX + bottomInset + radius, y: box.maxY),
+            control: CGPoint(x: box.minX + bottomInset, y: box.maxY)
+        )
+        path.addLine(to: CGPoint(x: box.maxX - bottomInset - radius, y: box.maxY))
+        path.addQuadCurve(
+            to: CGPoint(x: box.maxX - bottomInset, y: box.maxY - radius),
+            control: CGPoint(x: box.maxX - bottomInset, y: box.maxY)
+        )
+        path.addLine(to: CGPoint(x: box.maxX - topInset, y: box.minY))
+        if closed {
+            path.closeSubpath()
+        }
+        return path
+    }
+}
+
+private struct DeskWaterSurface: Shape {
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        path.move(to: CGPoint(x: rect.minX, y: rect.midY))
+        path.addQuadCurve(
+            to: CGPoint(x: rect.midX, y: rect.midY),
+            control: CGPoint(x: rect.minX + rect.width * 0.25, y: rect.minY)
+        )
+        path.addQuadCurve(
+            to: CGPoint(x: rect.maxX, y: rect.midY),
+            control: CGPoint(x: rect.minX + rect.width * 0.75, y: rect.maxY)
+        )
+        return path
+    }
+}
+
+private struct DeskWaterBody: Shape {
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        let wave = DeskGlassMetrics.waterSurfaceDrop(waterHeight: rect.height)
+        path.move(to: CGPoint(x: rect.minX, y: rect.minY + wave))
+        path.addQuadCurve(
+            to: CGPoint(x: rect.midX, y: rect.minY + wave),
+            control: CGPoint(x: rect.minX + rect.width * 0.25, y: rect.minY)
+        )
+        path.addQuadCurve(
+            to: CGPoint(x: rect.maxX, y: rect.minY + wave),
+            control: CGPoint(x: rect.minX + rect.width * 0.75, y: rect.minY + wave * 2)
+        )
+        path.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY))
+        path.addLine(to: CGPoint(x: rect.minX, y: rect.maxY))
+        path.closeSubpath()
+        return path
+    }
+}
+
+/// 水流用 Core Animation 畫在小圖層上，避免每秒重繪整個主畫面。
+private struct DeskPourStreamView: NSViewRepresentable {
+    var active: Bool
+    var color: NSColor
+
+    func makeNSView(context: Context) -> StreamNSView {
+        StreamNSView()
+    }
+
+    func updateNSView(_ nsView: StreamNSView, context: Context) {
+        nsView.update(active: active, color: color)
+    }
+
+    final class StreamNSView: NSView {
+        private let stream = CALayer()
+        private var animating = false
+
+        override init(frame frameRect: NSRect) {
+            super.init(frame: frameRect)
+            wantsLayer = true
+            stream.cornerRadius = 1
+            layer?.addSublayer(stream)
+        }
+
+        required init?(coder: NSCoder) { nil }
+
+        override func layout() {
+            super.layout()
+            stream.frame = CGRect(x: bounds.midX - 1, y: 0, width: 2, height: bounds.height)
+        }
+
+        func update(active: Bool, color: NSColor) {
+            stream.backgroundColor = color.cgColor
+            if active {
+                guard !animating else { return }
+                let pulse = CABasicAnimation(keyPath: "opacity")
+                pulse.fromValue = 0.28
+                pulse.toValue = 0.92
+                pulse.duration = 0.48
+                pulse.autoreverses = true
+                pulse.repeatCount = .infinity
+                pulse.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                stream.add(pulse, forKey: "pour")
+                animating = true
+            } else {
+                stream.removeAnimation(forKey: "pour")
+                stream.opacity = 0
+                animating = false
+            }
+        }
+    }
+}
+
+private struct DeskAnimationVisibility: NSViewRepresentable {
+    var onChange: (Bool) -> Void
+
+    func makeNSView(context: Context) -> VisibilityNSView {
+        let view = VisibilityNSView()
+        view.onChange = onChange
+        return view
+    }
+
+    func updateNSView(_ nsView: VisibilityNSView, context: Context) {
+        nsView.onChange = onChange
+        // 畫面更新中不可同步改 @State，改到下一個 run loop 再回報。
+        DispatchQueue.main.async { nsView.reportIfChanged() }
+    }
+
+    final class VisibilityNSView: NSView {
+        var onChange: ((Bool) -> Void)?
+        private var observers: [NSObjectProtocol] = []
+        private var lastVisible: Bool?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            observers.forEach { NotificationCenter.default.removeObserver($0) }
+            observers.removeAll()
+            let center = NotificationCenter.default
+            let names: [Notification.Name] = [
+                NSApplication.didHideNotification,
+                NSApplication.didUnhideNotification,
+                NSWindow.didMiniaturizeNotification,
+                NSWindow.didDeminiaturizeNotification,
+                NSWindow.didChangeOcclusionStateNotification,
+            ]
+            for name in names {
+                observers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                    self?.reportIfChanged()
+                })
+            }
+            reportIfChanged()
+        }
+
+        deinit {
+            observers.forEach { NotificationCenter.default.removeObserver($0) }
+        }
+
+        func reportIfChanged() {
+            let visible: Bool
+            if let window {
+                visible = !NSApp.isHidden
+                    && window.isVisible
+                    && !window.isMiniaturized
+                    && window.occlusionState.contains(.visible)
+            } else {
+                visible = false
+            }
+            guard lastVisible != visible else { return }
+            lastVisible = visible
+            DispatchQueue.main.async { [weak self] in
+                self?.onChange?(visible)
+            }
+        }
+    }
+}
+
+private struct TranscriptionProgressPane: View {
+    let state: TranscriptionProgressState
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var windowVisible = true
+    @State private var fill: Double = 0
+    @State private var shownPercent: Int? = nil
+
+    private var animationsPaused: Bool { reduceMotion || !windowVisible }
+    private var showStream: Bool {
+        !animationsPaused && shownPercent != nil && (shownPercent ?? 0) < 100
+    }
+
+    var body: some View {
+        VStack(spacing: 8) {
+            Spacer()
+            glassStack
+            if let percent = shownPercent {
+                HStack(alignment: .firstTextBaseline, spacing: 1) {
+                    Text("\(percent)")
+                        .font(.system(size: 26, weight: .medium))
+                        .foregroundStyle(DeskTheme.text)
+                        .contentTransition(animationsPaused ? .identity : .numericText())
+                    Text("%")
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(DeskTheme.secondaryText)
+                }
+            }
+            Text(transcriptionGlassCaption(state))
+                .font(.system(size: 12))
+                .foregroundStyle(DeskTheme.secondaryText)
+                .multilineTextAlignment(.center)
+            Spacer()
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(
+            DeskAnimationVisibility { visible in
+                windowVisible = visible
+            }
+        )
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("轉錄進度")
+        .accessibilityValue(transcriptionAccessibilityValue(state))
+        .onAppear { syncProgress(animated: false) }
+        .onChange(of: state.waterFill) { syncProgress(animated: !animationsPaused) }
+        .onChange(of: state.displayedPercent) { syncProgress(animated: !animationsPaused) }
+        .onChange(of: animationsPaused) { syncProgress(animated: false) }
+    }
+
+    private var glassStack: some View {
+        let innerHeight = DeskGlassMetrics.height - DeskGlassMetrics.fullTopGap - DeskGlassMetrics.wallInset
+        let waterHeight = innerHeight * fill
+        // 水面中央因起伏下移，水流要接到那裡；0% 仍止於杯底內側。
+        let streamHeight = DeskGlassMetrics.streamAbove + DeskGlassMetrics.fullTopGap + innerHeight - waterHeight
+            + DeskGlassMetrics.waterSurfaceDrop(waterHeight: waterHeight)
+        return ZStack(alignment: .top) {
+            VStack(spacing: 0) {
+                Color.clear.frame(height: DeskGlassMetrics.streamAbove)
+                glass
+                    .frame(width: DeskGlassMetrics.width, height: DeskGlassMetrics.height)
+                Ellipse()
+                    .fill(DeskTheme.glassShadow)
+                    .frame(width: 36, height: 6)
+                    .padding(.top, 3)
+            }
+            if showStream {
+                // 水流畫在水面之後，高度停在目前水面，0% 時接到杯底。
+                DeskPourStreamView(
+                    active: true,
+                    color: NSColor(DeskTheme.glassStream)
+                )
+                .frame(width: 3, height: max(streamHeight, 8))
+            }
+        }
+        .frame(width: DeskGlassMetrics.width, height: DeskGlassMetrics.streamAbove + DeskGlassMetrics.height + 12)
+    }
+
+    private var glass: some View {
+        ZStack {
+            DeskGlassShape()
+                .fill(DeskTheme.glassBody)
+            GeometryReader { proxy in
+                let innerTop = DeskGlassMetrics.fullTopGap
+                let innerBottom = DeskGlassMetrics.wallInset
+                let innerHeight = max(0, proxy.size.height - innerTop - innerBottom)
+                let waterHeight = innerHeight * fill
+                ZStack(alignment: .top) {
+                    LinearGradient(
+                        colors: [DeskTheme.glassWaterTop, DeskTheme.glassWaterBottom],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                    .clipShape(DeskWaterBody())
+                    DeskWaterSurface()
+                        .stroke(DeskTheme.glassWaterSurface.opacity(0.85), lineWidth: 1)
+                        .frame(height: 3)
+                        .opacity(fill > 0.02 && fill < 0.995 ? 1 : 0)
+                }
+                .frame(width: proxy.size.width - DeskGlassMetrics.wallInset * 2, height: waterHeight)
+                .clipShape(DeskWaterBody())
+                .padding(.horizontal, DeskGlassMetrics.wallInset)
+                .padding(.bottom, innerBottom)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+            }
+            .clipShape(DeskGlassShape(inset: DeskGlassMetrics.wallInset))
+            Capsule()
+                .fill(DeskTheme.glassHighlight)
+                .frame(width: 1.5, height: 46)
+                .offset(x: -18, y: 2)
+            DeskGlassShape(closed: false)
+                .stroke(DeskTheme.glassStroke, style: StrokeStyle(lineWidth: 1, lineCap: .round, lineJoin: .round))
+        }
+    }
+
+    private func syncProgress(animated: Bool) {
+        let nextFill = state.waterFill
+        let nextPercent = state.displayedPercent
+        if animated {
+            withAnimation(.easeInOut(duration: 0.38)) {
+                fill = nextFill
+                shownPercent = nextPercent
+            }
+        } else {
+            fill = nextFill
+            shownPercent = nextPercent
+        }
     }
 }
 
