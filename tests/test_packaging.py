@@ -70,15 +70,80 @@ class PackagingTests(unittest.TestCase):
 
     def test_mac_handoff_shows_selectable_instruction_and_copy_feedback(self):
         source = (Path(__file__).resolve().parents[1] / 'desktop' / 'MeetingDesk.swift').read_text(encoding='utf-8')
+        helpers = source.split('private func deskAnnounceCopy(', 1)[1].split('private struct HandoffSheet:', 1)[0]
         sheet = source.split('private struct HandoffSheet:', 1)[1].split('struct ContentView:', 1)[0]
-        self.assertIn('Text(handoff.instruction)', sheet)
-        self.assertIn('.textSelection(.enabled)', sheet)
+        copy_ui = helpers + sheet
+        self.assertIn('DeskDialog(title: handoff.title', sheet)
+        self.assertIn('width: 480', sheet)
+        self.assertIn('text: handoff.instruction', sheet)
+        self.assertIn('.textSelection(.enabled)', copy_ui)
+        self.assertIn('.lineSpacing(4)', copy_ui)
+        self.assertIn('deskLegacyScrollerWidth', copy_ui)
+        self.assertIn('preferredScrollerStyle', copy_ui)
+        self.assertIn('needsLegacyScrollerGutter', copy_ui)
         self.assertIn('.onAppear(perform: copyInstruction)', sheet)
-        self.assertIn('copied ? "checkmark" : "doc.on.doc"', sheet)
-        self.assertIn('.contentTransition(.opacity)', sheet)
-        self.assertIn('.accessibilityLabel("複製指令")', sheet)
+        self.assertIn('copied ? "checkmark" : "doc.on.doc"', copy_ui)
+        self.assertIn('.opacity', copy_ui)
+        self.assertIn('accessibilityLabel: copyLabel', copy_ui)
+        self.assertIn('copyLabel: "複製指令"', sheet)
         self.assertIn('.now() + 1.8', sheet)
+        self.assertIn('generation == copyGeneration', sheet)
+        self.assertIn('AccessibilityNotification.Announcement', source)
+        self.assertIn('DeskSecondaryButtonStyle(fillsWidth: true)', sheet)
+        self.assertIn('DeskPrimaryButtonStyle(fillsWidth: true)', sheet)
+        self.assertIn('keyboardShortcut(.defaultAction)', sheet)
         self.assertNotIn('再複製一次', sheet)
+        self.assertNotIn('.buttonStyle(.borderedProminent)', sheet)
+
+    def test_mac_agent_setup_dialogs_share_chrome_and_copy_guard(self):
+        source = (Path(__file__).resolve().parents[1] / 'desktop' / 'MeetingDesk.swift').read_text(encoding='utf-8')
+        setup_sheet = source.split('.sheet(isPresented: $desk.showAgentSetup)', 1)[1].split('.sheet(isPresented: $desk.showAgentWizard)', 1)[0]
+        wizard_sheet = source.split('.sheet(isPresented: $desk.showAgentWizard)', 1)[1].split('.sheet(item: $desk.editor)', 1)[0]
+        copy_line = source.split('private struct AgentCopyLine:', 1)[1].split('private struct AgentSetupContent:', 1)[0]
+        setup = source.split('private struct AgentSetupContent:', 1)[1].split('struct SettingsView:', 1)[0]
+        copy_line_and_setup = copy_line + setup
+        switcher = source.split('private struct AgentSegmentSwitcher:', 1)[1].split('private struct AgentCopyLine:', 1)[0]
+
+        self.assertIn('DeskDialog(title: "接上 AI 助理"', setup_sheet)
+        self.assertIn('width: 480', setup_sheet)
+        self.assertIn('把下面的設定貼給 AI 助理，它會接上這台電腦的 Meeting Desk。可略過，不影響轉錄。', setup_sheet)
+        self.assertIn('Button("關閉")', setup_sheet)
+        self.assertIn('DeskPrimaryButtonStyle()', setup_sheet)
+        self.assertIn('keyboardShortcut(.defaultAction)', setup_sheet)
+        self.assertIn('DeskDialog(title: "接上 AI 助理"', wizard_sheet)
+        self.assertIn('接上後，轉錄完就能請助理清洗。也可以稍後再做。', wizard_sheet)
+        self.assertIn('Button("略過")', wizard_sheet)
+        self.assertIn('Button("完成，開始使用")', wizard_sheet)
+        self.assertIn('DeskSecondaryButtonStyle()', wizard_sheet)
+        self.assertIn('DeskPrimaryButtonStyle()', wizard_sheet)
+        self.assertNotIn('.buttonStyle(.borderedProminent)', setup_sheet)
+        self.assertNotIn('.buttonStyle(.borderedProminent)', wizard_sheet)
+        self.assertIn('copyGeneration', copy_line_and_setup)
+        self.assertIn('generation == copyGeneration', copy_line)
+        self.assertIn('.now() + 1.8', copy_line)
+        self.assertIn('請手動複製這段內容。', copy_line)
+        self.assertIn('DisclosureGroup("貼到哪裡？", isExpanded: $pasteHintExpanded)', setup)
+        self.assertIn('.onChange(of: segment)', setup)
+        self.assertIn('一句話指令', source)
+        self.assertIn('上次連線：', setup)
+        self.assertIn('測試連線', setup)
+        self.assertIn('測試中…', setup)
+        self.assertIn('ProgressView()', setup)
+        self.assertIn('貼到哪裡？', setup)
+        self.assertIn('availableSegments', setup)
+        self.assertIn('accessibilityReduceMotion', setup)
+        self.assertIn('AgentStatusCard', setup)
+        self.assertIn('DeskTheme.secondaryFill', source.split('private struct AgentStatusCard', 1)[1].split('private struct AgentTestButtonStyle', 1)[0])
+        self.assertIn('ViewThatFits(in: .vertical)', setup)
+        self.assertIn('AccessibilityNotification.Announcement', setup)
+        self.assertNotIn('DeskGroupCard {', setup)
+        self.assertIn('"已選取"', switcher)
+        self.assertIn('.focusable()', switcher)
+        self.assertIn('.onKeyPress(.leftArrow)', switcher)
+        self.assertIn('.onKeyPress(.rightArrow)', switcher)
+        self.assertIn('DeskTheme.sidebarTop', switcher)
+        self.assertIn('DeskTheme.card', switcher)
+        self.assertIn('if !value.isEmpty', copy_line)
 
     def test_mac_next_action_uses_solid_primary_without_blink(self):
         source = (Path(__file__).resolve().parents[1] / 'desktop' / 'MeetingDesk.swift').read_text(encoding='utf-8')
@@ -167,7 +232,7 @@ class PackagingTests(unittest.TestCase):
         file_import = source.split('func importCleanedFile() {', 1)[1].split('func importNotes() {', 1)[0]
         finish = source.split('func finishCleanedImport() {', 1)[1].split('func showCleanedImportFailure(', 1)[0]
         detail = source.split('func detail(_ meeting: Meeting) -> some View {', 1)[1].split('func step(', 1)[0]
-        notes_format = source.split('private struct NotesFormatView:', 1)[1].split('private struct HandoffSheet:', 1)[0]
+        notes_format = source.split('private struct NotesFormatView:', 1)[1].split('private func deskAnnounceCopy(', 1)[0]
         stage_actions = source.split('func meetingStageActions(_ meeting: Meeting) -> some View {', 1)[1].split('func step(', 1)[0]
         overflow = source.split('func overflowNSMenu(_ meeting: Meeting) -> NSMenu {', 1)[1].split('func addMenuItem(', 1)[0]
 
