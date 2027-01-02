@@ -202,6 +202,12 @@ class PackagingTests(unittest.TestCase):
         self.assertIn('.onMoveCommand(perform: moveSelection)', switcher)
         self.assertNotIn('.disabled(desk.busy)', switcher)
         self.assertIn('applicationWillFinishLaunching', source)
+        self.assertIn('DeskTheme.sidebarTop', switcher)
+        self.assertIn('DeskTheme.card', switcher)
+        self.assertIn('DeskTheme.searchFill', switcher)
+        self.assertIn('DeskTheme.selectedMeeting', switcher)
+        self.assertIn('overlay.convert(originInWindow, from: nil)', appearance)
+        self.assertIn('isGeometryFlipped', appearance)
 
     def test_development_paths_and_env_remain_unchanged(self):
         with tempfile.TemporaryDirectory() as tmp:

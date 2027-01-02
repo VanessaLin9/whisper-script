@@ -265,12 +265,7 @@ enum DeskAppearance {
         overlay.autoresizingMask = [.width, .height]
         content.addSubview(overlay, positioned: .above, relativeTo: nil)
 
-        let origin: NSPoint
-        if let originInWindow {
-            origin = content.convert(originInWindow, from: nil)
-        } else {
-            origin = NSPoint(x: 48, y: 36)
-        }
+        let origin = maskOrigin(in: overlay, originInWindow: originInWindow)
         let bounds = overlay.bounds
         let maxRadius = [
             hypot(origin.x - bounds.minX, origin.y - bounds.minY),
@@ -302,6 +297,24 @@ enum DeskAppearance {
         }
         mask.add(animation, forKey: "deskAppearanceReveal")
         CATransaction.commit()
+    }
+
+    private static func maskOrigin(in overlay: NSView, originInWindow: NSPoint?) -> NSPoint {
+        let bounds = overlay.bounds
+        // 點擊座標先轉到遮罩圖層；圖層與視圖上下方向不同時再翻轉，動畫才會從按下的位置展開（PR #63）。
+        let inView: NSPoint
+        if let originInWindow {
+            inView = overlay.convert(originInWindow, from: nil)
+        } else if overlay.isFlipped {
+            inView = NSPoint(x: 48, y: max(bounds.height - 36, 0))
+        } else {
+            inView = NSPoint(x: 48, y: 36)
+        }
+        let layerFlipped = overlay.layer?.isGeometryFlipped ?? overlay.isFlipped
+        if overlay.isFlipped == layerFlipped {
+            return inView
+        }
+        return NSPoint(x: inView.x, y: bounds.height - inView.y)
     }
 
     private static func holePath(center: NSPoint, radius: CGFloat, bounds: CGRect) -> CGPath {
@@ -1992,6 +2005,7 @@ struct ContentView: View {
 
 private struct AppearanceSwitcher: View {
     @ObservedObject var desk: Desk
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         HStack(spacing: 2) {
@@ -2010,7 +2024,7 @@ private struct AppearanceSwitcher: View {
                     .foregroundStyle(desk.appearancePreference == option ? DeskTheme.text : DeskTheme.secondaryText)
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 6)
-                    .background(desk.appearancePreference == option ? DeskTheme.selectedMeeting : Color.clear)
+                    .background(desk.appearancePreference == option ? selectedFill : Color.clear)
                     .clipShape(Capsule())
                     .contentShape(Capsule())
                 }
@@ -2021,7 +2035,7 @@ private struct AppearanceSwitcher: View {
             }
         }
         .padding(3)
-        .background(DeskTheme.searchFill)
+        .background(trackFill)
         .clipShape(Capsule())
         .overlay(Capsule().strokeBorder(DeskTheme.hairline, lineWidth: 1))
         .accessibilityElement(children: .contain)
@@ -2037,6 +2051,15 @@ private struct AppearanceSwitcher: View {
             moveSelection(.right)
             return .handled
         }
+    }
+
+    // 日間軌道用淺灰藍、選取塊用白色，才看得出選了哪一個；夜間維持原本對比（PR #63）。
+    private var trackFill: Color {
+        colorScheme == .dark ? DeskTheme.searchFill : DeskTheme.sidebarTop
+    }
+
+    private var selectedFill: Color {
+        colorScheme == .dark ? DeskTheme.selectedMeeting : DeskTheme.card
     }
 
     private func moveSelection(_ direction: MoveCommandDirection) {
