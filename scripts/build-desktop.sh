@@ -5,14 +5,7 @@ PYTHON="${MEETING_PYTHON:-$(command -v python3)}"
 APP="$ROOT/.local/Meeting Desk.app"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$ROOT/.local/swift-cache"
 ICONSET="$ROOT/.local/MeetingDesk.iconset"
-mkdir -p "$ICONSET"
-for size in 16 32 128 256 512; do
-  sips -z "$size" "$size" "$ROOT/desktop/assets/MeetingDesk.png" \
-    --out "$ICONSET/icon_${size}x${size}.png" >/dev/null
-  retina_size=$((size * 2))
-  sips -z "$retina_size" "$retina_size" "$ROOT/desktop/assets/MeetingDesk.png" \
-    --out "$ICONSET/icon_${size}x${size}@2x.png" >/dev/null
-done
+bash "$ROOT/scripts/make-iconset.sh" "$ICONSET"
 iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/MeetingDesk.icns"
 xcrun swiftc -parse-as-library -swift-version 5 -O \
   -target "$(uname -m)-apple-macosx14.0" \

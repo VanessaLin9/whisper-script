@@ -7,7 +7,10 @@ from _console import safe_console
 
 ROOT = Path(__file__).resolve().parents[1]
 source = ROOT / 'desktop' / 'assets' / 'MeetingDesk.png'
-target = ROOT / 'desktop' / 'assets' / 'MeetingDesk.ico'
+small_source = ROOT / 'desktop' / 'assets' / 'MeetingDesk-small.png'
+# 網頁圖示和 Windows 圖示是同一份，一起產生才不會不同步。
+targets = (ROOT / 'desktop' / 'assets' / 'MeetingDesk.ico',
+           ROOT / 'src' / 'web_ui' / 'static' / 'favicon.ico')
 
 
 def main():
@@ -17,7 +20,9 @@ def main():
         images = []
         for size in sizes:
             image = Path(tmp) / f'{size}.png'
-            subprocess.run(['sips', '-z', str(size), str(size), str(source), '--out', str(image)],
+            # 32 px 以下聲波會糊成一團，改用只有水杯的小尺寸原稿。
+            origin = small_source if size <= 32 else source
+            subprocess.run(['sips', '-z', str(size), str(size), str(origin), '--out', str(image)],
                            check=True, stdout=subprocess.DEVNULL)
             images.append(image.read_bytes())
     offset = 6 + 16 * len(sizes)
@@ -27,8 +32,10 @@ def main():
                                    size if size < 256 else 0, 0, 0, 1, 32,
                                    len(payload), offset))
         offset += len(payload)
-    target.write_bytes(struct.pack('<HHH', 0, 1, len(sizes)) + b''.join(entries) + b''.join(images))
-    print(target)
+    content = struct.pack('<HHH', 0, 1, len(sizes)) + b''.join(entries) + b''.join(images)
+    for target in targets:
+        target.write_bytes(content)
+        print(target)
 
 
 if __name__ == '__main__':

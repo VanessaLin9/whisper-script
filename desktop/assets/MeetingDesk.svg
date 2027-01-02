@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <linearGradient id="plate" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#FAFCFD"/><stop offset="1" stop-color="#D3DEE8"/></linearGradient>
+    <linearGradient id="water" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#8DABCB"/><stop offset="1" stop-color="#5F7BA2"/></linearGradient>
+    <clipPath id="inside"><path d="M282 250 L346 742 Q352 790 400 790 L624 790 Q672 790 678 742 L742 250 Z"/></clipPath>
+  </defs>
+  <rect x="100" y="100" width="824" height="824" rx="186" fill="url(#plate)"/>
+  <rect x="104" y="104" width="816" height="816" rx="182" fill="none" stroke="#5E7197" stroke-opacity=".42" stroke-width="8"/>
+  <g clip-path="url(#inside)">
+    <path d="M260 462 C344 412 428 412 512 458 S680 506 764 456 V810 H260 Z" fill="url(#water)"/>
+    <path d="M260 462 C344 412 428 412 512 458 S680 506 764 456" fill="none" stroke="#C6D8E8" stroke-width="14"/>
+  </g>
+  <rect x="377" y="594" width="38" height="72" rx="19" fill="#FDFEFE"/>
+  <rect x="435" y="562" width="38" height="136" rx="19" fill="#FDFEFE"/>
+  <rect x="493" y="532" width="38" height="196" rx="19" fill="#FDFEFE"/>
+  <rect x="551" y="562" width="38" height="136" rx="19" fill="#FDFEFE"/>
+  <rect x="609" y="594" width="38" height="72" rx="19" fill="#FDFEFE"/>
+  <path d="M282 250 L346 742 Q352 790 400 790 L624 790 Q672 790 678 742 L742 250" fill="none" stroke="#4A5878" stroke-width="42" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

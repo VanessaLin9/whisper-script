@@ -60,6 +60,22 @@ class PackagingTests(unittest.TestCase):
         for key in ('auto', 'standup', 'decision', 'interview', 'one-on-one'):
             self.assertTrue((root / 'src' / 'notes_formats' / f'{key}.md').is_file())
 
+    def test_icons_use_small_artwork_and_stay_in_sync(self):
+        root = Path(__file__).resolve().parents[1]
+        assets = root / 'desktop' / 'assets'
+        for name in ('MeetingDesk.png', 'MeetingDesk-small.png'):
+            header = (assets / name).read_bytes()[:26]
+            self.assertEqual(header[:8], b'\x89PNG\r\n\x1a\n')
+            self.assertEqual(int.from_bytes(header[16:20], 'big'), 1024)
+            self.assertEqual(int.from_bytes(header[20:24], 'big'), 1024)
+            self.assertEqual(header[25], 6)  # 要有透明背景
+        self.assertEqual((assets / 'MeetingDesk.ico').read_bytes(),
+                         (root / 'src' / 'web_ui' / 'static' / 'favicon.ico').read_bytes())
+        iconset = (root / 'scripts' / 'make-iconset.sh').read_text(encoding='utf-8')
+        self.assertIn('MeetingDesk-small.png', iconset)
+        for script in ('scripts/build-desktop.sh', 'packaging/build_mac.sh'):
+            self.assertIn('scripts/make-iconset.sh', (root / script).read_text(encoding='utf-8'))
+
     def test_web_favicon_is_bundled_with_static_files(self):
         root = Path(__file__).resolve().parents[1]
         spec = (root / 'packaging' / 'meeting_desk.spec').read_text(encoding='utf-8')
