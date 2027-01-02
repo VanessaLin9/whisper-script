@@ -76,6 +76,14 @@ class PackagingTests(unittest.TestCase):
         for script in ('scripts/build-desktop.sh', 'packaging/build_mac.sh'):
             self.assertIn('scripts/make-iconset.sh', (root / script).read_text(encoding='utf-8'))
 
+    def test_long_transcripts_avoid_one_big_swiftui_text(self):
+        source = (Path(__file__).resolve().parents[1] / 'desktop' / 'MeetingDesk.swift').read_text(encoding='utf-8')
+        body = source.split('func previewTranscriptBody(_ meeting: Meeting) -> some View {', 1)[1].split('var floatingNotices:', 1)[0]
+
+        self.assertNotIn('Text(desk.preview)', body)
+        self.assertIn('TranscriptText(text: desk.preview', body)
+        self.assertRegex(body, r'LazyVStack\([^)]*\) \{\s*ForEach\(desk\.previewCues\)')
+
     def test_web_favicon_is_bundled_with_static_files(self):
         root = Path(__file__).resolve().parents[1]
         spec = (root / 'packaging' / 'meeting_desk.spec').read_text(encoding='utf-8')

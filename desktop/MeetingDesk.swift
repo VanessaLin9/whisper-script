@@ -2310,7 +2310,8 @@ struct ContentView: View {
                 }
                 if desk.previewKind == "srt", !desk.previewCues.isEmpty {
                     // 時間軸直接用既有 previewCues，不再解析一次 SRT（PR #60）。
-                    VStack(alignment: .leading, spacing: 10) {
+                    // 長會議有上千段字幕，只排出看得到的部分。
+                    LazyVStack(alignment: .leading, spacing: 10) {
                         ForEach(desk.previewCues) { cue in
                             HStack(alignment: .top, spacing: 16) {
                                 Text(cueRangeLabel(cue.time))
@@ -2332,11 +2333,7 @@ struct ContentView: View {
                     // 只有會議記錄分頁做 Markdown 排版；其他分頁維持原本純文字（PR #62）。
                     MeetingNotesView(markdown: desk.preview)
                 } else {
-                    Text(desk.preview)
-                        .font(.system(size: 14))
-                        .foregroundStyle(DeskTheme.text)
-                        .lineSpacing(7)
-                        .textSelection(.enabled)
+                    TranscriptText(text: desk.preview, label: previewKindTitle(desk.previewKind))
                         .padding(.leading, 18)
                         .frame(maxWidth: 640, alignment: .leading)
                 }
@@ -3694,6 +3691,63 @@ private struct SidebarToggleButton: NSViewRepresentable {
         init(action: @escaping () -> Void) { self.action = action }
         @objc func press(_ sender: Any?) { action() }
     }
+}
+
+/// 逐字稿用原生文字元件顯示。SwiftUI 的 `Text` 遇到上千行可選取文字會卡住數秒；
+/// 拆成逐行元件雖然快，但就不能跨行選取。
+struct TranscriptText: NSViewRepresentable {
+    let text: String
+    let label: String
+
+    func makeNSView(context: Context) -> TranscriptTextView { TranscriptTextView.make() }
+    func updateNSView(_ view: TranscriptTextView, context: Context) {
+        view.show(text)
+        view.setAccessibilityLabel(label)
+    }
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: TranscriptTextView, context: Context) -> CGSize? {
+        guard let width = proposal.width, width.isFinite, width > 0 else { return nil }
+        return CGSize(width: width, height: nsView.height(forWidth: width))
+    }
+}
+
+final class TranscriptTextView: NSTextView {
+    static func make() -> TranscriptTextView {
+        // 用 TextKit 1 取得準確的總高度，捲軸才不會跳動。
+        let view = TranscriptTextView(usingTextLayoutManager: false)
+        view.isEditable = false
+        view.isSelectable = true
+        view.isRichText = false
+        view.drawsBackground = false
+        view.textContainerInset = .zero
+        view.textContainer?.lineFragmentPadding = 0
+        view.textContainer?.widthTracksTextView = true
+        view.isVerticallyResizable = false
+        view.isHorizontallyResizable = false
+        return view
+    }
+
+    /// 內容沒變就不重設，背景更新時才不會清掉使用者正在選取的文字。
+    func show(_ text: String) {
+        guard string != text else { return }
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineSpacing = 7
+        textStorage?.setAttributedString(NSAttributedString(string: text, attributes: [
+            .font: NSFont.systemFont(ofSize: 14),
+            .foregroundColor: NSColor(DeskTheme.text),
+            .paragraphStyle: paragraph,
+        ]))
+        setSelectedRange(NSRange(location: 0, length: 0))
+    }
+
+    func height(forWidth width: CGFloat) -> CGFloat {
+        guard let container = textContainer, let layout = layoutManager else { return 0 }
+        if frame.width != width { setFrameSize(NSSize(width: width, height: frame.height)) }
+        layout.ensureLayout(for: container)
+        return ceil(layout.usedRect(for: container).height)
+    }
+
+    // 拖進來的音檔要交給整個視窗處理，不能被文字區攔住。
+    override func updateDragTypeRegistration() { unregisterDraggedTypes() }
 }
 
 private struct PreviewTabFade: ViewModifier {
