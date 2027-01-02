@@ -81,7 +81,10 @@ struct SidebarCheck {
         try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         setenv("WHISPER_SCRIPT_CONFIG_DIR", root.appendingPathComponent("config").path, 1)
         setenv("WHISPER_SCRIPT_DATA_DIR", root.appendingPathComponent("data").path, 1)
-        setenv("MEETING_RECORDS_DIR", root.appendingPathComponent("records").path, 1)
+        // 沒有 .env 時不讀 MEETING_RECORDS_DIR，要用設定檔指定，否則會讀到正式會議資料。
+        try! FileManager.default.createDirectory(at: root.appendingPathComponent("config"), withIntermediateDirectories: true)
+        try! JSONSerialization.data(withJSONObject: ["output_root": root.appendingPathComponent("records").path])
+            .write(to: root.appendingPathComponent("config/desktop_settings.json"))
 
         let defaults = UserDefaults.standard
         let previous = defaults.object(forKey: DeskSidebar.defaultsKey)
