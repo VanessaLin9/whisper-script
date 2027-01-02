@@ -5,12 +5,7 @@ cd "$ROOT"
 OUT="$ROOT/.local/pkg-build"
 export PYINSTALLER_CONFIG_DIR="$OUT/cache"
 ICONSET="$OUT/MeetingDesk.iconset"
-mkdir -p "$ICONSET"
-for size in 16 32 128 256 512; do
-  sips -z "$size" "$size" "$ROOT/desktop/assets/MeetingDesk.png" --out "$ICONSET/icon_${size}x${size}.png" >/dev/null
-  double=$((size * 2))
-  sips -z "$double" "$double" "$ROOT/desktop/assets/MeetingDesk.png" --out "$ICONSET/icon_${size}x${size}@2x.png" >/dev/null
-done
+bash "$ROOT/scripts/make-iconset.sh" "$ICONSET"
 if ! iconutil -c icns "$ICONSET" -o "$OUT/MeetingDesk.icns"; then
   python3 "$ROOT/packaging/make_icns.py" "$ICONSET" "$OUT/MeetingDesk.icns"
 fi

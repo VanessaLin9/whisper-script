@@ -30,7 +30,7 @@ Agent 掃描工作固定使用 stdin CLI 的 `{"action":"list_jobs"}`；預設�
 ## 分層
 
 - `desktop/MeetingDesk.swift`：原生視窗、檔案拖曳／選擇、剪貼簿與 Finder、背景 Python Process。
-- `desktop/assets/MeetingDesk.png`：Dock 圖示原稿（A 款：透明外框、純色深綠底、米白聲波與底線，無漸層或陰影）。Build 使用 macOS `sips` / `iconutil` 產生 16–1024 px 的 `.icns`，由 Info.plist 與執行中的 App 載入。更換原稿後啟動入口會自動重建。
+- `desktop/assets/MeetingDesk.png`、`MeetingDesk-small.png`：App 圖示原稿（灰藍底、裝著聲波的水杯）。32 px 以下用只有水杯的小尺寸版。同名 `.svg` 是可編輯的向量檔，修改後要重新輸出成 1024×1024、透明背景的 PNG。`scripts/make-iconset.sh` 用 macOS `sips` 產生 16–1024 px 的圖，再由 Build 以 `iconutil` 組成 `.icns`，由 Info.plist 與執行中的 App 載入。更換 PNG 後啟動入口會自動重建；Windows 與網頁圖示要另外執行 `python3 packaging/make_ico.py`。
 - `src/desktop/service.py`：環境、資料清單、匯入、續跑、交接與品質檢查。沿用 Output Manager、transcription core、preparer。
 - `src/desktop/editing.py`：訂正版解析與追溯、樂觀鎖 token、固定時間碼的 SRT 文字編輯。
 - `src/desktop/__main__.py`：JSON transport，SIGTERM / SIGINT 轉成 cancellation token。

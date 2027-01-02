@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <linearGradient id="plate" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#FAFCFD"/><stop offset="1" stop-color="#D3DEE8"/></linearGradient>
+    <linearGradient id="water" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#8DABCB"/><stop offset="1" stop-color="#5F7BA2"/></linearGradient>
+    <clipPath id="inside"><path d="M256 256 L320 768 Q322 800 352 800 L672 800 Q702 800 704 768 L768 256 Z"/></clipPath>
+  </defs>
+  <rect x="64" y="64" width="896" height="896" rx="200" fill="url(#plate)"/>
+  <rect x="92" y="92" width="840" height="840" rx="172" fill="none" stroke="#9DB0C6" stroke-width="56"/>
+  <g clip-path="url(#inside)"><rect x="200" y="448" width="624" height="360" fill="#7396BF"/></g>
+  <path d="M256 240 L312 752 Q316 800 364 800 L660 800 Q708 800 712 752 L768 240" fill="none" stroke="#3F4D6D" stroke-width="84" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
