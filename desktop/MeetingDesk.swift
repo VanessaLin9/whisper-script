@@ -795,30 +795,50 @@ private struct NotesFormatView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text(draft.mode == "update" ? "編輯會議記錄格式" : "新增會議記錄格式").font(.title2.bold())
-            TextField("格式名稱", text: $name)
-                .onChange(of: name) {
-                    guard draft.mode == "create", !keyEdited else { return }
-                    generation += 1
-                    let request = generation
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-                        syncKey(name, generation: request)
+        DeskDialog(title: draft.mode == "update" ? "編輯會議記錄格式" : "新增會議記錄格式",
+                   width: 560) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    TextField("格式名稱", text: $name)
+                        .textFieldStyle(.plain)
+                        .modifier(DeskFieldChrome())
+                        .accessibilityLabel("格式名稱")
+                        .onChange(of: name) {
+                            guard draft.mode == "create", !keyEdited else { return }
+                            generation += 1
+                            let request = generation
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                                syncKey(name, generation: request)
+                            }
+                        }
+                    Text("格式說明")
+                        .font(.system(size: 12))
+                        .foregroundStyle(DeskTheme.secondaryText)
+                    TextEditor(text: $description)
+                        .font(.body.monospaced())
+                        .scrollContentBackground(.hidden)
+                        .frame(minHeight: 180)
+                        .modifier(DeskFieldChrome())
+                        .accessibilityLabel("格式說明")
+                    DisclosureGroup("進階", isExpanded: $advanced) {
+                        TextField("代號", text: Binding(get: { key }, set: { value in
+                            key = value
+                            keyEdited = true
+                            generation += 1
+                        }))
+                        .textFieldStyle(.plain)
+                        .modifier(DeskFieldChrome())
+                        .accessibilityLabel("代號")
                     }
+                    .foregroundStyle(DeskTheme.text)
                 }
-            Text("格式說明")
-            TextEditor(text: $description).font(.body.monospaced()).frame(minHeight: 180)
-                .border(Color.gray.opacity(0.3))
-            DisclosureGroup("進階", isExpanded: $advanced) {
-                TextField("代號", text: Binding(get: { key }, set: { value in
-                    key = value
-                    keyEdited = true
-                    generation += 1
-                }))
             }
+            .frame(maxHeight: 420)
+        } footer: {
             HStack {
                 Spacer()
                 Button("取消") { desk.notesFormatDraft = nil }
+                    .buttonStyle(DeskSecondaryButtonStyle())
                 Button("儲存") {
                     var request: [String: Any] = ["action": "save_notes_format", "mode": draft.mode,
                                                   "key": draft.mode == "create" && !keyEdited && syncedGeneration != generation ? "" : key,
@@ -829,7 +849,7 @@ private struct NotesFormatView: View {
                         desk.notesFormat = (result["format"] as? [String: Any])?["key"] as? String ?? "auto"
                         desk.loadNotesFormats()
                     }
-                }.buttonStyle(.borderedProminent).disabled(desk.busy)
+                }.buttonStyle(DeskPrimaryButtonStyle()).disabled(desk.busy)
             }
         }
         .onChange(of: desk.busy) {
@@ -837,7 +857,6 @@ private struct NotesFormatView: View {
                 syncKey(name, generation: generation)
             }
         }
-        .padding(16).frame(idealWidth: 540, maxWidth: 620)
     }
 }
 
@@ -1019,11 +1038,20 @@ struct ContentView: View {
             if !desk.errorDetails.isEmpty { Button("詳細資訊…") { desk.showErrorDetails = true } }
         } message: { Text(desk.error ?? "") }
         .sheet(isPresented: $desk.showErrorDetails) {
-            VStack(alignment: .leading, spacing: 16) {
-                Text("錯誤詳細資訊").font(.headline)
-                ScrollView { Text(desk.errorDetails).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }
-                Button("關閉") { desk.showErrorDetails = false }
-            }.padding(24).frame(minWidth: 450, minHeight: 250)
+            DeskDialog(title: "錯誤詳細資訊", width: 480, height: 360) {
+                ScrollView {
+                    Text(desk.errorDetails)
+                        .textSelection(.enabled)
+                        .foregroundStyle(DeskTheme.text)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            } footer: {
+                HStack {
+                    Spacer()
+                    Button("關閉") { desk.showErrorDetails = false }
+                        .buttonStyle(DeskPrimaryButtonStyle())
+                }
+            }
         }
         .alert("確認清洗稿內容", isPresented: $desk.showReview) {
             Button("已對照確認") { desk.approve() }
@@ -1871,6 +1899,66 @@ private struct DeskSecondaryButtonStyle: ButtonStyle {
     }
 }
 
+/// 設定、編輯、改名、格式、匯入與錯誤詳細資訊共用的彈窗外觀。
+private struct DeskDialog<Middle: View, Footer: View>: View {
+    let title: String
+    var subtitle: String = ""
+    var width: CGFloat = 520
+    var height: CGFloat? = nil
+    @ViewBuilder var middle: () -> Middle
+    @ViewBuilder var footer: () -> Footer
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(title)
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(DeskTheme.text)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                if !subtitle.isEmpty {
+                    Text(subtitle)
+                        .font(.system(size: 13))
+                        .foregroundStyle(DeskTheme.secondaryText)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+            .padding(.horizontal, 22)
+            .padding(.top, 20)
+            .padding(.bottom, 12)
+
+            middle()
+                .frame(maxWidth: .infinity, maxHeight: height == nil ? nil : .infinity, alignment: .topLeading)
+                .padding(.horizontal, 22)
+
+            footer()
+                .padding(.horizontal, 22)
+                .padding(.top, 14)
+                .padding(.bottom, 18)
+        }
+        .frame(width: width)
+        .frame(height: height)
+        .frame(maxHeight: 600)
+        .background(DeskTheme.card)
+        .presentationBackground(DeskTheme.card)
+        .presentationCornerRadius(20)
+    }
+}
+
+private struct DeskFieldChrome: ViewModifier {
+    func body(content: Content) -> some View {
+        content
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .background(DeskTheme.actionBar)
+            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .strokeBorder(DeskTheme.hairline, lineWidth: 1)
+            )
+    }
+}
+
 private struct MeetingDeskWindowChrome: NSViewRepresentable {
     func makeNSView(context: Context) -> NSView {
         let view = NSView()
@@ -1924,62 +2012,89 @@ struct TranscriptEditor: View {
     }
     var dirty: Bool { text != draft.text || cues.map(\.text) != draft.cues.map(\.text) }
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            HStack {
-                VStack(alignment: .leading, spacing: 5) {
-                    Text(draft.kind == "srt" ? "訂正字幕文字" : draft.kind == "cleaned" ? "編輯清洗稿" : "人工訂正逐字稿").font(.title2.bold())
-                    Text(draft.title).font(.callout).foregroundStyle(.secondary)
+        DeskDialog(title: draft.kind == "srt" ? "訂正字幕文字" : draft.kind == "cleaned" ? "編輯清洗稿" : "人工訂正逐字稿",
+                   subtitle: draft.title, width: 720, height: 560) {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    Spacer()
+                    if dirty { Text("尚未儲存").font(.caption).foregroundStyle(.orange) }
                 }
-                Spacer()
-                if dirty { Text("尚未儲存").font(.caption).foregroundStyle(.orange) }
-            }
-            if draft.kind == "srt" {
-                Label("時間、序號與段落順序已鎖定", systemImage: "lock.fill").font(.callout)
-                Text("字幕訂正獨立保存，會放入 LLM 交接包；不會自動改寫 TXT 逐字稿。")
-                    .font(.caption).foregroundStyle(.secondary)
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 14) {
-                        ForEach($cues) { $cue in
-                            VStack(alignment: .leading, spacing: 8) {
-                                HStack {
-                                    Text("#\(cue.number)")
-                                    Text(cue.time).monospacedDigit()
-                                    Spacer()
-                                    Image(systemName: "lock.fill")
-                                }.font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
-                                TextField("字幕文字", text: $cue.text, axis: .vertical)
-                                    .lineLimit(2...8).textFieldStyle(.roundedBorder).disabled(desk.busy)
-                            }.padding(12).background(Color(nsColor: .controlBackgroundColor)).cornerRadius(8)
+                if draft.kind == "srt" {
+                    Label("時間、序號與段落順序已鎖定", systemImage: "lock.fill")
+                        .font(.callout)
+                        .foregroundStyle(DeskTheme.text)
+                    Text("字幕訂正獨立保存，會放入 LLM 交接包；不會自動改寫 TXT 逐字稿。")
+                        .font(.caption)
+                        .foregroundStyle(DeskTheme.secondaryText)
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 10) {
+                            ForEach($cues) { $cue in
+                                VStack(alignment: .leading, spacing: 6) {
+                                    HStack {
+                                        Text("#\(cue.number)")
+                                        Text(cue.time).monospacedDigit()
+                                        Spacer()
+                                        Image(systemName: "lock.fill")
+                                    }
+                                    .font(.caption)
+                                    .foregroundStyle(DeskTheme.secondaryText)
+                                    .textSelection(.enabled)
+                                    .accessibilityHidden(true)
+                                    TextField("字幕文字", text: $cue.text, axis: .vertical)
+                                        .lineLimit(2...8)
+                                        .textFieldStyle(.plain)
+                                        .disabled(desk.busy)
+                                        .accessibilityLabel("字幕 \(cue.number)，\(cue.time)")
+                                        .modifier(DeskFieldChrome())
+                                }
+                            }
                         }
                     }
+                } else {
+                    Text(draft.kind == "cleaned" ? "儲存後會更新目前的清洗稿，舊版保留；請重新檢查並確認清洗稿。" : "儲存為「人工訂正」版本，後續清洗交接會使用這份內容。原始稿與預清洗稿仍可對照。")
+                        .font(.callout)
+                        .foregroundStyle(DeskTheme.secondaryText)
+                    TextEditor(text: $text)
+                        .font(.system(size: 15))
+                        .lineSpacing(6)
+                        .scrollContentBackground(.hidden)
+                        .modifier(DeskFieldChrome())
+                        .disabled(desk.busy)
+                        .accessibilityLabel(draft.kind == "cleaned" ? "清洗稿" : "人工訂正逐字稿")
                 }
-            } else {
-                Text(draft.kind == "cleaned" ? "儲存後會更新目前的清洗稿，舊版保留；請重新檢查並確認清洗稿。" : "儲存為「人工訂正」版本，後續清洗交接會使用這份內容。原始稿與預清洗稿仍可對照。")
-                    .font(.callout).foregroundStyle(.secondary)
-                TextEditor(text: $text).font(.system(size: 15)).lineSpacing(6)
-                    .padding(8).background(Color(nsColor: .textBackgroundColor)).cornerRadius(8).disabled(desk.busy)
             }
-            if !error.isEmpty {
-                Text(error).font(.callout).foregroundStyle(.red).textSelection(.enabled)
-                Button("複製目前修改") {
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(draft.kind == "srt" ? cues.map { "\($0.number)\n\($0.time)\n\($0.text)" }.joined(separator: "\n\n") : text, forType: .string)
-                }.disabled(desk.busy)
-            }
-            HStack {
-                Text(draft.kind == "srt" ? "\(cues.count) 段字幕" : "\(text.count) 字").font(.caption).foregroundStyle(.secondary)
-                Spacer()
-                Button("取消") {
-                    if dirty { confirmDiscard = true } else { desk.editor = nil }
-                }.keyboardShortcut(.cancelAction).disabled(desk.busy)
-                Button(desk.busy ? "儲存中…" : "儲存訂正") {
-                    error = ""
-                    desk.saveEdit(draft, text: text, cues: cues) { error = $0 }
-                }.buttonStyle(.borderedProminent).keyboardShortcut("s", modifiers: .command)
+        } footer: {
+            VStack(alignment: .leading, spacing: 8) {
+                if !error.isEmpty {
+                    Text(error).font(.callout).foregroundStyle(DeskTheme.danger).textSelection(.enabled)
+                    Button("複製目前修改") {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(draft.kind == "srt" ? cues.map { "\($0.number)\n\($0.time)\n\($0.text)" }.joined(separator: "\n\n") : text, forType: .string)
+                    }
+                    .buttonStyle(DeskSecondaryButtonStyle())
+                    .disabled(desk.busy)
+                }
+                HStack {
+                    Text(draft.kind == "srt" ? "\(cues.count) 段字幕" : "\(text.count) 字")
+                        .font(.caption)
+                        .foregroundStyle(DeskTheme.secondaryText)
+                    Spacer()
+                    Button("取消") {
+                        if dirty { confirmDiscard = true } else { desk.editor = nil }
+                    }
+                    .buttonStyle(DeskSecondaryButtonStyle())
+                    .keyboardShortcut(.cancelAction)
+                    .disabled(desk.busy)
+                    Button(desk.busy ? "儲存中…" : "儲存訂正") {
+                        error = ""
+                        desk.saveEdit(draft, text: text, cues: cues) { error = $0 }
+                    }
+                    .buttonStyle(DeskPrimaryButtonStyle())
+                    .keyboardShortcut("s", modifiers: .command)
                     .disabled(desk.busy || !dirty)
+                }
             }
-        }.padding(24).frame(width: 800, height: 620)
-        .background(Color(nsColor: .windowBackgroundColor))
+        }
         .interactiveDismissDisabled(true)
         .onChange(of: dirty) { desk.hasUnsavedEdits = dirty }
         .onDisappear { desk.hasUnsavedEdits = false }
@@ -2002,16 +2117,25 @@ struct RenameMeetingView: View {
         _title = State(initialValue: draft.title)
     }
     var body: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            Text("修改會議名稱").font(.title2.bold())
-            TextField("會議名稱", text: $title).textFieldStyle(.roundedBorder).disabled(desk.busy)
-            Text("更新清單與後續交接顯示的名稱，音檔及資料夾位置保持不變。")
-                .font(.callout).foregroundStyle(.secondary)
-            if !error.isEmpty { Text(error).foregroundStyle(.red).textSelection(.enabled) }
+        DeskDialog(title: "修改會議名稱",
+                   subtitle: "更新清單與後續交接顯示的名稱，音檔及資料夾位置保持不變。",
+                   width: 480) {
+            VStack(alignment: .leading, spacing: 10) {
+                TextField("會議名稱", text: $title)
+                    .textFieldStyle(.plain)
+                    .modifier(DeskFieldChrome())
+                    .disabled(desk.busy)
+                    .accessibilityLabel("會議名稱")
+                if !error.isEmpty { Text(error).foregroundStyle(DeskTheme.danger).textSelection(.enabled) }
+            }
+        } footer: {
             HStack {
                 Button("取消") {
                     if title != draft.title { confirmDiscard = true } else { desk.renameDraft = nil }
-                }.keyboardShortcut(.cancelAction).disabled(desk.busy)
+                }
+                .buttonStyle(DeskSecondaryButtonStyle())
+                .keyboardShortcut(.cancelAction)
+                .disabled(desk.busy)
                 Spacer()
                 Button("儲存名稱") {
                     desk.call(["action": "rename", "folder": draft.folder, "title": title, "expected_title": draft.title], failed: { error = $0 }) { _ in
@@ -2020,11 +2144,12 @@ struct RenameMeetingView: View {
                         desk.notice = "會議名稱已更新。"
                         desk.refresh()
                     }
-                }.buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
-                    .disabled(desk.busy || title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || title == draft.title)
+                }
+                .buttonStyle(DeskPrimaryButtonStyle())
+                .keyboardShortcut(.defaultAction)
+                .disabled(desk.busy || title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || title == draft.title)
             }
-        }.padding(28).frame(width: 480)
-        .background(Color(nsColor: .windowBackgroundColor))
+        }
         .interactiveDismissDisabled(true)
         .onChange(of: title) { desk.hasUnsavedEdits = title != draft.title }
         .onDisappear { desk.hasUnsavedEdits = false }
@@ -2039,24 +2164,39 @@ struct ImportView: View {
     @ObservedObject var desk: Desk
     @State var draft: [String: String]
     var body: some View {
-        VStack(alignment: .leading, spacing: 20) {
-            Label("加入一場會議", systemImage: "waveform").font(.title2.bold())
-            Text(URL(fileURLWithPath: draft["path"] ?? "").lastPathComponent).foregroundStyle(.secondary).lineLimit(2)
+        DeskDialog(title: "加入一場會議",
+                   subtitle: URL(fileURLWithPath: draft["path"] ?? "").lastPathComponent,
+                   width: 480) {
             VStack(alignment: .leading, spacing: 8) {
-                Text("會議名稱").font(.caption)
+                Text("會議名稱").font(.caption).foregroundStyle(DeskTheme.secondaryText)
                 TextField("會議名稱", text: Binding(get: { draft["title"] ?? "" }, set: { draft["title"] = $0 }))
-                Text("錄音時間（台北時間）").font(.caption).padding(.top, 8)
+                    .textFieldStyle(.plain)
+                    .modifier(DeskFieldChrome())
+                    .accessibilityLabel("會議名稱")
+                Text("錄音時間（台北時間）").font(.caption).foregroundStyle(DeskTheme.secondaryText).padding(.top, 8)
                 TextField("YYYY-MM-DD HH:MM", text: Binding(get: { draft["meeting_time"] ?? "" }, set: { draft["meeting_time"] = $0 }))
-                Text("偵測來源：" + (draft["time_source"] ?? "") + "。可在匯入前修正。").font(.caption).foregroundStyle(.secondary)
-            }.textFieldStyle(.roundedBorder)
-            Text("工具會保存音檔副本並建立會議資料夾，原檔仍留在原處。")
-                .font(.callout).foregroundStyle(.secondary)
-            HStack {
-                Button("取消") { desk.importDraft = nil }.keyboardShortcut(.cancelAction)
-                Spacer()
-                Button("匯入會議") { desk.addAudio(draft) }.buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
+                    .textFieldStyle(.plain)
+                    .modifier(DeskFieldChrome())
+                    .accessibilityLabel("錄音時間（台北時間）")
+                Text("偵測來源：" + (draft["time_source"] ?? "") + "。可在匯入前修正。")
+                    .font(.caption)
+                    .foregroundStyle(DeskTheme.secondaryText)
+                Text("工具會保存音檔副本並建立會議資料夾，原檔仍留在原處。")
+                    .font(.callout)
+                    .foregroundStyle(DeskTheme.secondaryText)
+                    .padding(.top, 6)
             }
-        }.padding(30).frame(width: 480)
+        } footer: {
+            HStack {
+                Button("取消") { desk.importDraft = nil }
+                    .buttonStyle(DeskSecondaryButtonStyle())
+                    .keyboardShortcut(.cancelAction)
+                Spacer()
+                Button("匯入會議") { desk.addAudio(draft) }
+                    .buttonStyle(DeskPrimaryButtonStyle())
+                    .keyboardShortcut(.defaultAction)
+            }
+        }
     }
 }
 
@@ -2135,52 +2275,79 @@ struct SettingsView: View {
         }
     }
     var body: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            Text("本機設定").font(.title2.bold())
-            Text("預設自動偵測語言。繁體校正在後續清洗完成。").font(.callout).foregroundStyle(.secondary)
-            Form {
-                TextField("會議資料夾", text: $output)
-                TextField("whisper.cpp 資料夾", text: $whisper)
-                Picker("多語言模型", selection: $model) {
-                    ForEach(["tiny", "base", "small", "medium", "large-v3"], id: \.self) { Text($0).tag($0) }
-                }
-                Stepper("執行緒：\(threads)", value: $threads, in: 1...256)
-                DisclosureGroup("進階：轉錄語言") {
-                    Picker("語言", selection: $language) {
-                        Text("自動偵測（預設）").tag("auto")
-                        Text("中文").tag("zh")
-                        Text("英文").tag("en")
-                        Text("日文").tag("ja")
-                        Text("韓文").tag("ko")
+        DeskDialog(title: "本機設定",
+                   subtitle: "預設自動偵測語言。繁體校正在後續清洗完成。",
+                   width: 560) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 10) {
+                    settingsField("會議資料夾", text: $output)
+                    settingsField("whisper.cpp 資料夾", text: $whisper)
+                    HStack {
+                        Text("多語言模型").foregroundStyle(DeskTheme.secondaryText)
+                        Spacer()
+                        Picker("多語言模型", selection: $model) {
+                            ForEach(["tiny", "base", "small", "medium", "large-v3"], id: \.self) { Text($0).tag($0) }
+                        }
+                        .labelsHidden()
+                        .accessibilityLabel("多語言模型")
                     }
-                    Text("中文為主的中英夾雜會議若被誤判，請改選中文。")
-                        .font(.caption).foregroundStyle(.secondary)
+                    .modifier(DeskFieldChrome())
+                    HStack {
+                        Text("執行緒：\(threads)").foregroundStyle(DeskTheme.text)
+                        Spacer()
+                        Stepper("執行緒：\(threads)", value: $threads, in: 1...256)
+                            .labelsHidden()
+                            .accessibilityLabel("執行緒")
+                    }
+                    .modifier(DeskFieldChrome())
+                    DisclosureGroup("進階：轉錄語言") {
+                        Picker("語言", selection: $language) {
+                            Text("自動偵測（預設）").tag("auto")
+                            Text("中文").tag("zh")
+                            Text("英文").tag("en")
+                            Text("日文").tag("ja")
+                            Text("韓文").tag("ko")
+                        }
+                        .accessibilityLabel("語言")
+                        Text("中文為主的中英夾雜會議若被誤判，請改選中文。")
+                            .font(.caption)
+                            .foregroundStyle(DeskTheme.secondaryText)
+                    }
+                    .foregroundStyle(DeskTheme.text)
+                    ForEach(desk.checks.indices, id: \.self) { i in
+                        Label(desk.checks[i]["name"] as? String ?? "", systemImage: desk.checks[i]["ok"] as? Bool == true ? "checkmark.circle.fill" : "exclamationmark.triangle")
+                            .foregroundStyle(desk.checks[i]["ok"] as? Bool == true ? DeskTheme.confirmed : DeskTheme.danger)
+                    }
+                    Button("接上 AI 助理") {
+                        dismiss()
+                        DispatchQueue.main.async { desk.showAgentSetup = true }
+                    }
+                    .buttonStyle(DeskSecondaryButtonStyle())
+                    .disabled(desk.busy)
+                    Text("左側也有「接上 AI 助理」。這裡不用再展開。")
+                        .font(.caption)
+                        .foregroundStyle(DeskTheme.secondaryText)
+                    Text("模型需已存在於 whisper.cpp/models。設定只套用新轉錄，不會重做既有逐字稿。變更會議資料夾會切換清單，不會搬移舊資料。")
+                        .font(.caption)
+                        .foregroundStyle(DeskTheme.secondaryText)
                 }
             }
-            Divider()
-            ForEach(desk.checks.indices, id: \.self) { i in
-                Label(desk.checks[i]["name"] as? String ?? "", systemImage: desk.checks[i]["ok"] as? Bool == true ? "checkmark.circle.fill" : "exclamationmark.triangle")
-                    .foregroundStyle(desk.checks[i]["ok"] as? Bool == true ? .green : .orange)
-            }
-            Button("接上 AI 助理") {
-                dismiss()
-                DispatchQueue.main.async { desk.showAgentSetup = true }
-            }.disabled(desk.busy)
-            Text("左側也有「接上 AI 助理」。這裡不用再展開。")
-                .font(.caption).foregroundStyle(.secondary)
-            Text("模型需已存在於 whisper.cpp/models。設定只套用新轉錄，不會重做既有逐字稿。變更會議資料夾會切換清單，不會搬移舊資料。")
-                .font(.caption).foregroundStyle(.secondary)
+            .frame(maxHeight: 460)
+        } footer: {
             HStack {
                 Button("取消") { dismiss() }
+                    .buttonStyle(DeskSecondaryButtonStyle())
                 Spacer()
                 Button("儲存") {
                     desk.call(["action": "settings_root_changed", "output_root": output]) { value in
                         if value["changed"] as? Bool == true { confirmRootChange = true }
                         else { save() }
                     }
-                }.buttonStyle(.borderedProminent).disabled(desk.busy)
+                }
+                .buttonStyle(DeskPrimaryButtonStyle())
+                .disabled(desk.busy)
             }
-        }.padding(30).frame(width: 540)
+        }
         .onAppear {
             desk.loadAgentConnection()
             output = desk.settings["output_root"] as? String ?? ""
@@ -2193,6 +2360,17 @@ struct SettingsView: View {
             Button("切換並儲存") { save() }
             Button("取消", role: .cancel) {}
         } message: { Text("清單會顯示新位置的會議，原本的檔案不會搬動。") }
+    }
+
+    private func settingsField(_ label: String, text: Binding<String>) -> some View {
+        HStack {
+            Text(label).foregroundStyle(DeskTheme.secondaryText)
+            TextField(label, text: text)
+                .textFieldStyle(.plain)
+                .multilineTextAlignment(.trailing)
+                .accessibilityLabel(label)
+        }
+        .modifier(DeskFieldChrome())
     }
 }
 
