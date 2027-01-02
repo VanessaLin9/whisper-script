@@ -118,5 +118,46 @@ struct NotesMarkdownCheck {
         let longDoc = parseMeetingNotesMarkdown(long)
         expect(longDoc.sections.count == 2000, "2000 sections parse")
         expect(longDoc.sections.last?.heading == "段 2000", "last long heading")
+
+        let headingBeforeTitle = parseMeetingNotesMarkdown("## 摘要\n內容\n\n# 會議記錄\n文字\n")
+        expect(headingBeforeTitle.title == "會議記錄", "title after earlier ##")
+        expect(joinedRaw(headingBeforeTitle).contains("摘要"), "keeps ## before title")
+        expect(joinedRaw(headingBeforeTitle).contains("內容"), "keeps body before title")
+        expect(joinedRaw(headingBeforeTitle).contains("文字"), "keeps body after title")
+
+        let hashTitle = parseMeetingNotesMarkdown("# 導入 C#\n\n## 導入 C#\n")
+        expect(hashTitle.title == "導入 C#", "title keeps C#")
+        expect(hashTitle.sections.first?.heading == "導入 C#", "section keeps C#")
+        let closedTitle = parseMeetingNotesMarkdown("# 導入 C# ##\n")
+        expect(closedTitle.title == "導入 C#", "closing hashes after space are stripped")
+
+        let sameLineFence = parseMeetingNotesMarkdown("# T\n\n```程式碼```\n後面段落\n")
+        expect(joinedRaw(sameLineFence).contains("程式碼"), "same-line fence keeps code text")
+        expect(joinedRaw(sameLineFence).contains("後面段落"), "same-line fence does not swallow following paragraph")
+        expect(sameLineFence.intro.contains(where: {
+            if case .code = $0 { return true }
+            return false
+        }) == false, "same-line fence is not a code block")
+
+        let linkDef = parseMeetingNotesMarkdown("# T\n\n[期限]: 週五\n")
+        expect(joinedRaw(linkDef).contains("[期限]: 週五"), "link definition line is kept")
+        expect(meetingNotesInlinePlainText("[期限]: 週五") == "[期限]: 週五", "link definition stays visible inline")
+
+        let cjkBold = "**本次重點是確認活動流程。**場地與時間已排定"
+        expect(meetingNotesInlinePlainText(cjkBold) == "本次重點是確認活動流程。場地與時間已排定", "cjk bold hides markers")
+        expect(
+            meetingNotesAttributedInline(cjkBold).runs.contains(where: {
+                $0.inlinePresentationIntent?.contains(.stronglyEmphasized) == true
+            }),
+            "cjk bold is emphasized"
+        )
+        expect(meetingNotesInlinePlainText("**決議**") == "決議", "bold heading text hides markers")
+        expect(meetingNotesInlinePlainText("**預算** < 10 萬") == "預算 < 10 萬", "less-than sign does not force raw markdown")
+        expect(
+            meetingNotesAttributedInline("**預算** < 10 萬").runs.contains(where: {
+                $0.inlinePresentationIntent?.contains(.stronglyEmphasized) == true
+            }),
+            "bold before less-than is emphasized"
+        )
     }
 }

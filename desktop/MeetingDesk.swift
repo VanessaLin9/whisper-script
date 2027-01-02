@@ -1500,11 +1500,15 @@ struct ContentView: View {
             .accessibilityAddTraits(desk.previewKind == kind ? .isSelected : [])
     }
     func previewBody(_ meeting: Meeting) -> some View {
-        ScrollView {
+        let notesDocument = desk.previewKind == "notes" ? parseMeetingNotesMarkdown(desk.preview) : nil
+        return ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                Text(previewKindTitle(desk.previewKind == "notes" && meeting.notes ? "notes" : desk.previewKind))
-                    .font(.system(size: 22, weight: .semibold))
-                    .foregroundStyle(DeskTheme.text)
+                // 會議記錄若已有 # 標題，就不再疊一個同樣大的「會議記錄」（PR #62）。
+                if notesDocument?.title == nil {
+                    Text(previewKindTitle(desk.previewKind == "notes" && meeting.notes ? "notes" : desk.previewKind))
+                        .font(.system(size: 22, weight: .semibold))
+                        .foregroundStyle(DeskTheme.text)
+                }
                 if desk.previewKind == "srt", !desk.previewCues.isEmpty {
                     // 時間軸直接用既有 previewCues，不再解析一次 SRT（PR #60）。
                     VStack(alignment: .leading, spacing: 10) {
@@ -1848,6 +1852,11 @@ private struct MeetingNotesView: View {
         let document = parseMeetingNotesMarkdown(markdown)
         // 長會議記錄用 LazyVStack，避免一次排出全部段落（PR #62）。
         LazyVStack(alignment: .leading, spacing: 16) {
+            HStack {
+                Spacer()
+                Button("複製全文") { copyMeetingNotes(markdown) }
+                    .buttonStyle(DeskSecondaryButtonStyle())
+            }
             if document.isEmpty {
                 Text(markdown)
                     .font(.system(size: 14))
@@ -1856,11 +1865,7 @@ private struct MeetingNotesView: View {
             } else {
                 notesBlocks(document.preamble, indented: false)
                 if let title = document.title {
-                    Text(title)
-                        .font(.system(size: 22, weight: .semibold))
-                        .foregroundStyle(DeskTheme.text)
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                    notesInline(title, size: 22, weight: .semibold)
                         .accessibilityAddTraits(.isHeader)
                 }
                 notesBlocks(document.intro, indented: true)
@@ -1885,10 +1890,7 @@ private struct MeetingNotesView: View {
                 .fill(DeskTheme.hairline)
                 .frame(height: 1)
             HStack(alignment: .top, spacing: 16) {
-                Text(section.heading)
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(DeskTheme.secondaryText)
-                    .textSelection(.enabled)
+                notesInline(section.heading, size: 13, weight: .semibold, color: DeskTheme.secondaryText)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(width: labelWidth, alignment: .leading)
                     .accessibilityAddTraits(.isHeader)
@@ -1918,8 +1920,8 @@ private struct MeetingNotesView: View {
         case .paragraph(let text):
             notesInline(text)
         case .subheading(_, let text):
-            notesInline(text)
-                .font(.system(size: 14, weight: .semibold))
+            // notesInline 內層已設字型，粗體要從參數傳進去才看得到（PR #62）。
+            notesInline(text, size: 14, weight: .semibold)
                 .accessibilityAddTraits(.isHeader)
         case .list(let items):
             VStack(alignment: .leading, spacing: 6) {
@@ -1934,10 +1936,14 @@ private struct MeetingNotesView: View {
                 .textSelection(.enabled)
                 .frame(maxWidth: .infinity, alignment: .leading)
         case .quote(let text):
-            HStack(alignment: .top, spacing: 8) {
-                Rectangle().fill(DeskTheme.hairline).frame(width: 2)
-                notesInline(text)
-            }
+            // 引用直線跟著文字高度，避免無限拉高後把前面的表格或段落擠成「…」（PR #62）。
+            notesInline(text)
+                .padding(.leading, 10)
+                .overlay(alignment: .leading) {
+                    Rectangle()
+                        .fill(DeskTheme.hairline)
+                        .frame(width: 2)
+                }
         case .table(let text), .raw(let text):
             Text(text)
                 .font(.system(size: 14))
@@ -1980,34 +1986,19 @@ private struct MeetingNotesView: View {
     }
 
     @ViewBuilder
-    private func notesInline(_ text: String) -> some View {
-        if text.contains("![") || text.contains("<") {
-            // 圖片與 HTML 只顯示原文，不載入遠端圖片、不執行內嵌 HTML（PR #62）。
-            Text(text)
-                .font(.system(size: 14))
-                .foregroundStyle(DeskTheme.text)
-                .lineSpacing(6)
-                .textSelection(.enabled)
-                .frame(maxWidth: .infinity, alignment: .leading)
-        } else if let attributed = try? AttributedString(
-            markdown: text,
-            options: AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
-        ) {
-            Text(attributed)
-                .font(.system(size: 14))
-                .foregroundStyle(DeskTheme.text)
-                .lineSpacing(6)
-                .textSelection(.enabled)
-                .tint(DeskTheme.primaryFill)
-                .frame(maxWidth: .infinity, alignment: .leading)
-        } else {
-            Text(text)
-                .font(.system(size: 14))
-                .foregroundStyle(DeskTheme.text)
-                .lineSpacing(6)
-                .textSelection(.enabled)
-                .frame(maxWidth: .infinity, alignment: .leading)
-        }
+    private func notesInline(
+        _ text: String,
+        size: CGFloat = 14,
+        weight: Font.Weight = .regular,
+        color: Color = DeskTheme.text
+    ) -> some View {
+        Text(meetingNotesAttributedInline(text))
+            .font(.system(size: size, weight: weight))
+            .foregroundStyle(color)
+            .lineSpacing(6)
+            .textSelection(.enabled)
+            .tint(DeskTheme.primaryFill)
+            .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 

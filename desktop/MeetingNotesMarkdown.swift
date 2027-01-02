@@ -54,9 +54,13 @@ func parseMeetingNotesMarkdown(_ source: String) -> MeetingNotesDocument {
         guard let heading = atxHeading(line) else { continue }
         if heading.level == 1 && titleIndex == nil {
             titleIndex = index
-        } else if heading.level == 2 && (titleIndex == nil || index > titleIndex!) {
+        } else if heading.level == 2 {
             sectionStarts.append(index)
         }
+    }
+    // `#` 前面的 `##` 不能當段落起點，否則 intro 範圍會反過來讓 App 中止（PR #62）。
+    if let titleIndex {
+        sectionStarts.removeAll { $0 < titleIndex }
     }
 
     let firstSection = sectionStarts.first ?? lines.count
@@ -74,7 +78,7 @@ func parseMeetingNotesMarkdown(_ source: String) -> MeetingNotesDocument {
         preambleEnd = 0
         introStart = 0
     }
-    let introEnd = firstSection
+    let introEnd = max(introStart, firstSection)
 
     var sections: [MeetingNotesSection] = []
     for (offset, start) in sectionStarts.enumerated() {
@@ -136,13 +140,24 @@ private func fencedLineMask(_ lines: [String]) -> [Bool] {
 
 private func openingFence(_ line: String) -> String? {
     let trimmed = trimLeadingSpaces(line, max: 3)
-    if trimmed.hasPrefix("```") { return "```" }
-    if trimmed.hasPrefix("~~~") { return "~~~" }
+    // 同一行的 ```程式碼``` 不是圍欄；反引號資訊字串也不能再開一段程式碼（PR #62）。
+    if let fence = fenceRun(trimmed, mark: "`"), !trimmed.dropFirst(fence.count).contains("`") {
+        return "```"
+    }
+    if fenceRun(trimmed, mark: "~") != nil { return "~~~" }
     return nil
 }
 
 private func isClosingFence(_ line: String, fence: String) -> Bool {
-    trimLeadingSpaces(line, max: 3).hasPrefix(fence)
+    let trimmed = trimLeadingSpaces(line, max: 3)
+    let mark: Character = fence.hasPrefix("`") ? "`" : "~"
+    guard let run = fenceRun(trimmed, mark: mark) else { return false }
+    return trimmed.dropFirst(run.count).allSatisfy { $0 == " " || $0 == "\t" }
+}
+
+private func fenceRun(_ trimmed: String, mark: Character) -> String? {
+    let run = String(trimmed.prefix(while: { $0 == mark }))
+    return run.count >= 3 ? run : nil
 }
 
 private func parseMeetingNotesBlocks(_ lines: [String], fenced: [Bool]) -> [MeetingNotesBlock] {
@@ -263,8 +278,9 @@ private func atxHeading(_ line: String) -> (level: Int, text: String)? {
     guard level > 0 else { return nil }
     if index < trimmed.endIndex && trimmed[index] != " " && trimmed[index] != "\t" { return nil }
     var text = String(trimmed[index...]).trimmingCharacters(in: .whitespaces)
-    while text.hasSuffix("#") {
-        text.removeLast()
+    // 只有前面有空白的結尾 # 才是關閉序列；「導入 C#」要保留 #（PR #62）。
+    if let closing = text.range(of: #"\s+#+\s*$"#, options: .regularExpression) {
+        text.removeSubrange(closing)
         text = text.trimmingCharacters(in: .whitespaces)
     }
     return (level, text)
@@ -343,6 +359,95 @@ private func isThematicBreak(_ line: String) -> Bool {
 private func looksLikeHTML(_ line: String) -> Bool {
     let trimmed = line.trimmingCharacters(in: .whitespaces)
     return trimmed.hasPrefix("<") && trimmed.contains(">")
+}
+
+func meetingNotesContainsHTML(_ text: String) -> Bool {
+    text.range(of: #"</?[A-Za-z][^>]*>"#, options: .regularExpression) != nil
+}
+
+func meetingNotesIsLinkDefinition(_ text: String) -> Bool {
+    text.trimmingCharacters(in: .whitespaces).range(
+        of: #"^\[[^\]]+\]:\s+\S+"#,
+        options: .regularExpression
+    ) != nil
+}
+
+func meetingNotesInlinePlainText(_ source: String) -> String {
+    String(meetingNotesAttributedInline(source).characters)
+}
+
+/// 行內格式自己拆，避免系統 Markdown 吃掉中文粗體、連結定義，或把 `<` 當成 HTML（PR #62）。
+func meetingNotesAttributedInline(_ source: String) -> AttributedString {
+    if source.contains("![") || meetingNotesContainsHTML(source) || meetingNotesIsLinkDefinition(source) {
+        return AttributedString(source)
+    }
+    return parseMeetingNotesInline(source)
+}
+
+private func parseMeetingNotesInline(_ source: String) -> AttributedString {
+    var result = AttributedString()
+    var index = source.startIndex
+    while index < source.endIndex {
+        if source[index] == "`",
+           let close = source[source.index(after: index)...].firstIndex(of: "`") {
+            let code = String(source[source.index(after: index)..<close])
+            var piece = AttributedString(code)
+            piece.inlinePresentationIntent = .code
+            result.append(piece)
+            index = source.index(after: close)
+            continue
+        }
+        if source[index...].hasPrefix("**"),
+           let close = source[source.index(index, offsetBy: 2)...].range(of: "**") {
+            let inner = String(source[source.index(index, offsetBy: 2)..<close.lowerBound])
+            if !inner.isEmpty {
+                result.append(applyMeetingNotesIntent(parseMeetingNotesInline(inner), .stronglyEmphasized))
+                index = close.upperBound
+                continue
+            }
+        }
+        if source[index] == "*", !source[index...].hasPrefix("**"),
+           let close = source[source.index(after: index)...].firstIndex(of: "*") {
+            let inner = String(source[source.index(after: index)..<close])
+            if !inner.isEmpty, !inner.contains("*") {
+                result.append(applyMeetingNotesIntent(parseMeetingNotesInline(inner), .emphasized))
+                index = source.index(after: close)
+                continue
+            }
+        }
+        if source[index] == "[",
+           let closeBracket = source[source.index(after: index)...].firstIndex(of: "]"),
+           source.index(after: closeBracket) < source.endIndex,
+           source[source.index(after: closeBracket)] == "(",
+           let closeParen = source[source.index(closeBracket, offsetBy: 2)...].firstIndex(of: ")") {
+            let label = String(source[source.index(after: index)..<closeBracket])
+            let urlText = String(source[source.index(closeBracket, offsetBy: 2)..<closeParen])
+            if let url = URL(string: urlText), let scheme = url.scheme?.lowercased(),
+               ["http", "https", "mailto"].contains(scheme) {
+                var piece = parseMeetingNotesInline(label)
+                piece.link = url
+                result.append(piece)
+                index = source.index(after: closeParen)
+                continue
+            }
+        }
+        result.append(AttributedString(String(source[index])))
+        index = source.index(after: index)
+    }
+    return result
+}
+
+private func applyMeetingNotesIntent(
+    _ value: AttributedString,
+    _ intent: InlinePresentationIntent
+) -> AttributedString {
+    var copy = value
+    for run in copy.runs {
+        var existing = copy[run.range].inlinePresentationIntent ?? []
+        existing.insert(intent)
+        copy[run.range].inlinePresentationIntent = existing
+    }
+    return copy
 }
 
 private func leadingIndent(_ line: String) -> Int {
