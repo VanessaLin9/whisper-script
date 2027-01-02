@@ -1032,9 +1032,106 @@ private struct NotesFormatView: View {
     }
 }
 
+private func deskAnnounceCopy(success: Bool, failureMessage: String) {
+    AccessibilityNotification.Announcement(success ? "已複製" : failureMessage).post()
+}
+
+private func deskSetCopied(_ copied: Binding<Bool>, _ value: Bool, reduceMotion: Bool) {
+    if reduceMotion { copied.wrappedValue = value }
+    else { withAnimation(.easeInOut(duration: 0.18)) { copied.wrappedValue = value } }
+}
+
+/// 指令框右上角複製鈕：底色圓角方形，打勾只表示這一次複製成功。
+private struct DeskCopyIconButton: View {
+    let copied: Bool
+    let reduceMotion: Bool
+    let accessibilityLabel: String
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(copied ? DeskTheme.confirmed : DeskTheme.text)
+                .contentTransition(reduceMotion ? .identity : .opacity)
+                .frame(width: 28, height: 28)
+                .background(DeskTheme.secondaryFill)
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(accessibilityLabel)
+    }
+}
+
+/// 「永遠顯示捲軸」時用舊式捲軸寬度，複製鈕才不會壓住捲軸。
+private var deskLegacyScrollerWidth: CGFloat {
+    NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy)
+}
+
+private struct DeskInstructionHeightKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = max(value, nextValue())
+    }
+}
+
+/// 等寬指令只在框內捲動；文字固定用較窄寬度，避免留白改變後又重算高度。
+private struct DeskInstructionBox: View {
+    let text: String
+    let copied: Bool
+    let reduceMotion: Bool
+    let copyLabel: String
+    let maxHeight: CGFloat
+    let onCopy: () -> Void
+    @State private var contentHeight: CGFloat = 0
+    @State private var usesLegacyScroller = NSScroller.preferredScrollerStyle == .legacy
+
+    private var needsLegacyScrollerGutter: Bool {
+        contentHeight > maxHeight && usesLegacyScroller
+    }
+
+    var body: some View {
+        ScrollView {
+            Text(text)
+                .font(.system(size: 12, design: .monospaced))
+                .foregroundStyle(DeskTheme.text)
+                .lineSpacing(4)
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.top, 8)
+                .padding(.leading, 12)
+                .padding(.bottom, 12)
+                .padding(.trailing, 44 + deskLegacyScrollerWidth)
+                .background(
+                    GeometryReader { geo in
+                        Color.clear.preference(key: DeskInstructionHeightKey.self, value: geo.size.height)
+                    }
+                )
+        }
+        .frame(maxHeight: maxHeight)
+        .background(DeskTheme.fieldFill)
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(DeskTheme.hairline, lineWidth: 1)
+        )
+        .overlay(alignment: .topTrailing) {
+            DeskCopyIconButton(copied: copied, reduceMotion: reduceMotion,
+                               accessibilityLabel: copyLabel, action: onCopy)
+                .padding(.top, 8)
+                .padding(.trailing, needsLegacyScrollerGutter ? 8 + deskLegacyScrollerWidth : 8)
+        }
+        .onPreferenceChange(DeskInstructionHeightKey.self) { contentHeight = $0 }
+        .onReceive(NotificationCenter.default.publisher(for: NSScroller.preferredScrollerStyleDidChangeNotification)) { _ in
+            usesLegacyScroller = NSScroller.preferredScrollerStyle == .legacy
+        }
+    }
+}
+
 private struct HandoffSheet: View {
     @ObservedObject var desk: Desk
     let handoff: HandoffNotice
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var copied = false
     @State private var copyFailed = false
     @State private var copyGeneration = 0
@@ -1044,51 +1141,32 @@ private struct HandoffSheet: View {
         let generation = copyGeneration
         let success = desk.copyHandoffInstruction(handoff.instruction)
         copyFailed = !success
-        withAnimation(.easeInOut(duration: 0.18)) { copied = success }
+        deskSetCopied($copied, success, reduceMotion: reduceMotion)
+        deskAnnounceCopy(success: success, failureMessage: "請手動複製這段指令，貼給你的 AI 助理就會開始處理。")
         guard success else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) {
             guard generation == copyGeneration else { return }
-            withAnimation(.easeInOut(duration: 0.18)) { copied = false }
+            deskSetCopied($copied, false, reduceMotion: reduceMotion)
         }
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            Text(handoff.title).font(.title2.weight(.semibold))
-            Text(copyFailed ? "請手動複製這段指令，貼給你的 AI 助理就會開始處理。" : "已複製，貼給你的 AI 助理就會開始處理。")
-            ScrollView {
-                Text(handoff.instruction)
-                    .font(.system(.body, design: .monospaced))
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.top, 36)
-                    .padding(12)
-            }
-            .frame(maxHeight: 230)
-            .background(Color(nsColor: .textBackgroundColor))
-            .clipShape(RoundedRectangle(cornerRadius: 8))
-            .overlay(alignment: .topTrailing) {
-                Button(action: copyInstruction) {
-                    Image(systemName: copied ? "checkmark" : "doc.on.doc")
-                        .contentTransition(.opacity)
-                        .frame(width: 28, height: 28)
-                }
-                .buttonStyle(.borderless)
-                .accessibilityLabel("複製指令")
-                .padding(8)
-            }
-            HStack {
+        DeskDialog(title: handoff.title,
+                   subtitle: copyFailed ? "請手動複製這段指令，貼給你的 AI 助理就會開始處理。" : "已複製，貼給你的 AI 助理就會開始處理。",
+                   width: 480) {
+            DeskInstructionBox(text: handoff.instruction, copied: copied, reduceMotion: reduceMotion,
+                               copyLabel: "複製指令", maxHeight: 220, onCopy: copyInstruction)
+        } footer: {
+            HStack(spacing: 10) {
                 Button("打開工作資料夾") {
                     NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: handoff.path)])
                 }
-                Spacer()
+                .buttonStyle(DeskSecondaryButtonStyle(fillsWidth: true))
                 Button("知道了") { desk.handoffNotice = nil }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(DeskPrimaryButtonStyle(fillsWidth: true))
                     .keyboardShortcut(.defaultAction)
             }
         }
-        .padding(24)
-        .frame(width: 520)
         .onAppear(perform: copyInstruction)
     }
 }
@@ -1178,29 +1256,33 @@ struct ContentView: View {
         }
         .sheet(isPresented: $desk.showSettings) { SettingsView(desk: desk) }
         .sheet(isPresented: $desk.showAgentSetup) {
-            VStack(alignment: .leading, spacing: 16) {
-                Text("接上 AI 助理").font(.title2.bold())
-                Text("把下面的設定貼給 AI 助理，它會接上這台電腦的 Meeting Desk。可略過，不影響轉錄。")
+            DeskDialog(title: "接上 AI 助理",
+                       subtitle: "把下面的設定貼給 AI 助理，它會接上這台電腦的 Meeting Desk。可略過，不影響轉錄。",
+                       width: 480) {
                 AgentSetupContent(desk: desk)
+            } footer: {
                 HStack {
                     Spacer()
                     Button("關閉") { desk.showAgentSetup = false }
-                        .buttonStyle(.borderedProminent)
+                        .buttonStyle(DeskPrimaryButtonStyle())
                         .keyboardShortcut(.defaultAction)
                 }
-            }.padding(24).frame(width: 580)
+            }
         }
         .sheet(isPresented: $desk.showAgentWizard) {
-            VStack(alignment: .leading, spacing: 16) {
-                Text("接上 AI 助理").font(.title2.bold())
-                Text("接上後，轉錄完就能請助理清洗。也可以稍後再做。")
+            DeskDialog(title: "接上 AI 助理",
+                       subtitle: "接上後，轉錄完就能請助理清洗。也可以稍後再做。",
+                       width: 480) {
                 AgentSetupContent(desk: desk)
+            } footer: {
                 HStack {
                     Spacer()
                     Button("略過") { desk.finishAgentWizard() }
-                    Button("完成，開始使用") { desk.finishAgentWizard() }.buttonStyle(.borderedProminent)
+                        .buttonStyle(DeskSecondaryButtonStyle())
+                    Button("完成，開始使用") { desk.finishAgentWizard() }
+                        .buttonStyle(DeskPrimaryButtonStyle())
                 }
-            }.padding(24).frame(width: 580)
+            }
         }
         .sheet(item: $desk.editor) { draft in TranscriptEditor(desk: desk, draft: draft) }
         .sheet(item: $desk.renameDraft) { draft in RenameMeetingView(desk: desk, draft: draft) }
@@ -2679,62 +2761,309 @@ struct ImportView: View {
     }
 }
 
+private enum AgentSetupSegment: String, CaseIterable {
+    case instruction
+    case config
+    case install
+
+    var title: String {
+        switch self {
+        case .instruction: return "一句話指令"
+        case .config: return "MCP 設定"
+        case .install: return "安裝指令"
+        }
+    }
+}
+
+/// 日間軌道用淺灰藍、選取塊用白色，才看得出選了哪一段（對齊 AppearanceSwitcher）。
+private struct AgentSegmentSwitcher: View {
+    let segments: [AgentSetupSegment]
+    @Binding var selection: AgentSetupSegment
+    var reduceMotion: Bool
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        HStack(spacing: 2) {
+            ForEach(segments, id: \.self) { option in
+                Button {
+                    select(option)
+                } label: {
+                    Text(option.title)
+                        .font(.system(size: 12, weight: selection == option ? .semibold : .medium))
+                        .foregroundStyle(selection == option ? DeskTheme.text : DeskTheme.secondaryText)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 6)
+                        .background(selection == option ? selectedFill : Color.clear)
+                        .clipShape(Capsule())
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(option.title)
+                .accessibilityValue(selection == option ? "已選取" : "未選取")
+                .accessibilityAddTraits(selection == option ? .isSelected : [])
+            }
+        }
+        .padding(3)
+        .background(trackFill)
+        .clipShape(Capsule())
+        .overlay(Capsule().strokeBorder(DeskTheme.hairline, lineWidth: 1))
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("指令類型")
+        .focusable()
+        .onMoveCommand(perform: moveSelection)
+        .onKeyPress(.leftArrow) {
+            moveSelection(.left)
+            return .handled
+        }
+        .onKeyPress(.rightArrow) {
+            moveSelection(.right)
+            return .handled
+        }
+    }
+
+    private var trackFill: Color {
+        colorScheme == .dark ? DeskTheme.searchFill : DeskTheme.sidebarTop
+    }
+
+    private var selectedFill: Color {
+        colorScheme == .dark ? DeskTheme.selectedMeeting : DeskTheme.card
+    }
+
+    private func select(_ option: AgentSetupSegment) {
+        guard option != selection else { return }
+        if reduceMotion { selection = option }
+        else { withAnimation(.easeInOut(duration: 0.18)) { selection = option } }
+    }
+
+    private func moveSelection(_ direction: MoveCommandDirection) {
+        guard let index = segments.firstIndex(of: selection) else { return }
+        switch direction {
+        case .left:
+            select(segments[max(index - 1, 0)])
+        case .right:
+            select(segments[min(index + 1, segments.count - 1)])
+        default:
+            break
+        }
+    }
+}
+
 private struct AgentCopyLine: View {
     let title: String
     let value: String
-    @State private var copied = false
+    @Binding var copied: Bool
+    @Binding var copyFailed: Bool
+    @Binding var copyGeneration: Int
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private func copyValue() {
+        copyGeneration += 1
+        let generation = copyGeneration
+        NSPasteboard.general.clearContents()
+        let success = NSPasteboard.general.setString(value, forType: .string)
+        copyFailed = !success
+        deskSetCopied($copied, success, reduceMotion: reduceMotion)
+        deskAnnounceCopy(success: success, failureMessage: "請手動複製這段內容。")
+        guard success else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) {
+            guard generation == copyGeneration else { return }
+            deskSetCopied($copied, false, reduceMotion: reduceMotion)
+        }
+    }
+
     var body: some View {
         if !value.isEmpty {
-            VStack(alignment: .leading, spacing: 5) {
-                Text(title).font(.subheadline.bold())
-                ScrollView {
-                    Text(value).font(.system(.caption, design: .monospaced))
-                        .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading).padding(10)
-                }
-                .frame(maxHeight: 115)
-                .background(Color(nsColor: .textBackgroundColor))
-                .clipShape(RoundedRectangle(cornerRadius: 8))
-                .overlay(alignment: .topTrailing) {
-                    Button {
-                        NSPasteboard.general.clearContents()
-                        let success = NSPasteboard.general.setString(value, forType: .string)
-                        withAnimation(.easeInOut(duration: 0.18)) { copied = success }
-                        if success {
-                            DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) {
-                                withAnimation(.easeInOut(duration: 0.18)) { copied = false }
-                            }
-                        }
-                    } label: {
-                        Image(systemName: copied ? "checkmark" : "doc.on.doc")
-                            .contentTransition(.opacity).frame(width: 28, height: 28)
-                    }.buttonStyle(.borderless).accessibilityLabel("複製\(title)").padding(8)
+            VStack(alignment: .leading, spacing: 6) {
+                DeskInstructionBox(text: value, copied: copied, reduceMotion: reduceMotion,
+                                   copyLabel: "複製\(title)", maxHeight: 168, onCopy: copyValue)
+                if copyFailed {
+                    Text("請手動複製這段內容。")
+                        .font(.system(size: 12))
+                        .foregroundStyle(DeskTheme.danger)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
         }
     }
 }
 
+/// 狀態卡用次要灰底，和下面白底指令框分開；測試連線改白底才看得出來。
+private struct AgentStatusCard<Content: View>: View {
+    @ViewBuilder var content: () -> Content
+    var body: some View {
+        content()
+            .background(DeskTheme.secondaryFill)
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+}
+
+private struct AgentTestButtonStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var isEnabled
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.system(size: 12, weight: .medium))
+            .foregroundStyle(DeskTheme.text)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .background(DeskTheme.fieldFill)
+            .clipShape(Capsule())
+            .fixedSize(horizontal: true, vertical: false)
+            .opacity(isEnabled ? (configuration.isPressed ? 0.82 : 1) : 0.45)
+    }
+}
+
 private struct AgentSetupContent: View {
     @ObservedObject var desk: Desk
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var segment: AgentSetupSegment = .instruction
+    @State private var testingConnection = false
+    @State private var connectionTestFailed = false
+    @State private var connectionTestMessage = ""
+    @State private var pasteHintExpanded = false
+    @State private var copied = false
+    @State private var copyFailed = false
+    @State private var copyGeneration = 0
+
+    private var info: [String: Any] { desk.agentConnection }
+
+    private var availableSegments: [AgentSetupSegment] {
+        AgentSetupSegment.allCases.filter { !value(for: $0).isEmpty }
+    }
+
+    private func value(for segment: AgentSetupSegment) -> String {
+        switch segment {
+        case .instruction: return info["instruction"] as? String ?? ""
+        case .config: return info["config_json"] as? String ?? ""
+        case .install: return info["install_command"] as? String ?? ""
+        }
+    }
+
+    private var statusText: String { info["status"] as? String ?? "尚未接上" }
+    private var hintText: String { info["hint"] as? String ?? "" }
+
+    private var statusDot: Color {
+        switch statusText {
+        case "已接上": return DeskTheme.connectedDot
+        case "可以接上": return DeskTheme.progressDone
+        default: return DeskTheme.secondaryText
+        }
+    }
+
+    private func syncSegment() {
+        let available = availableSegments
+        if available.isEmpty { return }
+        if !available.contains(segment) {
+            segment = available.contains(.instruction) ? .instruction : available[0]
+        }
+    }
+
+    private var testingNow: Bool { testingConnection && desk.busy }
+
+    private var setupBody: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            AgentStatusCard {
+                HStack(alignment: .center, spacing: 10) {
+                    Circle()
+                        .fill(statusDot)
+                        .frame(width: 8, height: 8)
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(statusText)
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(DeskTheme.text)
+                        if !hintText.isEmpty || testingNow || (connectionTestFailed && !connectionTestMessage.isEmpty) {
+                            // 測試中沿用說明列高度，避免狀態卡變高帶出外層捲軸。
+                            ZStack(alignment: .topLeading) {
+                                Text(connectionTestFailed && !testingNow ? connectionTestMessage : hintText)
+                                    .opacity(testingNow ? 0 : 1)
+                                if testingNow {
+                                    Text("測試中…")
+                                }
+                            }
+                            .font(.system(size: 12))
+                            .foregroundStyle(connectionTestFailed && !testingNow ? DeskTheme.danger : DeskTheme.secondaryText)
+                            .fixedSize(horizontal: false, vertical: true)
+                        }
+                        if let lastSeen = info["last_seen"] as? String {
+                            Text("上次連線：\(readableLocalTime(lastSeen))")
+                                .font(.system(size: 11))
+                                .foregroundStyle(DeskTheme.secondaryText)
+                        }
+                    }
+                    Spacer(minLength: 8)
+                    Button {
+                        connectionTestFailed = false
+                        connectionTestMessage = ""
+                        testingConnection = true
+                        desk.loadAgentConnection()
+                    } label: {
+                        HStack(spacing: 6) {
+                            if testingNow {
+                                ProgressView().controlSize(.small)
+                            }
+                            Text("測試連線")
+                        }
+                    }
+                    .buttonStyle(AgentTestButtonStyle())
+                    .disabled(desk.busy)
+                    .accessibilityLabel(testingNow ? "測試連線，測試中" : "測試連線")
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 10)
+            }
+            if !availableSegments.isEmpty {
+                AgentSegmentSwitcher(segments: availableSegments, selection: $segment, reduceMotion: reduceMotion)
+                AgentCopyLine(title: segment.title, value: value(for: segment),
+                              copied: $copied, copyFailed: $copyFailed, copyGeneration: $copyGeneration)
+            }
+            DisclosureGroup("貼到哪裡？", isExpanded: $pasteHintExpanded) {
+                Text("Cursor：MCP 設定的 mcp.json。Codex：請助理加入 config.toml。Claude Desktop：claude_desktop_config.json。Claude Code：~/.claude.json 或專案的 .mcp.json。")
+                    .font(.caption)
+                    .foregroundStyle(DeskTheme.secondaryText)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .foregroundStyle(DeskTheme.text)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
     var body: some View {
-        let info = desk.agentConnection
-        ScrollView {
-            VStack(alignment: .leading, spacing: 12) {
-                Text("\(info["status"] as? String ?? "尚未接上")。\(info["hint"] as? String ?? "")")
-                    .font(.callout)
-                if let lastSeen = info["last_seen"] as? String {
-                    Text("上次連線：\(readableLocalTime(lastSeen))").font(.caption).foregroundStyle(.secondary)
+        // 平常內容不放 ScrollView，避免「永遠顯示捲軸」時整塊左移；只有放不下才捲。
+        ViewThatFits(in: .vertical) {
+            setupBody
+            ScrollView {
+                setupBody
+            }
+        }
+        .frame(maxHeight: 480)
+        .onAppear(perform: syncSegment)
+        .onChange(of: desk.agentConnection["install_command"] as? String ?? "") { syncSegment() }
+        .onChange(of: desk.agentConnection["instruction"] as? String ?? "") { syncSegment() }
+        .onChange(of: desk.agentConnection["config_json"] as? String ?? "") { syncSegment() }
+        .onChange(of: segment) {
+            copied = false
+            copyFailed = false
+            copyGeneration += 1
+        }
+        .onChange(of: desk.busy) {
+            if testingConnection && !desk.busy {
+                // call() 先把 busy 設回 false，錯誤訊息稍後才寫入，所以下一輪再判斷成敗。
+                DispatchQueue.main.async {
+                    testingConnection = false
+                    if let error = desk.error, !error.isEmpty {
+                        connectionTestFailed = true
+                        connectionTestMessage = error
+                        AccessibilityNotification.Announcement(error).post()
+                    } else {
+                        connectionTestFailed = false
+                        connectionTestMessage = ""
+                        let status = desk.agentConnection["status"] as? String ?? "尚未接上"
+                        let hint = desk.agentConnection["hint"] as? String ?? ""
+                        AccessibilityNotification.Announcement(hint.isEmpty ? status : "\(status)。\(hint)").post()
+                    }
                 }
-                AgentCopyLine(title: "MCP 設定", value: info["config_json"] as? String ?? "")
-                AgentCopyLine(title: "給 AI 助理的一句話指令", value: info["instruction"] as? String ?? "")
-                AgentCopyLine(title: "安裝指令", value: info["install_command"] as? String ?? "")
-                DisclosureGroup("貼到哪裡？") {
-                    Text("Cursor：MCP 設定的 mcp.json。Codex：請助理加入 config.toml。Claude Desktop：claude_desktop_config.json。Claude Code：~/.claude.json 或專案的 .mcp.json。")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-                Button("測試連線") { desk.loadAgentConnection() }.disabled(desk.busy)
-            }.frame(maxWidth: .infinity, alignment: .leading)
-        }.frame(maxHeight: 400)
+            }
+        }
     }
 }
 
