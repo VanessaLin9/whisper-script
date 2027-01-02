@@ -176,5 +176,16 @@ struct NotesMarkdownCheck {
         expect(meetingNotesInlinePlainText("_斜體_") == "斜體", "underscore italic hides markers")
         expect(meetingNotesInlinePlainText("file_name") == "file_name", "intra-word underscore stays")
         expect(meetingNotesInlinePlainText("\\*") == "*", "escaped asterisk hides backslash")
+        expect(meetingNotesInlinePlainText("C:\\Users\\name\\會議") == "C:\\Users\\name\\會議", "windows path keeps backslashes")
+        expect(meetingNotesInlinePlainText("\\\\server\\share") == "\\server\\share", "unc path unescapes doubled backslash")
+        expect(meetingNotesInlinePlainText("正規式 \\d+") == "正規式 \\d+", "regex backslash before letter stays")
+        expect(meetingNotesInlinePlainText("*a **b** c*") == "a b c", "italic skips inner bold markers")
+        expect(
+            meetingNotesAttributedInline("*a **b** c*").runs.contains(where: {
+                $0.inlinePresentationIntent?.contains(.emphasized) == true
+            }),
+            "outer italic is emphasized"
+        )
+        expect(meetingNotesInlinePlainText("會議__重點__內容") == "會議__重點__內容", "failed underscore bold stays literal")
     }
 }

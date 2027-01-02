@@ -378,6 +378,7 @@ func meetingNotesInlinePlainText(_ source: String) -> String {
 
 /// 行內格式自己拆，避免系統 Markdown 吃掉中文粗體、連結定義，或把 `<` 當成 HTML（PR #62）。
 /// 星號旁邊是空白時保留原文，避免把乘號或 `*.txt` 吃掉（PR #62）。
+/// 反斜線只有後面接 ASCII 標點時才拿掉，路徑與 `\d+` 要保留（PR #62）。
 func meetingNotesAttributedInline(_ source: String) -> AttributedString {
     if source.contains("![") || meetingNotesContainsHTML(source) || meetingNotesIsLinkDefinition(source) {
         return AttributedString(source)
@@ -391,7 +392,7 @@ private func parseMeetingNotesInline(_ source: String) -> AttributedString {
     while index < source.endIndex {
         if source[index] == "\\" {
             let next = source.index(after: index)
-            if next < source.endIndex {
+            if next < source.endIndex, isMeetingNotesASCIIPunctuation(source[next]) {
                 result.append(AttributedString(String(source[next])))
                 index = source.index(after: next)
                 continue
@@ -431,6 +432,12 @@ private func parseMeetingNotesInline(_ source: String) -> AttributedString {
         if let consumed = consumeMeetingNotesEmphasis(source, at: index, marker: "__", intents: [.stronglyEmphasized], underscore: true) {
             result.append(consumed.value)
             index = consumed.next
+            continue
+        }
+        // `__` 配對失敗時整段留下，不要再從第二個底線配成斜體（PR #62）。
+        if source[index...].hasPrefix("__") {
+            result.append(AttributedString("__"))
+            index = source.index(index, offsetBy: 2)
             continue
         }
         if let consumed = consumeMeetingNotesEmphasis(source, at: index, marker: "_", intents: [.emphasized], underscore: true) {
@@ -479,7 +486,7 @@ private func consumeMeetingNotesEmphasis(
         return nil
     }
     var search = afterOpen
-    while let close = source[search...].range(of: marker) {
+    while let close = findMeetingNotesMarker(source, from: search, marker: marker) {
         let inner = String(source[afterOpen..<close.lowerBound])
         let beforeClose = source.index(before: close.lowerBound)
         let afterClose = close.upperBound
@@ -497,6 +504,31 @@ private func consumeMeetingNotesEmphasis(
         if search >= source.endIndex { break }
     }
     return nil
+}
+
+private func findMeetingNotesMarker(
+    _ source: String,
+    from search: String.Index,
+    marker: String
+) -> Range<String.Index>? {
+    var index = search
+    while index < source.endIndex {
+        if marker == "*", source[index...].hasPrefix("**") {
+            // 單星號找結尾時跳過 `**`，讓 `*a **b** c*` 能配到最後的單星號（PR #62）。
+            index = source.index(index, offsetBy: min(2, source.distance(from: index, to: source.endIndex)))
+            continue
+        }
+        if source[index...].hasPrefix(marker) {
+            return index..<source.index(index, offsetBy: marker.count)
+        }
+        index = source.index(after: index)
+    }
+    return nil
+}
+
+private func isMeetingNotesASCIIPunctuation(_ character: Character) -> Bool {
+    guard character.isASCII else { return false }
+    return !character.isLetter && !character.isNumber && !character.isWhitespace
 }
 
 private func isMeetingNotesWordCharacter(_ character: Character) -> Bool {
