@@ -1251,27 +1251,83 @@ struct ContentView: View {
     @State private var showDelete = false
     @State private var recleaning = false
     @State private var overflowMenuStore = OverflowMenuStore()
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @AppStorage(DeskSidebar.defaultsKey) private var sidebarCollapsed = false
+    @State private var trafficLightInset: CGFloat = 0
+    @State private var windowIsFullScreen = false
     private var agentConnected: Bool { desk.agentConnection["status"] as? String == "已接上" }
+    private var sidebarAnimation: Animation? {
+        reduceMotion ? nil : .easeInOut(duration: 0.28)
+    }
+    private func toggleSidebar() {
+        if sidebarCollapsed {
+            applySidebarCollapsed(false)
+            return
+        }
+        // 搜尋框若仍是 first responder 就被停用，結束編輯會跟畫面更新打架。
+        let resigned = resignSidebarFocusIfNeeded()
+        if resigned {
+            DispatchQueue.main.async { applySidebarCollapsed(true) }
+        } else {
+            applySidebarCollapsed(true)
+        }
+    }
+    private func applySidebarCollapsed(_ collapsed: Bool) {
+        // 減少動態效果時直接切換，避免側欄寬度動畫（第四批）。
+        if let sidebarAnimation {
+            withAnimation(sidebarAnimation) { sidebarCollapsed = collapsed }
+        } else {
+            sidebarCollapsed = collapsed
+        }
+    }
+    private func resignSidebarFocusIfNeeded() -> Bool {
+        guard let window = NSApp.keyWindow ?? NSApp.windows.first(where: { $0.isVisible }),
+              firstResponderIsInsideSidebar(window) else { return false }
+        window.makeFirstResponder(nil)
+        return true
+    }
+    private func firstResponderIsInsideSidebar(_ window: NSWindow) -> Bool {
+        guard let content = window.contentView else { return false }
+        let view: NSView?
+        if let textView = window.firstResponder as? NSTextView, textView.isFieldEditor {
+            view = textView.superview ?? textView
+        } else {
+            view = window.firstResponder as? NSView
+        }
+        guard let view else { return false }
+        let frame = view.convert(view.bounds, to: content)
+        return frame.maxX > 0 && frame.minX < DeskSidebar.expandedWidth
+    }
     var body: some View {
         ZStack(alignment: .bottom) {
             HStack(spacing: 0) {
+                // 側欄保持存在，只把寬度收到 0 並裁切，收合再展開才不會重建清單與捲動位置。
                 sidebar
+                    .frame(width: DeskSidebar.expandedWidth, alignment: .leading)
+                    .frame(width: sidebarCollapsed ? 0 : DeskSidebar.expandedWidth, alignment: .leading)
+                    .clipped()
+                    .allowsHitTesting(!sidebarCollapsed)
+                    .accessibilityHidden(sidebarCollapsed)
+                    .disabled(sidebarCollapsed)
                 Group {
                     if let meeting = desk.meeting { detail(meeting) } else { welcome }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(DeskTheme.card)
                 .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                .padding(.leading, sidebarCollapsed ? 10 : 0)
                 .padding(.top, 10)
                 .padding(.trailing, 10)
                 .padding(.bottom, 10)
             }
+            .animation(sidebarAnimation, value: sidebarCollapsed)
             if desk.showAgentHint || !desk.notice.isEmpty {
                 floatingNotices
             }
         }
         .background(DeskTheme.sidebarGradient)
         .background(MeetingDeskWindowChrome())
+        .background(WindowChromeMetrics(trafficLightInset: $trafficLightInset, isFullScreen: $windowIsFullScreen, collapsed: sidebarCollapsed))
         .ignoresSafeArea(edges: .top) // 讓「Meeting Desk」與紅黃綠燈同一列，上方不留空白（PR #60）。
         .frame(minWidth: 1000, minHeight: 680)
         .tint(DeskTheme.primaryFill)
@@ -1554,6 +1610,8 @@ struct ContentView: View {
     }
     @ViewBuilder func topBar(meeting: Meeting?) -> some View {
         HStack(alignment: .center, spacing: 10) {
+            SidebarToggleButton(collapsed: sidebarCollapsed, action: toggleSidebar)
+                .frame(width: 22, height: 22)
             if let meeting {
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
@@ -1598,7 +1656,8 @@ struct ContentView: View {
                 .buttonStyle(DeskSecondaryButtonStyle())
                 .disabled(desk.busy)
         }
-        .padding(.horizontal, 22)
+        .padding(.leading, 22 + ((sidebarCollapsed && !windowIsFullScreen) ? trafficLightInset : 0))
+        .padding(.trailing, 22)
         .padding(.top, 16)
         .padding(.bottom, 10)
         .background(WindowDragHandle())
@@ -1631,6 +1690,7 @@ struct ContentView: View {
                             .padding(.bottom, 6)
                     }
                     previewBody(meeting)
+                        .modifier(PreviewTabFade(kind: desk.previewKind))
                     Text("清洗與摘要分開處理 · 原始逐字稿保留 · Notion 尚未自動發布")
                         .font(.system(size: 10))
                         .foregroundStyle(DeskTheme.secondaryText)
@@ -1899,7 +1959,8 @@ struct ContentView: View {
     var floatingNotices: some View {
         // 通知對齊右側內容卡片，並顯示全文，避免截掉「下一步」（PR #60）。
         HStack(alignment: .bottom, spacing: 0) {
-            Color.clear.frame(width: 242).allowsHitTesting(false)
+            Color.clear.frame(width: sidebarCollapsed ? 0 : DeskSidebar.expandedWidth).allowsHitTesting(false)
+                .animation(sidebarAnimation, value: sidebarCollapsed)
             VStack(spacing: 8) {
                 if desk.showAgentHint {
                     floatingNotice(
@@ -2844,6 +2905,157 @@ private struct WindowDragHandle: NSViewRepresentable {
         }
         override func mouseDragged(with event: NSEvent) {
             window?.performDrag(with: event)
+        }
+    }
+}
+
+enum DeskSidebar {
+    static let defaultsKey = "MeetingDesk.sidebarCollapsed"
+    static let expandedWidth: CGFloat = 242
+    static let fadeDuration: Double = 0.2
+
+    static func toggleLabel(collapsed: Bool) -> String {
+        collapsed ? "展開側欄" : "收合側欄"
+    }
+}
+
+private struct SidebarToggleButton: NSViewRepresentable {
+    let collapsed: Bool
+    let action: () -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(action: action) }
+
+    func makeNSView(context: Context) -> NSButton {
+        let image = NSImage(systemSymbolName: "sidebar.left", accessibilityDescription: DeskSidebar.toggleLabel(collapsed: collapsed)) ?? NSImage()
+        let button = NSButton(image: image, target: context.coordinator, action: #selector(Coordinator.press(_:)))
+        button.bezelStyle = .inline
+        button.isBordered = false
+        button.imagePosition = .imageOnly
+        button.setButtonType(.momentaryChange)
+        button.contentTintColor = NSColor(DeskTheme.secondaryText)
+        button.setContentHuggingPriority(.required, for: .horizontal)
+        button.setContentHuggingPriority(.required, for: .vertical)
+        apply(button)
+        return button
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSButton, context: Context) -> CGSize? {
+        CGSize(width: 22, height: 22)
+    }
+
+    func updateNSView(_ button: NSButton, context: Context) {
+        context.coordinator.action = action
+        apply(button)
+    }
+
+    private func apply(_ button: NSButton) {
+        let label = DeskSidebar.toggleLabel(collapsed: collapsed)
+        button.setAccessibilityLabel(label)
+        button.setAccessibilityTitle(label)
+        button.toolTip = label
+        button.isEnabled = true // 處理中也能收合或展開側欄。
+    }
+
+    final class Coordinator: NSObject {
+        var action: () -> Void
+        init(action: @escaping () -> Void) { self.action = action }
+        @objc func press(_ sender: Any?) { action() }
+    }
+}
+
+private struct PreviewTabFade: ViewModifier {
+    let kind: String
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var opacity = 1.0
+
+    func body(content: Content) -> some View {
+        content
+            .opacity(opacity)
+            .onChange(of: kind) { _, _ in
+                // 只在換預覽分頁時淡入，打字或進度更新不可重跑長文件。
+                guard !reduceMotion else {
+                    opacity = 1
+                    return
+                }
+                opacity = 0
+                withAnimation(.easeIn(duration: DeskSidebar.fadeDuration)) {
+                    opacity = 1
+                }
+            }
+    }
+}
+
+private struct WindowChromeMetrics: NSViewRepresentable {
+    @Binding var trafficLightInset: CGFloat
+    @Binding var isFullScreen: Bool
+    var collapsed: Bool
+
+    func makeNSView(context: Context) -> MetricsView {
+        let view = MetricsView()
+        view.onChange = { inset, full in
+            DispatchQueue.main.async {
+                trafficLightInset = inset
+                isFullScreen = full
+            }
+        }
+        return view
+    }
+
+    func updateNSView(_ nsView: MetricsView, context: Context) {
+        nsView.collapsed = collapsed
+        nsView.report()
+    }
+
+    final class MetricsView: NSView {
+        var collapsed = false
+        var onChange: ((CGFloat, Bool) -> Void)?
+        private var observers: [NSObjectProtocol] = []
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            observers.forEach { NotificationCenter.default.removeObserver($0) }
+            observers.removeAll()
+            guard let window else {
+                report()
+                return
+            }
+            let names: [Notification.Name] = [
+                NSWindow.didEnterFullScreenNotification,
+                NSWindow.didExitFullScreenNotification,
+                NSWindow.didResizeNotification,
+            ]
+            for name in names {
+                observers.append(NotificationCenter.default.addObserver(forName: name, object: window, queue: .main) { [weak self] _ in
+                    self?.report()
+                })
+            }
+            report()
+        }
+
+        deinit {
+            observers.forEach { NotificationCenter.default.removeObserver($0) }
+        }
+
+        func report() {
+            guard let window else {
+                onChange?(0, false)
+                return
+            }
+            let full = window.styleMask.contains(.fullScreen)
+            // 全螢幕時系統會藏紅黃綠燈，頂列不必再往右讓。
+            if full || !collapsed {
+                onChange?(0, full)
+                return
+            }
+            var maxX: CGFloat = 0
+            for type in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
+                guard let button = window.standardWindowButton(type), !button.isHidden, button.alphaValue > 0.01 else { continue }
+                let frame = button.convert(button.bounds, to: nil)
+                maxX = max(maxX, frame.maxX)
+            }
+            if maxX < 1 { maxX = 70 }
+            // 卡片左邊 10、頂列內距 22，按鈕要落在紅黃綠燈右側。
+            onChange?(max(0, maxX + 8 - 32), full)
         }
     }
 }
