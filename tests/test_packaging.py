@@ -103,7 +103,7 @@ class PackagingTests(unittest.TestCase):
         rename = source.split('struct RenameMeetingView:', 1)[1].split('struct ImportView:', 1)[0]
         imported = source.split('struct ImportView:', 1)[1].split('private struct AgentCopyLine:', 1)[0]
         notes_format = source.split('private struct NotesFormatView:', 1)[1].split('private struct HandoffSheet:', 1)[0]
-        details = source.split('.sheet(isPresented: $desk.showErrorDetails)', 1)[1].split('.alert("確認清洗稿內容"', 1)[0]
+        details = source.split('private struct DeskFailureDetailsDialog:', 1)[1].split('private final class DeskFailureSheetWindow:', 1)[0]
 
         self.assertIn('DeskTheme.dialogFill', dialog)
         self.assertIn('presentationCornerRadius(20)', dialog)
@@ -165,19 +165,19 @@ class PackagingTests(unittest.TestCase):
         source = (Path(__file__).resolve().parents[1] / 'desktop' / 'MeetingDesk.swift').read_text(encoding='utf-8')
         job_import = source.split('func importCleanJob() {', 1)[1].split('func importCleanedFile() {', 1)[0]
         file_import = source.split('func importCleanedFile() {', 1)[1].split('func importNotes() {', 1)[0]
-        finish = source.split('func finishCleanedImport() {', 1)[1].split('func showCleanedImportFailure(', 1)[0]
+        finish = source.split('func finishCleanedImport() {', 1)[1].split('func importCleanJob() {', 1)[0]
         detail = source.split('func detail(_ meeting: Meeting) -> some View {', 1)[1].split('func step(', 1)[0]
         notes_format = source.split('private struct NotesFormatView:', 1)[1].split('private struct HandoffSheet:', 1)[0]
         stage_actions = source.split('func meetingStageActions(_ meeting: Meeting) -> some View {', 1)[1].split('func step(', 1)[0]
         overflow = source.split('func overflowNSMenu(_ meeting: Meeting) -> NSMenu {', 1)[1].split('func addMenuItem(', 1)[0]
 
         self.assertIn('["action": "import_job", "folder": selected]', job_import)
-        self.assertIn('failed: showCleanedImportFailure', job_import)
+        self.assertNotIn('failed:', job_import)
         self.assertNotIn('NSOpenPanel', job_import)
         self.assertNotIn('meeting?.cleaned', job_import)
         self.assertIn('NSOpenPanel()', file_import)
         self.assertIn('["action": "import_cleaned", "folder": selected, "path": url.path]', file_import)
-        self.assertIn('failed: showCleanedImportFailure', file_import)
+        self.assertNotIn('failed:', file_import)
         self.assertNotIn('import_job', file_import)
         self.assertNotIn('meeting?.cleaned', file_import)
         self.assertIn('previewKind = "cleaned"', finish)
