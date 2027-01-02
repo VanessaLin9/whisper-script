@@ -94,6 +94,50 @@ class PackagingTests(unittest.TestCase):
         self.assertIn('light: 0x505E7D, dark: 0xB2C5D5', source)
         self.assertIn('light: 0xFDFEFE, dark: 0x1C2029', source)
 
+    def test_mac_settings_and_editor_dialogs_share_new_chrome(self):
+        source = (Path(__file__).resolve().parents[1] / 'desktop' / 'MeetingDesk.swift').read_text(encoding='utf-8')
+        dialog = source.split('private struct DeskDialog<Middle: View, Footer: View>:', 1)[1].split('private struct DeskSheetChrome:', 1)[0]
+        chrome = source.split('private struct DeskFieldChrome:', 1)[1].split('private struct DeskGroupCard', 1)[0]
+        settings = source.split('struct SettingsView:', 1)[1].split('final class AppDelegate:', 1)[0]
+        editor = source.split('struct TranscriptEditor:', 1)[1].split('struct RenameMeetingView:', 1)[0]
+        rename = source.split('struct RenameMeetingView:', 1)[1].split('struct ImportView:', 1)[0]
+        imported = source.split('struct ImportView:', 1)[1].split('private struct AgentCopyLine:', 1)[0]
+        notes_format = source.split('private struct NotesFormatView:', 1)[1].split('private struct HandoffSheet:', 1)[0]
+        details = source.split('.sheet(isPresented: $desk.showErrorDetails)', 1)[1].split('.alert("確認清洗稿內容"', 1)[0]
+
+        self.assertIn('DeskTheme.dialogFill', dialog)
+        self.assertIn('presentationCornerRadius(20)', dialog)
+        self.assertIn('DeskSheetChrome()', dialog)
+        self.assertIn('.frame(maxHeight: 600)', dialog)
+        self.assertIn('DeskTheme.fieldFill', chrome)
+        self.assertIn('focused ? DeskTheme.dropBorder', chrome)
+        for view in (settings, editor, rename, imported, notes_format, details):
+            self.assertIn('DeskDialog(', view)
+        self.assertIn('DeskPrimaryButtonStyle(fillsWidth: true)', settings)
+        self.assertIn('DeskPrimaryButtonStyle()', editor)
+        self.assertIn('DeskPrimaryButtonStyle(fillsWidth: true)', rename)
+        self.assertIn('DeskPrimaryButtonStyle()', imported)
+        self.assertIn('DeskPrimaryButtonStyle(fillsWidth: true)', notes_format)
+        self.assertIn('DeskPrimaryButtonStyle()', details)
+        self.assertIn('DeskSecondaryButtonStyle(fillsWidth: true)', settings)
+        self.assertIn('DeskSecondaryButtonStyle()', editor)
+        self.assertIn('DeskSecondaryButtonStyle(fillsWidth: true)', rename)
+        self.assertIn('DeskSecondaryButtonStyle()', imported)
+        self.assertIn('DeskSecondaryButtonStyle(fillsWidth: true)', notes_format)
+        self.assertIn('DeskGroupCard {', settings)
+        self.assertIn('HStack(spacing: 12)', settings)
+        self.assertIn('HStack(alignment: .center, spacing: 12)', editor)
+        self.assertIn('Text("格式名稱")', notes_format)
+        self.assertIn('keyboardShortcut("s", modifiers: .command)', editor)
+        self.assertIn('.disabled(desk.busy || !dirty)', editor)
+        self.assertIn('title == draft.title', rename)
+        self.assertIn('accessibilityLabel("字幕 \\(cue.number)，\\(cue.time)")', editor)
+        self.assertNotIn('Form {', settings)
+        self.assertNotIn('.buttonStyle(.borderedProminent)', settings)
+        self.assertNotIn('.buttonStyle(.borderedProminent)', editor)
+        self.assertNotIn('.buttonStyle(.borderedProminent)', rename)
+        self.assertNotIn('.buttonStyle(.borderedProminent)', notes_format)
+
     def test_mac_progress_stays_visible_without_meeting_detail_or_during_reclean(self):
         source = (Path(__file__).resolve().parents[1] / 'desktop' / 'MeetingDesk.swift').read_text(encoding='utf-8')
         welcome = source.split('var welcome: some View {', 1)[1].split('func nextStepText(', 1)[0]
