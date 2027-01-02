@@ -609,6 +609,40 @@ class PackagingTests(unittest.TestCase):
                     entry.main(['--app'])
                 busy.assert_not_called()
 
+    def test_mac_transcription_glass_reads_structured_progress(self):
+        root = Path(__file__).resolve().parents[1]
+        source = (root / 'desktop' / 'MeetingDesk.swift').read_text(encoding='utf-8')
+        runner = (root / 'tests' / 'run_tests.sh').read_text(encoding='utf-8')
+        progress = source.split('if event["type"] as? String == "progress" {', 1)[1].split('process.waitUntilExit()', 1)[0]
+        pane = source.split('private struct TranscriptionProgressPane:', 1)[1].split('private struct MeetingDeskWindowChrome:', 1)[0]
+        notes_at = runner.index('Checking Mac meeting notes Markdown parser...')
+        progress_at = runner.index('Checking Mac transcription progress rules...')
+
+        self.assertIn('event["percent"]', progress)
+        self.assertIn('event["remaining_minutes"]', progress)
+        self.assertNotIn('message.contains("%")', progress)
+        self.assertIn('applyTranscriptionProgress(', progress)
+        self.assertIn('generation == self.callGeneration', progress)
+        self.assertIn('transcription.stopping', progress)
+        self.assertIn('transcriptionVisibleProgress(', progress)
+        self.assertIn('transcriptionProgressMessage(', progress)
+        self.assertIn('正在停止並保留音檔', source)
+        self.assertIn('transcriptionCompletionResetsPreview(', source)
+        self.assertIn('holdTranscriptionProgress(', source)
+        self.assertIn('transcriptionHoldShouldClear(', source)
+        detail = source.split('func detail(_ meeting: Meeting) -> some View {', 1)[1].split('func organizePane(', 1)[0]
+        self.assertIn('previewBody(meeting)', detail)
+        self.assertIn('.opacity(hidesPreviewChrome(meeting: meeting, transcription: desk.transcription) ? 0 : 1)', detail)
+        self.assertIn('.accessibilityHidden(hidesPreviewChrome(meeting: meeting, transcription: desk.transcription))', detail)
+        self.assertIn('accessibilityLabel("轉錄進度")', pane)
+        self.assertIn('估計還要約 \\(minutes) 分鐘', source)
+        self.assertIn('TranscriptionProgressPane(state: desk.transcription)', source)
+        self.assertIn('private struct DeskGroupCard<Content: View>', source)
+        self.assertLess(source.index('private struct DeskGroupCard<Content: View>'), source.index('private struct TranscriptionProgressPane:'))
+        self.assertIn('tests/desktop_transcription_progress.swift', runner)
+        self.assertGreater(progress_at, notes_at)
+        self.assertNotIn('TimelineView(.animation', source)
+
     def test_windows_window_failure_uses_browser(self):
         calls = []
         class FakeServer:
