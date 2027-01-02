@@ -59,6 +59,14 @@ if [ "$(uname -s)" = "Darwin" ]; then
       "$ROOT/desktop/MeetingNotesMarkdown.swift" "$ROOT/desktop/MeetingDesk.swift" "$ROOT/tests/desktop_stage_actions.swift" \
       -o "$STAGE_BIN"
     "$STAGE_BIN"
+    echo "Checking Mac collapsible sidebar..."
+    SIDEBAR_BIN="$ROOT/.local/desktop-sidebar"
+    xcrun swiftc -parse-as-library -swift-version 5 -D DESKTOP_UI_TEST \
+      -target "$(uname -m)-apple-macosx14.0" \
+      -module-cache-path "$ROOT/.local/swift-cache" \
+      "$ROOT/desktop/MeetingNotesMarkdown.swift" "$ROOT/desktop/MeetingDesk.swift" "$ROOT/tests/desktop_sidebar.swift" \
+      -o "$SIDEBAR_BIN"
+    "$SIDEBAR_BIN"
     echo "Checking Mac import result presentation..."
     IMPORT_BIN="$ROOT/.local/desktop-import-results"
     xcrun swiftc -parse-as-library -swift-version 5 -D DESKTOP_UI_TEST \

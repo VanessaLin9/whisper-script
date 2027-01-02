@@ -84,6 +84,52 @@ class PackagingTests(unittest.TestCase):
         self.assertGreater(favicon.stat().st_size, 0)
         self.assertIn("str(root / 'src' / 'web_ui' / 'static'), 'src/web_ui/static'", spec)
 
+    def test_mac_sidebar_collapses_without_rebuilding_content(self):
+        source = (Path(__file__).resolve().parents[1] / 'desktop' / 'MeetingDesk.swift').read_text(encoding='utf-8')
+        body = source.split('struct ContentView: View {', 1)[1].split('var sidebar: some View {', 1)[0]
+        top_bar = source.split('func topBar(meeting: Meeting?) -> some View {', 1)[1].split('func detail(_ meeting: Meeting)', 1)[0]
+        detail = source.split('func detail(_ meeting: Meeting) -> some View {', 1)[1].split('func organizePane(', 1)[0]
+        notices = source.split('var floatingNotices: some View {', 1)[1].split('func floatingNotice(', 1)[0]
+        preview_body = source.split('func previewBody(_ meeting: Meeting) -> some View {', 1)[1].split('var floatingNotices:', 1)[0]
+        helpers = source.split('private struct WindowDragHandle:', 1)[1].split('struct TranscriptEditor:', 1)[0]
+
+        self.assertIn('MeetingDesk.sidebarCollapsed', source)
+        self.assertIn('@AppStorage(DeskSidebar.defaultsKey)', body)
+        self.assertIn('sidebarCollapsed = false', body)
+        self.assertIn('sidebar.left', helpers)
+        self.assertIn('SidebarToggleButton(collapsed: sidebarCollapsed, action: toggleSidebar)', top_bar)
+        self.assertIn('收合側欄', helpers)
+        self.assertIn('展開側欄', helpers)
+        self.assertIn('button.toolTip = label', helpers)
+        self.assertIn('button.setAccessibilityLabel(label)', helpers)
+        self.assertIn('button.setAccessibilityTitle(label)', helpers)
+        self.assertNotIn('keyboardShortcut', helpers)
+        self.assertIn('sidebarCollapsed ? 0 : DeskSidebar.expandedWidth', body)
+        self.assertIn('.clipped()', body)
+        self.assertIn('.allowsHitTesting(!sidebarCollapsed)', body)
+        self.assertIn('.accessibilityHidden(sidebarCollapsed)', body)
+        self.assertIn('.disabled(sidebarCollapsed)', body)
+        self.assertIn('resignSidebarFocusIfNeeded()', body)
+        self.assertIn('makeFirstResponder(nil)', body)
+        self.assertNotIn('SidebarCollapsedGuard', source)
+        self.assertNotIn('func loadCollapsed()', source)
+        self.assertNotIn('static func persist(_ collapsed: Bool)', source)
+        self.assertIn('.padding(.leading, sidebarCollapsed ? 10 : 0)', body)
+        self.assertIn('accessibilityReduceMotion', body)
+        self.assertIn('sidebarCollapsed ? 0 : DeskSidebar.expandedWidth', notices)
+        self.assertIn('previewBody(meeting)', detail)
+        self.assertIn('PreviewTabFade(kind: desk.previewKind)', detail)
+        self.assertIn('fadeDuration: Double = 0.2', helpers)
+        self.assertIn('.onChange(of: kind)', helpers)
+        self.assertNotIn('.id(desk.previewKind)', detail)
+        self.assertIn('parseMeetingNotesMarkdown(desk.preview)', preview_body)
+        self.assertIn('windowIsFullScreen', top_bar)
+        self.assertIn('trafficLightInset', top_bar)
+        self.assertIn('standardWindowButton', helpers)
+        self.assertIn('.fullScreen', helpers)
+        self.assertIn('按左側「接上 AI 助理」', source)
+        self.assertNotIn('standardWindowButton(.closeButton)?.isHidden = true', source)
+
     def test_mac_handoff_shows_selectable_instruction_and_copy_feedback(self):
         source = (Path(__file__).resolve().parents[1] / 'desktop' / 'MeetingDesk.swift').read_text(encoding='utf-8')
         helpers = source.split('private func deskAnnounceCopy(', 1)[1].split('private struct HandoffSheet:', 1)[0]
