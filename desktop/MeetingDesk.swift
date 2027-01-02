@@ -1704,11 +1704,15 @@ struct ContentView: View {
             .accessibilityAddTraits(desk.previewKind == kind ? .isSelected : [])
     }
     func previewBody(_ meeting: Meeting) -> some View {
-        ScrollView {
+        let notesDocument = desk.previewKind == "notes" ? parseMeetingNotesMarkdown(desk.preview) : nil
+        return ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                Text(previewKindTitle(desk.previewKind == "notes" && meeting.notes ? "notes" : desk.previewKind))
-                    .font(.system(size: 22, weight: .semibold))
-                    .foregroundStyle(DeskTheme.text)
+                // 會議記錄若已有 # 標題，就不再疊一個同樣大的「會議記錄」（PR #62）。
+                if notesDocument?.title == nil {
+                    Text(previewKindTitle(desk.previewKind == "notes" && meeting.notes ? "notes" : desk.previewKind))
+                        .font(.system(size: 22, weight: .semibold))
+                        .foregroundStyle(DeskTheme.text)
+                }
                 if desk.previewKind == "srt", !desk.previewCues.isEmpty {
                     // 時間軸直接用既有 previewCues，不再解析一次 SRT（PR #60）。
                     VStack(alignment: .leading, spacing: 10) {
@@ -1729,6 +1733,9 @@ struct ContentView: View {
                         }
                     }
                     .padding(.leading, 18)
+                } else if desk.previewKind == "notes" {
+                    // 只有會議記錄分頁做 Markdown 排版；其他分頁維持原本純文字（PR #62）。
+                    MeetingNotesView(markdown: desk.preview)
                 } else {
                     Text(desk.preview)
                         .font(.system(size: 14))
@@ -2039,6 +2046,169 @@ struct ContentView: View {
             Spacer(minLength: 4)
         }.foregroundStyle(complete ? DeskTheme.progressDone : .secondary)
     }
+}
+
+private struct MeetingNotesView: View {
+    let markdown: String
+    private let labelWidth: CGFloat = 108
+
+    var body: some View {
+        let document = parseMeetingNotesMarkdown(markdown)
+        // 長會議記錄用 LazyVStack，避免一次排出全部段落（PR #62）。
+        LazyVStack(alignment: .leading, spacing: 16) {
+            HStack {
+                Spacer()
+                Button("複製全文") { copyMeetingNotes(markdown) }
+                    .buttonStyle(DeskSecondaryButtonStyle())
+            }
+            if document.isEmpty {
+                Text(markdown)
+                    .font(.system(size: 14))
+                    .foregroundStyle(DeskTheme.text)
+                    .textSelection(.enabled)
+            } else {
+                notesBlocks(document.preamble, indented: false)
+                if let title = document.title {
+                    notesInline(title, size: 22, weight: .semibold)
+                        .accessibilityAddTraits(.isHeader)
+                }
+                notesBlocks(document.intro, indented: true)
+                ForEach(Array(document.sections.enumerated()), id: \.offset) { _, section in
+                    notesSection(section)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(Rectangle())
+        .contextMenu {
+            // 跨區塊選取不保證，所以提供複製原始 Markdown 全文（PR #62）。
+            Button("複製全文") { copyMeetingNotes(markdown) }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityAction(named: "複製全文") { copyMeetingNotes(markdown) }
+    }
+
+    private func notesSection(_ section: MeetingNotesSection) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Rectangle()
+                .fill(DeskTheme.hairline)
+                .frame(height: 1)
+            HStack(alignment: .top, spacing: 16) {
+                notesInline(section.heading, size: 13, weight: .semibold, color: DeskTheme.secondaryText)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(width: labelWidth, alignment: .leading)
+                    .accessibilityAddTraits(.isHeader)
+                notesBlocks(section.blocks, indented: false)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .accessibilityElement(children: .contain)
+    }
+
+    @ViewBuilder
+    private func notesBlocks(_ blocks: [MeetingNotesBlock], indented: Bool) -> some View {
+        if !blocks.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+                ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
+                    notesBlock(block)
+                }
+            }
+            .padding(.leading, indented ? labelWidth + 16 : 0)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    @ViewBuilder
+    private func notesBlock(_ block: MeetingNotesBlock) -> some View {
+        switch block {
+        case .paragraph(let text):
+            notesInline(text)
+        case .subheading(_, let text):
+            // notesInline 內層已設字型，粗體要從參數傳進去才看得到（PR #62）。
+            notesInline(text, size: 14, weight: .semibold)
+                .accessibilityAddTraits(.isHeader)
+        case .list(let items):
+            VStack(alignment: .leading, spacing: 6) {
+                ForEach(Array(items.enumerated()), id: \.offset) { _, item in
+                    notesListItem(item)
+                }
+            }
+        case .code(let text):
+            Text(text)
+                .font(.system(size: 13, design: .monospaced))
+                .foregroundStyle(DeskTheme.text)
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        case .quote(let text):
+            // 引用直線跟著文字高度，避免無限拉高後把前面的表格或段落擠成「…」（PR #62）。
+            notesInline(text)
+                .padding(.leading, 10)
+                .overlay(alignment: .leading) {
+                    Rectangle()
+                        .fill(DeskTheme.hairline)
+                        .frame(width: 2)
+                }
+        case .table(let text), .raw(let text):
+            Text(text)
+                .font(.system(size: 14))
+                .foregroundStyle(DeskTheme.text)
+                .lineSpacing(6)
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        case .thematicBreak:
+            Rectangle()
+                .fill(DeskTheme.hairline)
+                .frame(height: 1)
+                .padding(.vertical, 4)
+        }
+    }
+
+    private func notesListItem(_ item: MeetingNotesListItem) -> some View {
+        HStack(alignment: .top, spacing: 8) {
+            if let checked = item.todoChecked {
+                Image(systemName: checked ? "checkmark.square" : "square")
+                    .font(.system(size: 13))
+                    .foregroundStyle(DeskTheme.secondaryText)
+                    .accessibilityLabel(checked ? "已完成" : "未完成")
+                    .frame(width: 16, alignment: .leading)
+            } else if item.ordered, let number = item.number {
+                Text("\(number).")
+                    .font(.system(size: 14))
+                    .foregroundStyle(DeskTheme.text)
+                    .frame(minWidth: 22, alignment: .trailing)
+            } else if item.level > 0 {
+                // 第一層清單不顯示項目符號；只有巢狀層才顯示（PR #62）。
+                Text("•")
+                    .font(.system(size: 14))
+                    .foregroundStyle(DeskTheme.text)
+                    .frame(width: 12, alignment: .leading)
+            }
+            notesInline(item.text)
+        }
+        .padding(.leading, CGFloat(item.level) * 16)
+        .accessibilityElement(children: .combine)
+    }
+
+    @ViewBuilder
+    private func notesInline(
+        _ text: String,
+        size: CGFloat = 14,
+        weight: Font.Weight = .regular,
+        color: Color = DeskTheme.text
+    ) -> some View {
+        Text(meetingNotesAttributedInline(text))
+            .font(.system(size: size, weight: weight))
+            .foregroundStyle(color)
+            .lineSpacing(6)
+            .textSelection(.enabled)
+            .tint(DeskTheme.primaryFill)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+private func copyMeetingNotes(_ markdown: String) {
+    NSPasteboard.general.clearContents()
+    NSPasteboard.general.setString(markdown, forType: .string)
 }
 
 private struct AppearanceSwitcher: View {

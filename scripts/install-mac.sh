@@ -190,7 +190,7 @@ if updated != saved or not path.exists():
 PY
     ) || fail "無法建立本機設定；既有設定不會被覆寫。"
   fi
-  if [[ -x "$APP_BIN" && "$APP_BIN" -nt "$REPO/desktop/MeetingDesk.swift" && "$APP_BIN" -nt "$REPO/scripts/build-desktop.sh" ]]; then
+  if [[ -x "$APP_BIN" && "$APP_BIN" -nt "$REPO/desktop/MeetingDesk.swift" && "$APP_BIN" -nt "$REPO/desktop/MeetingNotesMarkdown.swift" && "$APP_BIN" -nt "$REPO/scripts/build-desktop.sh" ]]; then
     skip_step "原生 App"
   else
     MEETING_PYTHON="$VENV" bash "$REPO/scripts/build-desktop.sh" || fail "原生 App 編譯失敗；請檢查 Xcode 命令列工具。"
