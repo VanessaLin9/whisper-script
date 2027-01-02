@@ -1525,6 +1525,8 @@ struct ContentView: View {
                         }
                     }
                     .padding(.leading, 18)
+                } else if desk.previewKind == "notes" {
+                    MeetingNotesView(markdown: desk.preview)
                 } else {
                     Text(desk.preview)
                         .font(.system(size: 14))
@@ -1835,6 +1837,179 @@ struct ContentView: View {
             Spacer(minLength: 4)
         }.foregroundStyle(complete ? DeskTheme.progressDone : .secondary)
     }
+}
+
+private struct MeetingNotesView: View {
+    let markdown: String
+    private let labelWidth: CGFloat = 108
+
+    var body: some View {
+        let document = parseMeetingNotesMarkdown(markdown)
+        LazyVStack(alignment: .leading, spacing: 16) {
+            if document.isEmpty {
+                Text(markdown)
+                    .font(.system(size: 14))
+                    .foregroundStyle(DeskTheme.text)
+                    .textSelection(.enabled)
+            } else {
+                notesBlocks(document.preamble, indented: false)
+                if let title = document.title {
+                    Text(title)
+                        .font(.system(size: 22, weight: .semibold))
+                        .foregroundStyle(DeskTheme.text)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .accessibilityAddTraits(.isHeader)
+                }
+                notesBlocks(document.intro, indented: true)
+                ForEach(Array(document.sections.enumerated()), id: \.offset) { _, section in
+                    notesSection(section)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(Rectangle())
+        .contextMenu {
+            Button("複製全文") { copyMeetingNotes(markdown) }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityAction(named: "複製全文") { copyMeetingNotes(markdown) }
+    }
+
+    private func notesSection(_ section: MeetingNotesSection) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Rectangle()
+                .fill(DeskTheme.hairline)
+                .frame(height: 1)
+            HStack(alignment: .top, spacing: 16) {
+                Text(section.heading)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(DeskTheme.secondaryText)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(width: labelWidth, alignment: .leading)
+                    .accessibilityAddTraits(.isHeader)
+                notesBlocks(section.blocks, indented: false)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .accessibilityElement(children: .contain)
+    }
+
+    @ViewBuilder
+    private func notesBlocks(_ blocks: [MeetingNotesBlock], indented: Bool) -> some View {
+        if !blocks.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+                ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
+                    notesBlock(block)
+                }
+            }
+            .padding(.leading, indented ? labelWidth + 16 : 0)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    @ViewBuilder
+    private func notesBlock(_ block: MeetingNotesBlock) -> some View {
+        switch block {
+        case .paragraph(let text):
+            notesInline(text)
+        case .subheading(_, let text):
+            notesInline(text)
+                .font(.system(size: 14, weight: .semibold))
+                .accessibilityAddTraits(.isHeader)
+        case .list(let items):
+            VStack(alignment: .leading, spacing: 6) {
+                ForEach(Array(items.enumerated()), id: \.offset) { _, item in
+                    notesListItem(item)
+                }
+            }
+        case .code(let text):
+            Text(text)
+                .font(.system(size: 13, design: .monospaced))
+                .foregroundStyle(DeskTheme.text)
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        case .quote(let text):
+            HStack(alignment: .top, spacing: 8) {
+                Rectangle().fill(DeskTheme.hairline).frame(width: 2)
+                notesInline(text)
+            }
+        case .table(let text), .raw(let text):
+            Text(text)
+                .font(.system(size: 14))
+                .foregroundStyle(DeskTheme.text)
+                .lineSpacing(6)
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        case .thematicBreak:
+            Rectangle()
+                .fill(DeskTheme.hairline)
+                .frame(height: 1)
+                .padding(.vertical, 4)
+        }
+    }
+
+    private func notesListItem(_ item: MeetingNotesListItem) -> some View {
+        HStack(alignment: .top, spacing: 8) {
+            if let checked = item.todoChecked {
+                Image(systemName: checked ? "checkmark.square" : "square")
+                    .font(.system(size: 13))
+                    .foregroundStyle(DeskTheme.secondaryText)
+                    .accessibilityLabel(checked ? "已完成" : "未完成")
+                    .frame(width: 16, alignment: .leading)
+            } else if item.ordered, let number = item.number {
+                Text("\(number).")
+                    .font(.system(size: 14))
+                    .foregroundStyle(DeskTheme.text)
+                    .frame(minWidth: 22, alignment: .trailing)
+            } else if item.level > 0 {
+                Text("•")
+                    .font(.system(size: 14))
+                    .foregroundStyle(DeskTheme.text)
+                    .frame(width: 12, alignment: .leading)
+            }
+            notesInline(item.text)
+        }
+        .padding(.leading, CGFloat(item.level) * 16)
+        .accessibilityElement(children: .combine)
+    }
+
+    @ViewBuilder
+    private func notesInline(_ text: String) -> some View {
+        if text.contains("![") || text.contains("<") {
+            // Keep image and HTML source visible; do not fetch or execute them.
+            Text(text)
+                .font(.system(size: 14))
+                .foregroundStyle(DeskTheme.text)
+                .lineSpacing(6)
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        } else if let attributed = try? AttributedString(
+            markdown: text,
+            options: AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
+        ) {
+            Text(attributed)
+                .font(.system(size: 14))
+                .foregroundStyle(DeskTheme.text)
+                .lineSpacing(6)
+                .textSelection(.enabled)
+                .tint(DeskTheme.primaryFill)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        } else {
+            Text(text)
+                .font(.system(size: 14))
+                .foregroundStyle(DeskTheme.text)
+                .lineSpacing(6)
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+}
+
+private func copyMeetingNotes(_ markdown: String) {
+    NSPasteboard.general.clearContents()
+    NSPasteboard.general.setString(markdown, forType: .string)
 }
 
 private struct DeskPrimaryButtonStyle: ButtonStyle {

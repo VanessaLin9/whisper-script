@@ -17,7 +17,7 @@ iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/MeetingDesk.icns"
 xcrun swiftc -parse-as-library -swift-version 5 -O \
   -target "$(uname -m)-apple-macosx14.0" \
   -module-cache-path "$ROOT/.local/swift-cache" \
-  "$ROOT/desktop/MeetingDesk.swift" -o "$APP/Contents/MacOS/MeetingDesk"
+  "$ROOT/desktop/MeetingNotesMarkdown.swift" "$ROOT/desktop/MeetingDesk.swift" -o "$APP/Contents/MacOS/MeetingDesk"
 "$PYTHON" - "$APP" "$ROOT" "$PYTHON" <<'PY'
 import pathlib, plistlib, sys
 app, root, python = sys.argv[1:]
